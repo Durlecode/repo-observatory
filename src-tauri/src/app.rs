@@ -462,7 +462,7 @@ impl<R: Runtime> AppState<R> {
 
     pub async fn launch_agent_playbook(
         &self,
-        repository_id: &str,
+        repository_id: Option<&str>,
         playbook: PlaybookId,
         harness_kind: Option<HarnessKind>,
         custom_prompt: Option<String>,
@@ -474,16 +474,73 @@ impl<R: Runtime> AppState<R> {
         // Keep the validated metadata and the Tern launch in one workspace generation: a rescan
         // cannot slip between the checks and the external action.
         let _guard = self.scan_lock.lock().await;
+        let root = self
+            .current_root()
+            .await
+            .ok_or_else(|| AppError::new("No workspace is active."))?;
+
+        if playbook.is_workspace_scoped() {
+            if repository_id.is_some() {
+                return Err(AppError::new(
+                    "Workspace playbooks target the active workspace root, not a single repository.",
+                ));
+            }
+            let canonical = std::fs::canonicalize(&root)
+                .map_err(|_| AppError::new("The active workspace root no longer exists."))?;
+            if canonical != root {
+                return Err(AppError::new(
+                    "The active workspace root changed since the last scan.",
+                ));
+            }
+            let (repositories, non_git_folders) = {
+                let inner = self.inner.lock().await;
+                inner
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| {
+                        (
+                            snapshot.repositories.clone(),
+                            snapshot.non_git_folders.clone(),
+                        )
+                    })
+                    .unwrap_or_default()
+            };
+            let agents = self.active_agents().await;
+            let workspace_context = harness::format_workspace_playbook_context(
+                playbook,
+                &canonical,
+                &repositories,
+                &non_git_folders,
+                &agents,
+            );
+            let tern = harness::resolve_tern().ok_or_else(|| {
+                AppError::new("Tern was not found; install it or check PATH.")
+            })?;
+            let name = canonical
+                .file_name()
+                .and_then(|value| value.to_str())
+                .filter(|value| !value.is_empty())
+                .unwrap_or("workspace");
+            return harness::launch_playbook_with_context(
+                &tern,
+                &canonical,
+                name,
+                playbook,
+                custom_prompt.as_deref(),
+                workspace_context.as_deref(),
+            )
+            .await;
+        }
+
+        let repository_id = repository_id
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| AppError::new("A target repository is required for this playbook."))?;
         let (path, _) = self
             .lookup_metadata(repository_id)
             .await
             .map_err(|_| AppError::new("Repository not found in the current workspace."))?;
         let canonical = std::fs::canonicalize(&path)
             .map_err(|_| AppError::new("The repository no longer exists."))?;
-        let root = self
-            .current_root()
-            .await
-            .ok_or_else(|| AppError::new("No workspace is active."))?;
         if !metadata::is_contained(&root, &canonical) {
             return Err(AppError::new(
                 "The repository is outside the current workspace.",
@@ -1838,14 +1895,14 @@ pub async fn focus_agent_session(
 #[tauri::command]
 pub async fn launch_agent_playbook(
     state: State<'_, Arc<AppState>>,
-    repository_id: String,
+    repository_id: Option<String>,
     playbook: PlaybookId,
     harness: Option<HarnessKind>,
     custom_prompt: Option<String>,
 ) -> Result<(), AppError> {
     let state = Arc::clone(state.inner());
     state
-        .launch_agent_playbook(&repository_id, playbook, harness, custom_prompt)
+        .launch_agent_playbook(repository_id.as_deref(), playbook, harness, custom_prompt)
         .await
 }
 

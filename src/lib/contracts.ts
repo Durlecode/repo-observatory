@@ -210,7 +210,10 @@ export type PlaybookId =
   | "realign_branches"
   | "migrate_master_to_main"
   | "audit_changes"
-  | "prepare_commit_mr";
+  | "prepare_commit_mr"
+  | "create_worktree"
+  | "align_workspace"
+  | "init_standardized_repo";
 
 export type AgentState = "working" | "idle" | "unknown";
 
@@ -245,7 +248,7 @@ export type ActiveAgents = {
 };
 
 export type LaunchPlaybookRequest = {
-  repositoryId: string;
+  repositoryId?: string | null;
   playbook: PlaybookId;
   harness?: HarnessKind;
   customPrompt?: string;

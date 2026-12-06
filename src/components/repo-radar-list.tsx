@@ -47,6 +47,7 @@ import type {
 import {
   formatActivityAge,
   formatExactDateTime,
+  nestedRepositoryParent,
   pluralize,
   unstagedWithoutConflicts,
   visibleLineDelta,
@@ -249,6 +250,7 @@ function BranchCell({
 }
 
 function RepositoryRow({
+  root,
   repository,
   sessions,
   now,
@@ -268,6 +270,7 @@ function RepositoryRow({
   onFocusAgentSession,
   registerRow,
 }: {
+  root: string | null;
   repository: RepositorySummary;
   sessions: readonly ActiveAgentSession[];
   now: number;
@@ -314,6 +317,7 @@ function RepositoryRow({
 
   const modified = unstagedWithoutConflicts(repository);
   const delta = visibleLineDelta(repository.additions, repository.deletions);
+  const nested = nestedRepositoryParent(root, repository.path);
   const preferredSession = preferredAgentSession(sessions, repository.id);
   const agentBranch = repository.branch.startsWith("agent/")
     ? repository.branch.slice("agent/".length)
@@ -375,8 +379,29 @@ function RepositoryRow({
           }}
           className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <span className="block max-w-full truncate text-[13px] font-medium tracking-[-0.01em]">
-            {repository.name}
+          <span className="flex max-w-full min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate text-[13px] font-medium tracking-[-0.01em]">
+              {repository.name}
+            </span>
+            {nested ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="max-w-28 shrink-0 truncate rounded border border-border/50 bg-muted/35 px-1 font-mono text-[9.5px] leading-4 text-muted-foreground">
+                    {nested.compact}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent
+                  side="bottom"
+                  className="max-w-96 space-y-0.5 text-[11px] leading-relaxed"
+                >
+                  <p className="font-mono font-medium">{nested.relativePath}</p>
+                  <p className="opacity-75">
+                    Nested inside {nested.full}. Exclude a parent folder in
+                    Settings (⌘,) to hide archived copies.
+                  </p>
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
           </span>
         </button>
         {repository.isAgentBranch ? <AgentPill /> : null}
@@ -638,6 +663,7 @@ function NonGitFolderRow({
 }
 
 export function RepoRadarList({
+  root = null,
   repositories,
   nonGitFolders = NO_NON_GIT_FOLDERS,
   unversionedSessionsByPath = EMPTY_UNVERSIONED_SESSIONS,
@@ -661,6 +687,7 @@ export function RepoRadarList({
   onOpenPalette,
   onFocusAgentSession,
 }: {
+  root?: string | null;
   repositories: readonly RepositorySummary[];
   nonGitFolders?: readonly NonGitFolder[];
   unversionedSessionsByPath?: ReadonlyMap<string, UnversionedAgentSession[]>;
@@ -773,6 +800,7 @@ export function RepoRadarList({
           {repositories.map((repository) => (
             <RepositoryRow
               key={repository.id}
+              root={root}
               repository={repository}
               sessions={sessionsByRepository.get(repository.id) ?? NO_SESSIONS}
               now={now}

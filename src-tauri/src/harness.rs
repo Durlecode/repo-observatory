@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contracts::NonGitFolder;
+use crate::contracts::{NonGitFolder, RepositorySummary};
 use crate::error::AppError;
 use crate::local_agents::{self, DetectedLocalAgent};
 use crate::process::{base_environment, run_command, CommandOutput, CommandSpec};
@@ -85,6 +85,9 @@ pub enum PlaybookId {
     MigrateMasterToMain,
     AuditChanges,
     PrepareCommitMr,
+    CreateWorktree,
+    AlignWorkspace,
+    InitStandardizedRepo,
 }
 
 impl PlaybookId {
@@ -95,7 +98,14 @@ impl PlaybookId {
             Self::MigrateMasterToMain => "migrate_master_to_main",
             Self::AuditChanges => "audit_changes",
             Self::PrepareCommitMr => "prepare_commit_mr",
+            Self::CreateWorktree => "create_worktree",
+            Self::AlignWorkspace => "align_workspace",
+            Self::InitStandardizedRepo => "init_standardized_repo",
         }
+    }
+
+    pub fn is_workspace_scoped(self) -> bool {
+        matches!(self, Self::AlignWorkspace | Self::InitStandardizedRepo)
     }
 
     pub fn title(self) -> &'static str {
@@ -105,6 +115,9 @@ impl PlaybookId {
             Self::MigrateMasterToMain => "Migrate master to main",
             Self::AuditChanges => "Audit changes",
             Self::PrepareCommitMr => "Prepare commit & MR/PR",
+            Self::CreateWorktree => "Create isolated worktree",
+            Self::AlignWorkspace => "Align workspace",
+            Self::InitStandardizedRepo => "Initialize standardized repo",
         }
     }
 
@@ -125,6 +138,15 @@ impl PlaybookId {
             Self::PrepareCommitMr => {
                 "Prepare a clean commit and a merge request, without publishing before authorization."
             }
+            Self::CreateWorktree => {
+                "Propose an isolated sibling git worktree at ../<repo>-wt-<slug> on branch agent/<slug>; ask the Operator for the slug and base branch before creating anything."
+            }
+            Self::AlignWorkspace => {
+                "Review the local workspace alignment signals across repositories (conflicts, legacy master branches, behind upstream, detached HEAD, missing AGENTS.md, unversioned agent folders) and propose a prioritized, lossless cleanup plan."
+            }
+            Self::InitStandardizedRepo => {
+                "Propose initializing a standardized Git repository (branch main, tailored .gitignore, concise AGENTS.md) in a new or existing unversioned folder; confirm target folder and files before creating anything."
+            }
         }
     }
 
@@ -144,6 +166,15 @@ impl PlaybookId {
             }
             Self::PrepareCommitMr => {
                 "Check tests, lint, the full diff, and the commit message before proposing anything."
+            }
+            Self::CreateWorktree => {
+                "Verify the target sibling path does not exist, the branch name is unused, and the base branch is clean before proposing git worktree add."
+            }
+            Self::AlignWorkspace => {
+                "Confirm every repository status and remote tracking state before proposing any per-repository command or migration."
+            }
+            Self::InitStandardizedRepo => {
+                "Confirm the target folder has no existing .git directory or colliding files before proposing git init -b main."
             }
         }
     }
@@ -887,15 +918,40 @@ pub async fn launch_playbook(
     playbook: PlaybookId,
     custom_prompt: Option<&str>,
 ) -> Result<(), AppError> {
+    launch_playbook_with_context(
+        tern,
+        repository_path,
+        repository_name,
+        playbook,
+        custom_prompt,
+        None,
+    )
+    .await
+}
+
+pub async fn launch_playbook_with_context(
+    tern: &Path,
+    target_path: &Path,
+    target_name: &str,
+    playbook: PlaybookId,
+    custom_prompt: Option<&str>,
+    workspace_context: Option<&str>,
+) -> Result<(), AppError> {
     validate_custom_prompt(custom_prompt)?;
-    let brief_path = write_brief(playbook, repository_name, repository_path, custom_prompt)?;
+    let brief_path = write_brief(
+        playbook,
+        target_name,
+        target_path,
+        custom_prompt,
+        workspace_context,
+    )?;
     let mut guard = BriefGuard::new(brief_path.clone());
-    let spec = new_tab_spec(tern, repository_path, &brief_path)?;
+    let spec = new_tab_spec(tern, target_path, &brief_path)?;
     let output = run_command(spec).await.map_err(action_error)?;
 
     // The `new tab` JSON shape is not a contract: stdout is never trusted as proof. Only a fresh
     // inspect that binds the exact brief, cwd, shell and argv to one block authorizes a rename.
-    let block_id = wait_for_brief_block(tern, repository_path, &brief_path).await;
+    let block_id = wait_for_brief_block(tern, target_path, &brief_path).await;
     let Some(block_id) = block_id else {
         // A nonzero exit or a timeout can still mean the daemon accepted the tab. Keep the brief
         // for a late shell, but bound its lifetime with an exact-path recovery.
@@ -920,10 +976,10 @@ pub async fn launch_playbook(
     // Reuse the same exact-path recovery as an indeterminate launch.
     schedule_brief_cleanup(brief_path.clone());
 
-    let tab_name = format!("{} // {}", repository_name, playbook.title());
+    let tab_name = format!("{} // {}", target_name, playbook.title());
     let rename = run_tern(
         tern,
-        repository_path,
+        target_path,
         vec![
             "rename".to_string(),
             block_id.to_string(),
@@ -1104,15 +1160,190 @@ async fn open_tern() -> Result<(), AppError> {
     }
 }
 
+const MAX_BRIEF_LIST_ITEMS: usize = 12;
+
+fn sanitize_brief_inline(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "\\u{:04x}", c as u32);
+            }
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '.' | '!'
+            | '|' | '>' | '~' | '-' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn display_relative_repo(root: &Path, repository: &RepositorySummary) -> String {
+    let path = Path::new(&repository.path);
+    path.strip_prefix(root)
+        .ok()
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| repository.name.clone())
+}
+
+fn push_capped_list(lines: &mut Vec<String>, label: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = items
+        .iter()
+        .take(MAX_BRIEF_LIST_ITEMS)
+        .map(|item| sanitize_brief_inline(item))
+        .collect();
+    let suffix = if items.len() > MAX_BRIEF_LIST_ITEMS {
+        format!(" (+{} more)", items.len() - MAX_BRIEF_LIST_ITEMS)
+    } else {
+        String::new()
+    };
+    lines.push(format!("- {label} ({}): {}{suffix}", items.len(), shown.join(", ")));
+}
+
+/// Builds a bounded, local, diff-free workspace summary injected into workspace-scoped briefs.
+pub fn format_workspace_playbook_context(
+    playbook: PlaybookId,
+    root: &Path,
+    repositories: &[RepositorySummary],
+    non_git_folders: &[NonGitFolder],
+    agents: &ActiveAgents,
+) -> Option<String> {
+    if !playbook.is_workspace_scoped() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    match playbook {
+        PlaybookId::AlignWorkspace => {
+            let mut conflicts = Vec::new();
+            let mut legacy_master = Vec::new();
+            let mut behind = Vec::new();
+            let mut detached = Vec::new();
+            let mut dirty = Vec::new();
+            let mut missing_agents_doc = Vec::new();
+            let mut agent_branches = 0usize;
+            let mut linked_worktrees = 0usize;
+
+            for repository in repositories {
+                let rel = display_relative_repo(root, repository);
+                if repository.conflicts > 0 || repository.error.is_some() {
+                    conflicts.push(rel.clone());
+                }
+                if repository.hygiene.uses_legacy_master {
+                    legacy_master.push(rel.clone());
+                }
+                if repository.hygiene.behind_upstream {
+                    behind.push(format!("{rel} (-{})", repository.behind));
+                }
+                if repository.hygiene.has_detached_head {
+                    detached.push(rel.clone());
+                }
+                if repository.staged > 0
+                    || repository.unstaged > 0
+                    || repository.untracked > 0
+                    || repository.conflicts > 0
+                {
+                    dirty.push(rel.clone());
+                }
+                if !repository.hygiene.has_agents_doc {
+                    missing_agents_doc.push(rel);
+                }
+                if repository.is_agent_branch {
+                    agent_branches += 1;
+                }
+                if repository.is_worktree {
+                    linked_worktrees += 1;
+                }
+            }
+
+            let unversioned_agent_folders: Vec<String> = agents
+                .unversioned_sessions
+                .iter()
+                .map(|session| format!("{} ({})", session.folder_name, session.harness.label()))
+                .collect();
+
+            lines.push(format!(
+                "- Repositories: {} (modified {}, agent branches {}, linked worktrees {}, active agent sessions {})",
+                repositories.len(),
+                dirty.len(),
+                agent_branches,
+                linked_worktrees,
+                agents.sessions.len()
+            ));
+            lines.push(format!(
+                "- Unversioned top-level folders: {} (with live agents: {})",
+                non_git_folders.len(),
+                agents.unversioned_sessions.len()
+            ));
+            push_capped_list(&mut lines, "Conflicts or errors", &conflicts);
+            push_capped_list(&mut lines, "Legacy master", &legacy_master);
+            push_capped_list(&mut lines, "Behind upstream", &behind);
+            push_capped_list(&mut lines, "Detached HEAD", &detached);
+            push_capped_list(
+                &mut lines,
+                "Unversioned folders with live agents",
+                &unversioned_agent_folders,
+            );
+            push_capped_list(&mut lines, "Modified", &dirty);
+            push_capped_list(&mut lines, "Missing AGENTS.md", &missing_agents_doc);
+        }
+        PlaybookId::InitStandardizedRepo => {
+            lines.push(format!("- Tracked Git repositories: {}", repositories.len()));
+            let live_paths: HashSet<&str> = agents
+                .unversioned_sessions
+                .iter()
+                .map(|session| session.folder_path.as_str())
+                .collect();
+            let folders: Vec<String> = non_git_folders
+                .iter()
+                .map(|folder| {
+                    if live_paths.contains(folder.path.as_str()) {
+                        format!("{} (live agent)", folder.name)
+                    } else {
+                        folder.name.clone()
+                    }
+                })
+                .collect();
+            if folders.is_empty() {
+                lines.push("- Unversioned top-level folders: none".to_string());
+            } else {
+                push_capped_list(&mut lines, "Unversioned top-level folders", &folders);
+            }
+        }
+        _ => return None,
+    }
+    Some(lines.join("\n"))
+}
+
 fn brief_markdown(
     playbook: PlaybookId,
-    repository_name: &str,
-    repository_path: &Path,
+    target_name: &str,
+    target_path: &Path,
     custom_prompt: Option<&str>,
+    workspace_context: Option<&str>,
 ) -> String {
     let prompt = custom_prompt
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("No additional request.");
+    let target_label = if playbook.is_workspace_scoped() {
+        "Workspace root"
+    } else {
+        "Repository"
+    };
+    let context_block = workspace_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("\n## Workspace summary\n{value}\n"))
+        .unwrap_or_default();
     format!(
         "# Playbook brief — {title}\n\
          \n\
@@ -1120,7 +1351,7 @@ fn brief_markdown(
          {objective}\n\
          \n\
          ## Context\n\
-         - Repository: {repository_name}\n\
+         - {target_label}: {target_name}\n\
          - Path: `{path}`\n\
          - Playbook: `{playbook}`\n\
          - Harness: `omp`\n\
@@ -1133,12 +1364,14 @@ fn brief_markdown(
          \n\
          ## Validation\n\
          {validation}\n\
+         {context_block}\
          \n\
          ## Custom request\n\
          {prompt}\n",
         title = playbook.title(),
         objective = playbook.objective(),
-        path = repository_path.display(),
+        target_name = sanitize_brief_inline(target_name),
+        path = target_path.display(),
         playbook = playbook.id(),
         validation = playbook.validation(),
     )
@@ -1146,16 +1379,23 @@ fn brief_markdown(
 
 fn write_brief(
     playbook: PlaybookId,
-    repository_name: &str,
-    repository_path: &Path,
+    target_name: &str,
+    target_path: &Path,
     custom_prompt: Option<&str>,
+    workspace_context: Option<&str>,
 ) -> Result<PathBuf, AppError> {
     let directory = if Path::new("/tmp").is_dir() {
         Path::new("/tmp")
     } else {
         &std::env::temp_dir()
     };
-    let content = brief_markdown(playbook, repository_name, repository_path, custom_prompt);
+    let content = brief_markdown(
+        playbook,
+        target_name,
+        target_path,
+        custom_prompt,
+        workspace_context,
+    );
     write_brief_in(directory, &content)
 }
 
@@ -1292,6 +1532,9 @@ mod tests {
             (PlaybookId::MigrateMasterToMain, "migrate_master_to_main"),
             (PlaybookId::AuditChanges, "audit_changes"),
             (PlaybookId::PrepareCommitMr, "prepare_commit_mr"),
+            (PlaybookId::CreateWorktree, "create_worktree"),
+            (PlaybookId::AlignWorkspace, "align_workspace"),
+            (PlaybookId::InitStandardizedRepo, "init_standardized_repo"),
         ] {
             assert_eq!(serde_json::to_value(playbook).unwrap(), json!(expected));
             assert_eq!(
@@ -1299,6 +1542,10 @@ mod tests {
                 playbook
             );
         }
+        assert!(PlaybookId::AlignWorkspace.is_workspace_scoped());
+        assert!(PlaybookId::InitStandardizedRepo.is_workspace_scoped());
+        assert!(!PlaybookId::CreateWorktree.is_workspace_scoped());
+        assert!(!PlaybookId::FreeSession.is_workspace_scoped());
     }
 
     #[test]
@@ -1997,6 +2244,7 @@ mod tests {
             "repo",
             &repo,
             Some("Do not touch the main branch."),
+            None,
         );
         assert!(content.contains("## Objective"));
         assert!(content.contains("separate and explicit authorization"));
@@ -2004,6 +2252,17 @@ mod tests {
         assert!(content.contains("secret"));
         assert!(content.contains("Do not touch the main branch."));
         assert!(!content.contains("token="));
+
+        let workspace_brief = brief_markdown(
+            PlaybookId::AlignWorkspace,
+            "Projects",
+            directory.path(),
+            None,
+            Some("- Repositories: 2\n- Legacy master (1): legacy-app"),
+        );
+        assert!(workspace_brief.contains("- Workspace root: Projects"));
+        assert!(workspace_brief.contains("## Workspace summary"));
+        assert!(workspace_brief.contains("Legacy master (1): legacy-app"));
 
         let path = write_brief_in(directory.path(), &content).unwrap();
         let metadata = fs::metadata(&path).unwrap();
@@ -2057,6 +2316,129 @@ mod tests {
         fs::set_permissions(&tern, fs::Permissions::from_mode(0o755)).unwrap();
         let from_path = resolve_tern_from(Some(path_dir.as_os_str()), Some(&home)).unwrap();
         assert_eq!(from_path, tern);
+    }
+
+    #[test]
+    fn formats_workspace_playbook_context_with_escaping_and_caps() {
+        use crate::contracts::RepositoryHygiene;
+
+        let root = PathBuf::from("/tmp/ws");
+        let repos = vec![
+            RepositorySummary {
+                id: "aaa".to_string(),
+                name: "legacy-app".to_string(),
+                path: "/tmp/ws/archive/legacy-app".to_string(),
+                branch: "master".to_string(),
+                is_agent_branch: false,
+                is_worktree: false,
+                worktrees: Vec::new(),
+                upstream: Some("origin/master".to_string()),
+                ahead: 0,
+                behind: 3,
+                staged: 0,
+                unstaged: 1,
+                untracked: 0,
+                conflicts: 0,
+                additions: 2,
+                deletions: 1,
+                last_fetch: None,
+                error: None,
+                activity: None,
+                local_modification_estimate: None,
+                warnings: Vec::new(),
+                hygiene: RepositoryHygiene {
+                    uses_legacy_master: true,
+                    behind_upstream: true,
+                    has_detached_head: false,
+                    can_fast_forward: true,
+                    has_agents_doc: false,
+                },
+            },
+            RepositorySummary {
+                id: "bbb".to_string(),
+                name: "evil\n# heading".to_string(),
+                path: "/tmp/ws/evil\n# heading".to_string(),
+                branch: "HEAD".to_string(),
+                is_agent_branch: false,
+                is_worktree: false,
+                worktrees: Vec::new(),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                staged: 0,
+                unstaged: 0,
+                untracked: 0,
+                conflicts: 1,
+                additions: 0,
+                deletions: 0,
+                last_fetch: None,
+                error: None,
+                activity: None,
+                local_modification_estimate: None,
+                warnings: Vec::new(),
+                hygiene: RepositoryHygiene {
+                    uses_legacy_master: false,
+                    behind_upstream: false,
+                    has_detached_head: true,
+                    can_fast_forward: false,
+                    has_agents_doc: true,
+                },
+            },
+        ];
+        let folders = vec![NonGitFolder {
+            name: "sandbox".to_string(),
+            path: "/tmp/ws/sandbox".to_string(),
+        }];
+        let agents = ActiveAgents::with_unversioned(
+            false,
+            Vec::new(),
+            vec![UnversionedAgentSession {
+                folder_name: "sandbox".to_string(),
+                folder_path: "/tmp/ws/sandbox".to_string(),
+                harness: HarnessKind::Claude,
+                source: AgentSource::Process,
+                block_id: None,
+                pid: Some(42),
+                tab_name: "local".to_string(),
+                title: "Claude Code".to_string(),
+                state: AgentState::Unknown,
+            }],
+        );
+
+        assert!(format_workspace_playbook_context(
+            PlaybookId::CreateWorktree,
+            &root,
+            &repos,
+            &folders,
+            &agents,
+        )
+        .is_none());
+
+        let align = format_workspace_playbook_context(
+            PlaybookId::AlignWorkspace,
+            &root,
+            &repos,
+            &folders,
+            &agents,
+        )
+        .unwrap();
+        assert!(align.contains("Repositories: 2"));
+        assert!(align.contains("Legacy master (1): archive/legacy\\-app"));
+        assert!(align.contains("Behind upstream (1): archive/legacy\\-app \\(\\-3\\)"));
+        assert!(align.contains("Unversioned folders with live agents (1): sandbox \\(claude\\)"));
+        assert!(!align.contains("\n# heading"));
+        assert!(align.contains("evil\\n\\# heading"));
+
+        let init = format_workspace_playbook_context(
+            PlaybookId::InitStandardizedRepo,
+            &root,
+            &repos,
+            &folders,
+            &agents,
+        )
+        .unwrap();
+        assert!(init.contains("Tracked Git repositories: 2"));
+        assert!(init.contains("Unversioned top-level folders (1): sandbox \\(live agent\\)"));
     }
 
 }

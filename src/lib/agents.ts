@@ -1,26 +1,36 @@
 import type {
+  ActiveAgents,
   ActiveAgentSession,
   AgentState,
   HarnessKind,
+  NonGitFolder,
   PlaybookId,
   PlaybookTarget,
   RepositorySummary,
   UnversionedAgentSession,
 } from "@/lib/contracts";
-import { repositoryMarkdownContext } from "@/lib/repository-context";
+import { repositoryRelativePath } from "@/lib/format";
+import {
+  escapeMarkdown,
+  repositoryMarkdownContext,
+} from "@/lib/repository-context";
+
+export type PlaybookScope = "repository" | "workspace";
 
 export type PlaybookDefinition = {
   id: PlaybookId;
+  scope: PlaybookScope;
   label: string;
   description: string;
   objective: string;
   validation: string;
 };
 
-/** English labels shown in the command palette, matching the native titles. */
+/** Repository-scoped playbooks shown in the command palette, matching native titles. */
 export const PLAYBOOKS: readonly PlaybookDefinition[] = [
   {
     id: "free_session",
+    scope: "repository",
     label: "Open agent session",
     description: "Start an agent session with no imposed objective.",
     objective:
@@ -30,6 +40,7 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
   },
   {
     id: "realign_branches",
+    scope: "repository",
     label: "Realign branches",
     description: "Inspect divergence and propose a lossless realignment.",
     objective:
@@ -39,6 +50,7 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
   },
   {
     id: "migrate_master_to_main",
+    scope: "repository",
     label: "Migrate master to main",
     description: "Evaluate migrating the legacy branch name.",
     objective:
@@ -48,6 +60,7 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
   },
   {
     id: "audit_changes",
+    scope: "repository",
     label: "Audit changes",
     description: "Audit local work, remote divergence, and risks.",
     objective:
@@ -57,6 +70,7 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
   },
   {
     id: "prepare_commit_mr",
+    scope: "repository",
     label: "Prepare commit & MR/PR",
     description: "Prepare a clean commit and merge request without publishing.",
     objective:
@@ -64,6 +78,45 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
     validation:
       "Check tests, lint, the full diff, and the commit message before proposing anything.",
   },
+  {
+    id: "create_worktree",
+    scope: "repository",
+    label: "Create isolated worktree",
+    description: "Propose a sibling ../<repo>-wt-<slug> worktree on agent/<slug>.",
+    objective:
+      "Propose creating an isolated sibling git worktree at ../<repo>-wt-<slug> on branch agent/<slug>; ask the Operator for the slug and base branch before creating anything.",
+    validation:
+      "Verify the target sibling path does not exist, the branch name is unused, and the base branch is clean before proposing git worktree add.",
+  },
+];
+
+/** Workspace-scoped hygiene playbooks targeting the active root. */
+export const WORKSPACE_PLAYBOOKS: readonly PlaybookDefinition[] = [
+  {
+    id: "align_workspace",
+    scope: "workspace",
+    label: "Align workspace",
+    description: "Review cross-repo alignment signals and propose a cleanup plan.",
+    objective:
+      "Review the local workspace alignment signals across repositories (conflicts, legacy master branches, behind upstream, detached HEAD, missing AGENTS.md, unversioned agent folders) and propose a prioritized, lossless cleanup plan.",
+    validation:
+      "Confirm every repository status and remote tracking state before proposing any per-repository command or migration.",
+  },
+  {
+    id: "init_standardized_repo",
+    scope: "workspace",
+    label: "Initialize standardized repo",
+    description: "Propose main, .gitignore, and AGENTS.md for a new or unversioned folder.",
+    objective:
+      "Propose initializing a standardized Git repository (branch main, tailored .gitignore, concise AGENTS.md) in a new or existing unversioned folder; confirm target folder and files before creating anything.",
+    validation:
+      "Confirm the target folder has no existing .git directory or colliding files before proposing git init -b main.",
+  },
+];
+
+export const ALL_PLAYBOOKS: readonly PlaybookDefinition[] = [
+  ...PLAYBOOKS,
+  ...WORKSPACE_PLAYBOOKS,
 ];
 
 export const PLAYBOOK_TARGET_OPTIONS: readonly {
@@ -108,6 +161,146 @@ export function playbookPromptMarkdown(
     "",
     "## Repository context",
     repositoryMarkdownContext(repository),
+  ].join("\n");
+}
+
+const MAX_WORKSPACE_BRIEF_ITEMS = 12;
+
+function formatCappedList(label: string, items: readonly string[]): string | null {
+  if (items.length === 0) {
+    return null;
+  }
+  const shown = items
+    .slice(0, MAX_WORKSPACE_BRIEF_ITEMS)
+    .map((item) => escapeMarkdown(item))
+    .join(", ");
+  const more =
+    items.length > MAX_WORKSPACE_BRIEF_ITEMS
+      ? ` (+${items.length - MAX_WORKSPACE_BRIEF_ITEMS} more)`
+      : "";
+  return `- ${label} (${items.length}): ${shown}${more}`;
+}
+
+export type WorkspacePlaybookContext = {
+  root: string;
+  repositories: readonly RepositorySummary[];
+  nonGitFolders: readonly NonGitFolder[];
+  agents: ActiveAgents | null;
+};
+
+/**
+ * Universal Markdown brief for workspace-scoped playbooks (`align_workspace`,
+ * `init_standardized_repo`). Injects bounded local alignment or unversioned
+ * folder signals; never includes file contents, diffs, or secrets.
+ */
+export function workspacePlaybookPromptMarkdown(
+  playbook: PlaybookDefinition,
+  context: WorkspacePlaybookContext,
+): string {
+  const { root, repositories, nonGitFolders, agents } = context;
+  const summaryLines: string[] = [`- Workspace root: ${escapeMarkdown(root)}`];
+
+  if (playbook.id === "align_workspace") {
+    const conflicts: string[] = [];
+    const legacyMaster: string[] = [];
+    const behind: string[] = [];
+    const detached: string[] = [];
+    const dirty: string[] = [];
+    const missingAgentsDoc: string[] = [];
+    let agentBranches = 0;
+    let linkedWorktrees = 0;
+
+    for (const repository of repositories) {
+      const rel = repositoryRelativePath(root, repository.path, repository.name);
+      if (repository.conflicts > 0 || repository.error !== undefined) {
+        conflicts.push(rel);
+      }
+      if (repository.hygiene.usesLegacyMaster) {
+        legacyMaster.push(rel);
+      }
+      if (repository.hygiene.behindUpstream) {
+        behind.push(`${rel} (-${repository.behind})`);
+      }
+      if (repository.hygiene.hasDetachedHead) {
+        detached.push(rel);
+      }
+      if (
+        repository.staged > 0 ||
+        repository.unstaged > 0 ||
+        repository.untracked > 0 ||
+        repository.conflicts > 0
+      ) {
+        dirty.push(rel);
+      }
+      if (!repository.hygiene.hasAgentsDoc) {
+        missingAgentsDoc.push(rel);
+      }
+      if (repository.isAgentBranch) {
+        agentBranches += 1;
+      }
+      if (repository.isWorktree) {
+        linkedWorktrees += 1;
+      }
+    }
+
+    const activeRepoSessions = agents?.sessions.length ?? 0;
+    const unversionedSessions = agents?.unversionedSessions ?? [];
+    const unversionedAgentList = unversionedSessions.map(
+      (session) => `${session.folderName} (${session.harness})`,
+    );
+
+    summaryLines.push(
+      `- Repositories: ${repositories.length} (modified ${dirty.length}, agent branches ${agentBranches}, linked worktrees ${linkedWorktrees}, active agent sessions ${activeRepoSessions})`,
+    );
+    summaryLines.push(
+      `- Unversioned top-level folders: ${nonGitFolders.length} (with live agents: ${unversionedSessions.length})`,
+    );
+    for (const line of [
+      formatCappedList("Conflicts or errors", conflicts),
+      formatCappedList("Legacy master", legacyMaster),
+      formatCappedList("Behind upstream", behind),
+      formatCappedList("Detached HEAD", detached),
+      formatCappedList("Unversioned folders with live agents", unversionedAgentList),
+      formatCappedList("Modified", dirty),
+      formatCappedList("Missing AGENTS.md", missingAgentsDoc),
+    ]) {
+      if (line) {
+        summaryLines.push(line);
+      }
+    }
+  } else {
+    summaryLines.push(`- Tracked Git repositories: ${repositories.length}`);
+    const liveFolderPaths = new Set(
+      (agents?.unversionedSessions ?? []).map((session) => session.folderPath),
+    );
+    const folders = nonGitFolders.map((folder) =>
+      liveFolderPaths.has(folder.path)
+        ? `${folder.name} (live agent)`
+        : folder.name,
+    );
+    const folderLine = formatCappedList("Unversioned top-level folders", folders);
+    summaryLines.push(folderLine ?? "- Unversioned top-level folders: none");
+  }
+
+  return [
+    `# Playbook brief — ${playbook.label}`,
+    "",
+    "## Objective",
+    playbook.objective,
+    "",
+    "## Constraints",
+    "- Start with inspection and planning only: do not modify any file, branch, or remote state.",
+    "- Any local or remote change requires separate and explicit authorization from the Operator.",
+    "- Do not propose or run any `git push`, reset, rebase, or deletion without explicit instruction.",
+    "- Do not disclose or copy any secret, token, key, or environment file.",
+    "",
+    "## Validation",
+    playbook.validation,
+    "",
+    "## Workspace summary",
+    ...summaryLines,
+    "",
+    "Context generated locally by Repo Observatory. No file contents, diff, secret, or agent session is included.",
   ].join("\n");
 }
 

@@ -71,6 +71,7 @@ import {
   filesForMode,
   formatDateTime,
   formatRelativeTime,
+  nestedRepositoryParent,
   pluralize,
   unstagedWithoutConflicts,
   visibleLineDelta,
@@ -170,6 +171,7 @@ function HygieneBadge({
 }
 
 export function RepositoryView({
+  root = null,
   detail,
   detailLoading,
   detailError,
@@ -201,6 +203,7 @@ export function RepositoryView({
   onOpenPalette,
   onFocusAgentSession,
 }: {
+  root?: string | null;
   detail: RepositoryDetail;
   detailLoading: boolean;
   detailError: string | null;
@@ -304,6 +307,7 @@ export function RepositoryView({
   };
 
   const modified = unstagedWithoutConflicts(repository);
+  const nested = nestedRepositoryParent(root, repository.path);
   const lineDelta = visibleLineDelta(
     repository.additions,
     repository.deletions,
@@ -334,6 +338,14 @@ export function RepositoryView({
           >
             {repository.name}
           </h2>
+          {nested ? (
+            <span
+              className="max-w-72 truncate rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              title={repository.path}
+            >
+              {nested.full}/
+            </span>
+          ) : null}
           <Badge
             variant="outline"
             className="h-5 max-w-48 gap-1 rounded px-1.5 font-mono text-[10px]"

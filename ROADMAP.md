@@ -13,20 +13,22 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 
 ### Desktop and discovery
 
-- Tauri v2 app `Repo Observatory`, identifier `dev.durlecode.repo-observatory`, custom macOS window, minimum 680 × 460, `minimumSystemVersion` 13.3.
-- Bounded discovery: depth 12, 100 repositories, 800 visited directories, 500 entries per directory, concurrency 6, symlinks not followed, dependency and artifact folders ignored.
-- Persisted optional root, with a first-run default of `$HOME/Projects` when it exists. Clearing the root does not touch files.
-- Repository summaries with branch or detached label, upstream, ahead/behind, index/worktree/untracked/conflict counters, last fetch, hygiene, warnings, `agent/*` detection, linked worktrees, and pins.
+- Tauri v2 app `Repo Observatory` (`v0.2.0`), identifier `dev.durlecode.repo-observatory`, custom macOS window (`titleBarStyle: Overlay`, native title-bar drag), minimum 680 × 460, `minimumSystemVersion` 13.3.
+- Bounded discovery: depth 12, 100 repositories, 100 top-level non-Git folders, 800 visited directories, 500 entries per directory, concurrency 6, symlinks not followed, dependency and artifact folders ignored.
+- Persisted optional root, with a first-run default of `$HOME/Projects` when it exists, plus a recent roots switcher (`recentRoots`, capped at 5) in the title bar. Clearing the root does not touch files.
+- Repository summaries with branch or detached label, upstream, ahead/behind, index/worktree/untracked/conflict counters, last fetch, hygiene, warnings, `agent/*` detection, linked worktrees, nested-path disambiguation, and pins.
+- Generic read-only local agent detection (`claude`, `codex`, `opencode`, `aider`, `omp`) via macOS `libproc`/`KERN_PROCARGS2` (no shell, no transcript reads, argv head wiped after parsing), merged with optional Tern `omp` telemetry across both Git repositories and unversioned top-level folders.
 - Bounded FSEvents watcher with artifact filtering, `.git/objects/pack` burst suppression, ~350 ms debounce, targeted reinspection, and rediscovery on `.git` add/remove.
 
 ### Radar and inspector
 
-- Stable four-track radar grid at 680 and 980 px: state dot, name/micro-badges, branch, non-zero counters and deltas, compact tabular date with exact tooltip, pins, and overlay actions.
-- Six filters with counts: All / Active / Modified / Agents / Align / Conflicts. Align covers legacy `master`, behind upstream, and detached HEAD; fast-forward is a hint, not an align signal.
-- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, and Finder/Terminal shortcuts confined to the root.
+- Stable four-track radar grid at 680 and 980 px: state dot, name/nested parent badge/micro-badges, branch, non-zero counters and deltas, compact tabular date with exact tooltip, pins, and overlay actions.
+- Six filters with counts: All / Active / Modified / Agents / Align / Conflicts, plus a compact `Priority / Recent / Name` sort selector. Align covers legacy `master`, behind upstream, and detached HEAD; fast-forward is a hint, not an align signal.
+- Unversioned top-level folder signals: folders with a live agent surface in a highlighted banner at the top of the radar; quiet non-Git folders stay collapsed at the bottom with Open in Editor/Finder/Terminal and one-click exclusion.
+- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, bounded read-only **Commits** preview (`↑` / `↓` ahead/behind + last 15 commits), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Terminal shortcuts confined to the root.
 - Keyboard navigation, radar search over name/branch/path/upstream/worktree branches, and an exact 1h / 24h / 7d activity threshold.
-- Settings for theme, activity threshold, optional menu bar, root, excluded folders, and up to 100 pins. Failed exclusion drafts are preserved; accepted settings trigger an authoritative rescan; frontend writes are serialized.
-- `⌘K` command palette (Playbooks → Actions → Repositories on open) for omp playbooks, escaped Markdown context, pins, Finder/Terminal, and repositories; Tern and omp are optional external tools.
+- Settings for theme, activity threshold, preferred editor, `⌘K` playbook target (`Tern / omp`, `Copy prompt`, `Terminal`), optional menu bar, root, excluded folders (with one-click exclusion for unversioned folders), and up to 100 pins. Failed exclusion drafts are preserved; accepted settings trigger an authoritative rescan; frontend writes are serialized.
+- `⌘K` command palette (Playbooks → Workspace → Actions → Repositories on open) with 6 repository playbooks (including *Create isolated worktree*) and 2 global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*), escaped Markdown context, pins, Editor/Finder/Terminal, and repositories; Tern and omp are optional external tools.
 
 ### Diffs, activity, and persistence
 
@@ -50,31 +52,16 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Five read-only tools with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
-## Planned for v0.2
+## Shipped in v0.2
 
-v0.2 focuses on universal multi-agent ergonomics and daily radar comfort while preserving every read-only, offline, and layout invariant (including the 680 px minimum width). Work is scoped into three independent PRs:
+All three v0.2 milestones are implemented while preserving every read-only, offline, and 680 px minimum layout invariant:
 
-### 1. Daily ergonomics (radar & inspector)
-- **Radar sorting** — compact sort selector (`Priority` / `Recent` / `Name`) alongside the activity threshold without shifting the 680 px filter rail.
-- **Read-only commit preview (`↑` / `↓`)** — bounded `git log` tab in the inspector (last 15 commits plus ahead/behind commits relative to upstream, under the same `process.rs` hardening and output cap) so ahead/behind counts are immediately understandable without opening a terminal.
-- **Open in Editor** — read-only detection of installed editors in `/Applications` (Antigravity, Cursor, Zed, VS Code) with a preference in Settings (`Auto` or explicit choice) and the same root confinement check as Finder/Terminal.
-- **Recent roots (`recentRoots`, capped at 5)** — quick switcher in the title-bar root pill to jump between workspaces (for example `~/Projects`, work folders, or demo workspaces).
+1. **Daily ergonomics (PR #3)** — radar sorting (`Priority` / `Recent` / `Name`), read-only commit preview (`↑` / `↓` + recent 15), auto-detected Open in Editor (Antigravity, Cursor, Zed, VS Code), and `recentRoots` quick switcher (capped at 5).
+2. **Multi-agent detection & unversioned folder visibility (PR #4)** — read-only macOS `libproc` local agent scanner (`claude`, `codex`, `opencode`, `aider`, `omp`) merged with optional Tern `omp` telemetry, non-Git top-level folder visibility with live-agent banner and one-click exclusion, and configurable `⌘K` playbook targets (`Tern / omp`, `Copy prompt`, `Terminal`).
+3. **Global hygiene playbooks & `v0.2.0` release** — workspace-scoped playbooks (*Align workspace*, *Initialize standardized repo*) plus *Create isolated worktree*, nested repository path disambiguation in the radar, inspector, and command palette, and `v0.2.0` documentation and metadata.
 
-### 2. Multi-agent detection & unversioned folder visibility
-- **Generic read-only agent detection (no Tern required)** — detect live local coding agent processes (`claude`, `codex`, `opencode`, `aider`, `omp`) via their macOS `cwd` (`libproc`/`proc_pidinfo`, no shell and zero transcript reading). Tern keeps priority for rich `omp` states (`working`/`idle` + focus); other detected agents light up their badge, feed the **Agents** filter, and surface in `observatory_active_agents`.
-- **Non-Git top-level folder signals & one-click exclusion** — optionally surface top-level folders under the workspace root that have no `.git` directory:
-  - highlight if a live agent is running inside an unversioned folder (preventing unnoticed non-Git agent work);
-  - allow one-click addition of non-Git noise folders directly to `excludedFolders` from Settings instead of typing names manually.
-- **Configurable `⌘K` playbook target** — choose in Settings between `Tern / omp`, `Copy prompt` (universal clipboard brief + repository context for any agent), or `Terminal`.
+## Planned beyond v0.2
 
-### 3. Global hygiene playbooks & v0.2.0 release
-- **Global workspace playbooks in `⌘K`** (delegated to the configured target, zero Git writes in Rust):
-  - *Align workspace* (injects the current `AlignmentReport` summary);
-  - *Create isolated `agent/<slug>` worktree* (`../<repo>-wt-<slug>`);
-  - *Initialize standardized repository* (`main`, `.gitignore`, `AGENTS.md`).
-- **Release `v0.2.0`** — update documentation and version metadata (`0.2.0`), verify green macOS CI, and publish the `v0.2.0` GitHub Release.
-
-### Deferred beyond v0.2
 - Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
 - Homebrew Cask / Tap distribution.
 
@@ -99,7 +86,7 @@ v0.2 focuses on universal multi-agent ergonomics and daily radar comfort while p
 - **Submodule internals are ignored.** `git status --ignore-submodules=all` is intentional; `canFastForward` is a hint, never merge authorization.
 - **Diffs are scoped.** Compare uses `ref...HEAD` and excludes untracked files; conflicts show working copy vs. ours (`--ours`); large patches are truncated and flagged.
 - **Worktrees are informational.** Bare repositories are not listed separately, and submodules are not opened as independent repositories.
-- **Tern and omp are optional dependencies.** Without them, sessions stay unknown and playbooks return a native error; no session content is read.
+- **Tern and omp are optional dependencies.** Without Tern, local `claude`/`codex`/`opencode`/`aider`/`omp` processes are still detected read-only by `cwd` (with `unknown` working/idle state) and `⌘K` playbooks can target **Copy prompt** or **Terminal**; no session content or transcript is ever read.
 - **The watcher requires the app to run.** A repository added deeper may need an explicit rescan.
 - **Minimum supported platform validation is a limitation.** Rendering, dialogs, animations, the macOS package, and real FSEvents event ordering still need validation on the declared macOS 13.3 target; the Vite `safari15` target is not a substitute.
 - **Builds are unsigned and unnotarized.** Gatekeeper may warn on first launch.
