@@ -2,6 +2,7 @@
 
 **A native, read-only radar for the Git repositories inside one bounded project root.**
 
+[![CI](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml/badge.svg)](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml)
 ![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black)
 ![Tauri v2 + Rust](https://img.shields.io/badge/Tauri%20v2%20%2B%20Rust-24C8DB)
 ![Read-Only & Offline](https://img.shields.io/badge/Read--Only%20%26%20Offline-2f855a)
@@ -94,6 +95,23 @@ Once connected, you can query your entire local workspace directly from chat wit
 - **Cross-repo diff review:** *"Inspect the unstaged diff in `pulse-web` (or compare `ledger-core` against `origin/main`) and flag anything risky before I commit."*
 - **Safe realignment plan:** *"List every repo still on `master` or behind `origin/main`, and propose a step-by-step cleanup plan without modifying anything until I approve."*
 
+## Recommended agent conventions
+
+Repo Observatory works on any ordinary Git folder with zero configuration. If you work with AI coding agents (Claude Code, OpenCode, Codex, Cursor, omp, etc.), adding these conventions to your global `AGENTS.md` or `CLAUDE.md` makes every radar signal light up automatically:
+
+- **Use `agent/<topic>` branches** for substantial agent work instead of editing directly on `main` — lights up the `AGENT` badge and the **Agents** filter.
+- **Keep concurrent worktrees as siblings** (`../<repo>-wt-<topic>`) — surfaces the `wt` badge and linked worktree inspector automatically.
+- **Standardize on `main` + a root `AGENTS.md` (or `CLAUDE.md`)** and delete merged remote branches on merge — keeps the **Align** filter clean.
+- **Connect the stdio MCP server** so your agent reads the exact same read-only snapshot as the radar before proposing commits, PRs, or cleanup plans.
+
+```markdown
+## Git & workspace conventions (Repo Observatory)
+- Use `agent/<topic>` branches for substantial changes; never edit or push directly on `main`.
+- Place parallel git worktrees in sibling directories (`../<repo>-wt-<topic>`).
+- Initialize new repositories on `main` with a concise `AGENTS.md`.
+- Query `repo-observatory` MCP (`observatory_alignment_report`, `observatory_overview`) before proposing cross-repo cleanup.
+```
+
 ## Demo workspace
 
 Create a disposable workspace at `/private/tmp/repo-observatory-demo`, with local remotes in the sibling `/private/tmp/repo-observatory-demo-remotes`:
@@ -118,6 +136,7 @@ The script is for screenshots, the README report sample, and manual exploration.
 
 ```bash
 pnpm install
+pnpm build
 pnpm build:cli
 pnpm tauri build
 ```
