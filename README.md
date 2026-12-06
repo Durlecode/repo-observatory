@@ -21,8 +21,8 @@
 
 - **Live FSEvents Radar** — a stable four-column grid with state dots, nested-path disambiguation, branch, counters, compact dates, pins, `Priority / Recent / Name` sorting, recent roots switcher, keyboard navigation, and targeted refreshes when repositories change on disk.
 - **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc` (no shell, no transcript reads), with optional Tern priority for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked worktrees, and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
-- **Diff & Commit Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, plus a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits) and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code).
-- **⌘K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp**, **Copy prompt** (universal Markdown brief + escaped context), or **Terminal**.
+- **Diff, Commit & Branch Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code).
+- **⌘K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp**, **Copy prompt** (universal Markdown brief + escaped context), or **Terminal**.
 - **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
 
 | Diff inspector (Light mode) | Command palette `⌘K` (Dark mode) |
@@ -79,8 +79,8 @@ Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, 
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted workspace overview and non-Git top-level folders |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists, and unversioned folders |
-| `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, references, and bounded commit preview |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches), and unversioned folders |
+| `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, local branches, references, and bounded commit preview |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
 | `observatory_active_agents` | `root?` | Live local agents (Tern `omp` + read-only `libproc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
@@ -189,7 +189,7 @@ The build is **not Apple-notarized or signed with a Developer ID**. macOS may sh
 
 ### Trust boundary
 
-The Rust backend is the security boundary and is intentionally readable. Before building or trusting a binary, ask your own coding agent to audit every Git and filesystem call in `src-tauri/` independently, starting with `git.rs`, `process.rs`, `local_agents.rs`, `editor.rs`, `app.rs`, `watcher.rs`, `query.rs`, and `mcp.rs`. Do not treat this README as proof.
+The Rust backend is the security boundary and is intentionally readable. Before building or trusting a binary, ask your own coding agent to audit every Git and filesystem call in `src-tauri/` independently, starting with `git.rs`, `branches.rs`, `process.rs`, `local_agents.rs`, `editor.rs`, `app/`, `watcher.rs`, `query.rs`, and `mcp.rs`. Do not treat this README as proof.
 
 The runtime is zero-network and read-only: no HTTP server, no telemetry, no `fetch`, no Git write commands, and no worktree creation. Git operations remain external Terminal actions under your own authorization. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full threat model and bounds.
 

@@ -1,4 +1,9 @@
-import type { DiffMode, FileChange, RepositorySummary } from "@/lib/contracts";
+import type {
+  BranchHygieneSummary,
+  DiffMode,
+  FileChange,
+  RepositorySummary,
+} from "@/lib/contracts";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
   dateStyle: "short",
@@ -310,6 +315,46 @@ export function nestedRepositoryParent(
   const segments = full.split("/");
   const compact = segments.length > 1 ? `${segments[0]}/…` : `${full}/`;
   return { full, compact, relativePath };
+}
+
+export type StaleBranchBadge = {
+  label: string;
+  hint: string;
+  hasGone: boolean;
+};
+
+/**
+ * Compact factual summary for local branches that are strictly merged into the
+ * local base branch or whose tracked upstream is marked `[gone]`. Returns null
+ * when neither signal is present so ordinary radar rows stay uncluttered.
+ */
+export function staleBranchBadge(
+  summary: BranchHygieneSummary | undefined,
+): StaleBranchBadge | null {
+  if (!summary || (summary.mergedCount === 0 && summary.goneCount === 0)) {
+    return null;
+  }
+  const { localCount, mergedCount, goneCount } = summary;
+  const label =
+    mergedCount > 0 && goneCount > 0
+      ? `${mergedCount}m · ${goneCount}g`
+      : goneCount > 0
+        ? `${goneCount} gone`
+        : `${mergedCount} merged`;
+
+  const parts: string[] = [];
+  if (mergedCount > 0) {
+    parts.push(pluralize(mergedCount, "merged branch", "merged branches"));
+  }
+  if (goneCount > 0) {
+    parts.push(`${goneCount} upstream gone`);
+  }
+  const hint = `${parts.join(" · ")} (${pluralize(localCount, "local branch", "local branches")}) · local view only, no fetch`;
+  return {
+    label,
+    hint,
+    hasGone: goneCount > 0,
+  };
 }
 
 

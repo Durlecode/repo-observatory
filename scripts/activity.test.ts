@@ -30,6 +30,7 @@ import {
   nestedRepositoryParent,
   pluralize,
   repositoryRelativePath,
+  staleBranchBadge,
   visibleLineDelta,
 } from "../src/lib/format";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
@@ -727,10 +728,10 @@ test("line deltas hide each zero independently and never render +0 or −0", () 
   }
 });
 
-test("playbook order keeps all six repository entries and migrates first on master", () => {
+test("playbook order keeps all seven repository entries and migrates first on master", () => {
   assert.deepEqual(preferredPlaybookOrder(false), PLAYBOOKS);
   const legacyOrder = preferredPlaybookOrder(true);
-  assert.equal(legacyOrder.length, 6);
+  assert.equal(legacyOrder.length, 7);
   assert.equal(legacyOrder[0]?.id, "migrate_master_to_main");
   assert.deepEqual(
     new Set(legacyOrder.map((playbook) => playbook.id)),
@@ -1022,5 +1023,68 @@ test("nestedRepositoryParent disambiguates nested repos while keeping top-level 
       "/workspace/vps-backup/home/ubuntu/projects/deploy-webhook-system",
     ),
     "vps-backup/home/ubuntu/projects/deploy-webhook-system",
+  );
+});
+
+test("staleBranchBadge formats factual branch counts and clean_stale_branches playbook escapes context", () => {
+  assert.equal(staleBranchBadge(undefined), null);
+  assert.equal(
+    staleBranchBadge({ localCount: 3, mergedCount: 0, goneCount: 0 }),
+    null,
+  );
+  assert.deepEqual(
+    staleBranchBadge({ localCount: 4, mergedCount: 2, goneCount: 0 }),
+    {
+      label: "2 merged",
+      hint: "2 merged branches (4 local branches) · local view only, no fetch",
+      hasGone: false,
+    },
+  );
+  assert.deepEqual(
+    staleBranchBadge({ localCount: 2, mergedCount: 0, goneCount: 1 }),
+    {
+      label: "1 gone",
+      hint: "1 upstream gone (2 local branches) · local view only, no fetch",
+      hasGone: true,
+    },
+  );
+  assert.deepEqual(
+    staleBranchBadge({ localCount: 5, mergedCount: 1, goneCount: 2 }),
+    {
+      label: "1m · 2g",
+      hint: "1 merged branch · 2 upstream gone (5 local branches) · local view only, no fetch",
+      hasGone: true,
+    },
+  );
+
+  const cleanup = PLAYBOOKS.find((item) => item.id === "clean_stale_branches");
+  assert.ok(cleanup);
+  const repository = repo("app\n# injected", {
+    branches: { localCount: 5, mergedCount: 2, goneCount: 1 },
+  });
+  const prompt = playbookPromptMarkdown(cleanup, repository);
+  assert.match(prompt, /^# Playbook brief — Clean up stale branches/m);
+  assert.match(prompt, /git branch -d/);
+  assert.match(
+    prompt,
+    /Local branches: 5 total \(merged 2, upstream gone 1\)/,
+  );
+  assert.doesNotMatch(prompt, /^# injected/m);
+
+  const align = WORKSPACE_PLAYBOOKS.find((item) => item.id === "align_workspace")!;
+  const alignPrompt = workspacePlaybookPromptMarkdown(align, {
+    root: "/workspace",
+    repositories: [
+      repo("branchy-app", {
+        path: "/workspace/branchy-app",
+        branches: { localCount: 4, mergedCount: 2, goneCount: 1 },
+      }),
+    ],
+    nonGitFolders: [],
+    agents: null,
+  });
+  assert.match(
+    alignPrompt,
+    /Stale branches \(1\): branchy\\-app \\\(merged 2, gone 1\\\)/,
   );
 });

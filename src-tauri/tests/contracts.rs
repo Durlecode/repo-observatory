@@ -27,6 +27,9 @@ fn summary_serializes_camel_case_and_omits_optional_error() {
     ] {
         assert_eq!(value["hygiene"][key], json!(false), "hygiene.{key}");
     }
+    assert_eq!(value["branches"]["localCount"], json!(0));
+    assert_eq!(value["branches"]["mergedCount"], json!(0));
+    assert_eq!(value["branches"]["goneCount"], json!(0));
 
     summary.error = None;
     let value: Value = serde_json::to_value(&summary).unwrap();

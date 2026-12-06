@@ -225,14 +225,22 @@ publish_initial() {
   git_at "$TARGET/$name" push --quiet --set-upstream origin "$branch"
 }
 
-# aurora-api: main, clean, ahead 2, AGENTS.md.
+# aurora-api: main, clean, ahead 2, AGENTS.md, plus 1 merged and 1 [gone] local branch.
 repo=$TARGET/aurora-api
 make_repo aurora-api main
 printf 'export function health() {\n  return { status: "ok" };\n}\n' > "$repo/health.ts"
 commit_all "$repo" "chore: scaffold aurora api"
 publish_initial aurora-api main
+git_at "$repo" checkout --quiet -b feature/legacy-metrics
+printf 'export const metricsEnabled = true;\n' > "$repo/metrics.ts"
+commit_all "$repo" "feat(metrics): initial counter"
+git_at "$repo" push --quiet --set-upstream origin feature/legacy-metrics
+git_at "$repo" checkout --quiet main
+git_at "$repo" push --quiet origin --delete feature/legacy-metrics
+git_at "$repo" fetch --quiet --prune origin
 printf 'const startedAt = Date.now();\n\nexport function health() {\n  return { status: "ok", version: "0.4.0", uptimeMs: Date.now() - startedAt };\n}\n' > "$repo/health.ts"
 commit_all "$repo" "feat(health): report version"
+git_at "$repo" branch agent/health-version main
 printf '# aurora-api — agent notes\n\n- Keep health routes in `health.ts`.\n- Preserve the dependency-free service.\n' > "$repo/AGENTS.md"
 commit_all "$repo" "docs: add agent notes"
 

@@ -1139,6 +1139,200 @@ fn mcp_batches_drop_notifications_without_pollution() {
     assert!(only_notification.stderr.is_empty());
 }
 
+#[test]
+fn cli_and_mcp_report_and_detail_expose_stale_and_local_branches() {
+    let fixture = Fixture::new();
+    let ws_root = fixture.dir("workspace");
+    let data = fixture.dir("data");
+    let home = fixture.dir("home");
+    let remote = fixture.dir("remote.git");
+    git(&remote, &["init", "-q", "--bare"]);
+
+    let repo = init_repo(&ws_root, "branch-repo");
+    write(&repo.join("README.md"), "hello\n");
+    commit(&repo, "init");
+    git(&repo, &["remote", "add", "origin", &path_string(&remote)]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+    // Strictly merged local branch.
+    git(&repo, &["branch", "agent/merged-done", "main"]);
+    // Tracked branch whose upstream is deleted and pruned ([gone]).
+    git(&repo, &["checkout", "-q", "-b", "feature/pruned"]);
+    write(&repo.join("pruned.txt"), "bye\n");
+    commit(&repo, "pruned work");
+    git(&repo, &["push", "-q", "-u", "origin", "feature/pruned"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["push", "-q", "origin", "--delete", "feature/pruned"]);
+    git(&repo, &["fetch", "-q", "--prune", "origin"]);
+
+    let root_text = path_string(&ws_root);
+    let data_text = path_string(&data);
+    let run_cli = |args: &[&str], stdin: Option<&[u8]>| -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env(
+                "PATH",
+                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            )
+            .env("TMPDIR", "/tmp")
+            .env("LC_ALL", "C")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match stdin {
+            None => command.output().expect("run cli"),
+            Some(input) => {
+                command.stdin(Stdio::piped());
+                let mut child = command.spawn().expect("spawn cli");
+                let mut handle = child.stdin.take().expect("stdin");
+                let payload = input.to_vec();
+                let writer = std::thread::spawn(move || {
+                    let _ = handle.write_all(&payload);
+                });
+                let output = child.wait_with_output().expect("wait cli");
+                writer.join().expect("stdin writer");
+                output
+            }
+        }
+    };
+
+    // CLI JSON report
+    let report_out = run_cli(
+        &[
+            "report",
+            "--no-agents",
+            "--json",
+            "--root",
+            &root_text,
+            "--data-dir",
+            &data_text,
+        ],
+        None,
+    );
+    assert_success(&report_out);
+    let report_json: Value = serde_json::from_slice(&report_out.stdout).unwrap();
+    assert_eq!(report_json["counts"]["mergedBranches"], json!(1));
+    assert_eq!(report_json["counts"]["goneBranches"], json!(1));
+    assert_eq!(report_json["staleBranches"].as_array().unwrap().len(), 1);
+    assert_eq!(report_json["staleBranches"][0]["name"], json!("branch-repo"));
+    assert_eq!(
+        report_json["staleBranches"][0]["branches"]["mergedCount"],
+        json!(1)
+    );
+    assert_eq!(
+        report_json["staleBranches"][0]["branches"]["goneCount"],
+        json!(1)
+    );
+
+    // CLI human report
+    let report_text_out = run_cli(
+        &[
+            "report",
+            "--no-agents",
+            "--root",
+            &root_text,
+            "--data-dir",
+            &data_text,
+        ],
+        None,
+    );
+    assert_success(&report_text_out);
+    let report_text = String::from_utf8(report_text_out.stdout).unwrap();
+    assert!(report_text.contains("Merged local branches: 1"));
+    assert!(report_text.contains("Upstream gone branches: 1"));
+    assert!(report_text.contains("## Stale branches (1)"));
+
+    // CLI JSON repo detail
+    let detail_out = run_cli(
+        &[
+            "repo",
+            "branch-repo",
+            "--json",
+            "--root",
+            &root_text,
+            "--data-dir",
+            &data_text,
+        ],
+        None,
+    );
+    assert_success(&detail_out);
+    let detail_json: Value = serde_json::from_slice(&detail_out.stdout).unwrap();
+    assert_eq!(detail_json["branchesBaseRef"], json!("main"));
+    assert_eq!(detail_json["branchesTruncated"], json!(false));
+    assert_eq!(detail_json["branches"].as_array().unwrap().len(), 3);
+
+    // CLI human repo detail
+    let detail_text_out = run_cli(
+        &[
+            "repo",
+            "branch-repo",
+            "--root",
+            &root_text,
+            "--data-dir",
+            &data_text,
+        ],
+        None,
+    );
+    assert_success(&detail_text_out);
+    let detail_text = String::from_utf8(detail_text_out.stdout).unwrap();
+    assert!(detail_text.contains("## Local branches (3)"));
+    assert!(detail_text.contains("[merged into main]"));
+    assert!(detail_text.contains("[upstream gone]"));
+
+    // MCP observatory_alignment_report & observatory_repo_detail JSON/structuredContent parity
+    let mut mcp_payload = Vec::new();
+    mcp_payload.extend(mcp_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "observatory_alignment_report",
+            "arguments": { "root": root_text, "includeAgents": false }
+        }
+    })));
+    mcp_payload.extend(mcp_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "observatory_repo_detail",
+            "arguments": { "repository": "branch-repo", "root": root_text }
+        }
+    })));
+    let mcp_out = run_cli(&["mcp", "--data-dir", &data_text], Some(&mcp_payload));
+    assert_success(&mcp_out);
+    let messages: Vec<Value> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(messages.len(), 2);
+
+    let mcp_report = &messages[0]["result"];
+    assert_eq!(mcp_report["isError"], json!(false));
+    let mcp_report_text: Value =
+        serde_json::from_str(mcp_report["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mcp_report_text, mcp_report["structuredContent"]);
+    assert_eq!(mcp_report["structuredContent"]["counts"]["mergedBranches"], json!(1));
+    assert_eq!(mcp_report["structuredContent"]["counts"]["goneBranches"], json!(1));
+
+    let mcp_detail = &messages[1]["result"];
+    assert_eq!(mcp_detail["isError"], json!(false));
+    let mcp_detail_text: Value =
+        serde_json::from_str(mcp_detail["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mcp_detail_text, mcp_detail["structuredContent"]);
+    assert_eq!(mcp_detail["structuredContent"]["branchesBaseRef"], json!("main"));
+    assert_eq!(
+        mcp_detail["structuredContent"]["branches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
 fn padded_ping(id: i64, target: usize) -> Vec<u8> {
     let empty = json!({
         "jsonrpc": "2.0",

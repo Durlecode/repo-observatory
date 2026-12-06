@@ -13,7 +13,7 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 
 ### Desktop and discovery
 
-- Tauri v2 app `Repo Observatory` (`v0.2.0`), identifier `dev.durlecode.repo-observatory`, custom macOS window (`titleBarStyle: Overlay`, native title-bar drag), minimum 680 × 460, `minimumSystemVersion` 13.3.
+- Tauri v2 app `Repo Observatory` (`v0.3.0`), identifier `dev.durlecode.repo-observatory`, custom macOS window (`titleBarStyle: Overlay`, native title-bar drag), minimum 680 × 460, `minimumSystemVersion` 13.3.
 - Bounded discovery: depth 12, 100 repositories, 100 top-level non-Git folders, 800 visited directories, 500 entries per directory, concurrency 6, symlinks not followed, dependency and artifact folders ignored.
 - Persisted optional root, with a first-run default of `$HOME/Projects` when it exists, plus a recent roots switcher (`recentRoots`, capped at 5) in the title bar. Clearing the root does not touch files.
 - Repository summaries with branch or detached label, upstream, ahead/behind, index/worktree/untracked/conflict counters, last fetch, hygiene, warnings, `agent/*` detection, linked worktrees, nested-path disambiguation, and pins.
@@ -25,10 +25,10 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - Stable four-track radar grid at 680 and 980 px: state dot, name/nested parent badge/micro-badges, branch, non-zero counters and deltas, compact tabular date with exact tooltip, pins, and overlay actions.
 - Six filters with counts: All / Active / Modified / Agents / Align / Conflicts, plus a compact `Priority / Recent / Name` sort selector. Align covers legacy `master`, behind upstream, and detached HEAD; fast-forward is a hint, not an align signal.
 - Unversioned top-level folder signals: folders with a live agent surface in a highlighted banner at the top of the radar; quiet non-Git folders stay collapsed at the bottom with Open in Editor/Finder/Terminal and one-click exclusion.
-- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, bounded read-only **Commits** preview (`↑` / `↓` ahead/behind + last 15 commits), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Terminal shortcuts confined to the root.
+- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, bounded read-only **Commits** preview (`↑` / `↓` ahead/behind + last 15 commits), read-only **Branches** tab (`merged`, `upstream gone`, `agent`, `worktree`, commit age), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Terminal shortcuts confined to the root.
 - Keyboard navigation, radar search over name/branch/path/upstream/worktree branches, and an exact 1h / 24h / 7d activity threshold.
 - Settings for theme, activity threshold, preferred editor, `⌘K` playbook target (`Tern / omp`, `Copy prompt`, `Terminal`), optional menu bar, root, excluded folders (with one-click exclusion for unversioned folders), and up to 100 pins. Failed exclusion drafts are preserved; accepted settings trigger an authoritative rescan; frontend writes are serialized.
-- `⌘K` command palette (Playbooks → Workspace → Actions → Repositories on open) with 6 repository playbooks (including *Create isolated worktree*) and 2 global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*), escaped Markdown context, pins, Editor/Finder/Terminal, and repositories; Tern and omp are optional external tools.
+- `⌘K` command palette (Playbooks → Workspace → Actions → Repositories on open) with 7 repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and 2 global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*), escaped Markdown context, pins, Editor/Finder/Terminal, and repositories; Tern and omp are optional external tools.
 
 ### Diffs, activity, and persistence
 
@@ -52,6 +52,11 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Five read-only tools with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.3
+
+- **Modular architecture pass (PR #10)** — decomposed `src-tauri/src/app.rs` → `src-tauri/src/app/`, `src-tauri/src/harness.rs` → `src-tauri/src/harness/`, and `src/App.tsx` → `title-bar.tsx`, `filter-rail.tsx`, and `use-radar-shortcuts.ts` with zero behavioral or contract changes.
+- **Read-only local branch detection & hygiene (`v0.3.0`)** — dedicated `src-tauri/src/branches.rs` engine inspecting `refs/heads/` (capped at 100, conditional `--merged` only on multi-branch repos), compact radar stale-branch pills, Inspector **Branches** tab with factual badges (`current`, `worktree`, `agent`, `merged`, `upstream gone`) and explicit local-only notice, CLI/MCP exposure (`mergedBranches`, `goneBranches`, `staleBranches`, and `branches` detail), and the repository-scoped *Clean up stale branches* (`clean_stale_branches`) playbook in `⌘K`.
+
 ## Shipped in v0.2
 
 All three v0.2 milestones are implemented while preserving every read-only, offline, and 680 px minimum layout invariant:
@@ -60,7 +65,7 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 2. **Multi-agent detection & unversioned folder visibility (PR #4)** — read-only macOS `libproc` local agent scanner (`claude`, `codex`, `opencode`, `aider`, `omp`) merged with optional Tern `omp` telemetry, non-Git top-level folder visibility with live-agent banner and one-click exclusion, and configurable `⌘K` playbook targets (`Tern / omp`, `Copy prompt`, `Terminal`).
 3. **Global hygiene playbooks & `v0.2.0` release** — workspace-scoped playbooks (*Align workspace*, *Initialize standardized repo*) plus *Create isolated worktree*, nested repository path disambiguation in the radar, inspector, and command palette, and `v0.2.0` documentation and metadata.
 
-## Planned beyond v0.2
+## Planned beyond v0.3
 
 - Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
 
