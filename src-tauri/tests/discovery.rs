@@ -373,3 +373,44 @@ fn discovery_uses_bfs_prunes_repo_trees_and_still_finds_nested_worktrees() {
     );
     assert!(discovery.metadata[&wt_canonical].is_worktree);
 }
+
+#[test]
+fn discovery_records_non_git_top_level_folders_and_excludes_containers_and_exclusions() {
+    let fixture = Fixture::new();
+    let root = fixture.root.clone();
+
+    let git_repo = root.join("alpha");
+    fake_repo(&git_repo);
+    let container_child = root.join("group").join("inner");
+    fake_repo(&container_child);
+
+    let unversioned = root.join("scratch-app");
+    std::fs::create_dir_all(&unversioned).unwrap();
+    let excluded_non_git = root.join("noise");
+    std::fs::create_dir_all(&excluded_non_git).unwrap();
+    let skipped_dir = root.join("node_modules");
+    std::fs::create_dir_all(&skipped_dir).unwrap();
+    let hidden_dir = root.join(".hidden-scratch");
+    std::fs::create_dir_all(&hidden_dir).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = tempfile::TempDir::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("symlink-folder")).unwrap();
+    }
+
+    let excluded = metadata::ExcludedFolders::from_values(&["noise".to_string()]);
+    let discovery = metadata::discover_repositories_filtered(&root, &excluded);
+    let folder_names: Vec<&str> = discovery
+        .non_git_folders
+        .iter()
+        .map(|folder| folder.name.as_str())
+        .collect();
+    assert_eq!(folder_names, vec!["scratch-app"]);
+    assert_eq!(
+        discovery.non_git_folders[0].path,
+        std::fs::canonicalize(&unversioned)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    );
+}

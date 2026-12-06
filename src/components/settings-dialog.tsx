@@ -6,10 +6,12 @@ import {
   LayersIcon,
   MonitorIcon,
   MoonIcon,
+  PlusIcon,
   SaveIcon,
   StarIcon,
   SunIcon,
   Trash2Icon,
+  ZapIcon,
 } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -39,12 +41,16 @@ import {
   ACTIVITY_THRESHOLD_OPTIONS,
   type ActivityThreshold,
 } from "@/lib/activity";
+import { PLAYBOOK_TARGET_OPTIONS } from "@/lib/agents";
 import type {
   EditorPreference,
   InstalledEditor,
+  NonGitFolder,
+  PlaybookTarget,
   Settings,
   SettingsPatch,
   Theme,
+  UnversionedAgentSession,
 } from "@/lib/contracts";
 import { pluralize } from "@/lib/format";
 
@@ -83,6 +89,10 @@ function isTheme(value: string): value is Theme {
   return THEME_OPTIONS.some((option) => option.value === value);
 }
 
+function isPlaybookTarget(value: string): value is PlaybookTarget {
+  return PLAYBOOK_TARGET_OPTIONS.some((option) => option.value === value);
+}
+
 /** One folder per line, trimmed, empty lines ignored; Unicode is preserved. */
 function parseExcludedFolders(draft: string): string[] {
   return draft
@@ -96,10 +106,13 @@ export function SettingsDialog({
   onOpenChange,
   settings,
   availableEditors,
+  nonGitFolders,
+  unversionedSessionsByPath,
   loading,
   error,
   busy,
   onUpdate,
+  onExcludeFolder,
   onChooseRoot,
   onClearRoot,
 }: {
@@ -107,10 +120,13 @@ export function SettingsDialog({
   onOpenChange: (open: boolean) => void;
   settings: Settings | null;
   availableEditors: readonly InstalledEditor[];
+  nonGitFolders: readonly NonGitFolder[];
+  unversionedSessionsByPath: ReadonlyMap<string, UnversionedAgentSession[]>;
   loading: boolean;
   error: string | null;
   busy: boolean;
   onUpdate: (patch: SettingsPatch) => Promise<boolean>;
+  onExcludeFolder: (folderName: string) => Promise<boolean>;
   onChooseRoot: () => Promise<boolean>;
   onClearRoot: () => Promise<boolean>;
 }) {
@@ -329,6 +345,48 @@ export function SettingsDialog({
 
             <Separator />
 
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <ZapIcon
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                  Command palette playbook target
+                </span>
+              </div>
+              <ToggleGroup
+                type="single"
+                value={settings.playbookTarget}
+                onValueChange={(value) => {
+                  if (isPlaybookTarget(value)) {
+                    void onUpdate({ playbookTarget: value });
+                  }
+                }}
+                variant="outline"
+                size="sm"
+                className="grid w-full grid-cols-3"
+                disabled={busy}
+              >
+                {PLAYBOOK_TARGET_OPTIONS.map((option) => (
+                  <ToggleGroupItem
+                    key={option.value}
+                    value={option.value}
+                    className="px-2 text-[11px]"
+                  >
+                    {option.label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Choose how ⌘K playbooks run: launch omp in Tern, copy a
+                structured Markdown prompt for any agent, or open Terminal with
+                the prompt copied.
+              </p>
+            </section>
+
+            <Separator />
+
             <section className="flex items-center justify-between gap-4">
               <div className="flex min-w-0 flex-col gap-1">
                 <Label htmlFor={trayId} className="text-xs">
@@ -458,6 +516,70 @@ export function SettingsDialog({
                 <p className="text-[10.5px] leading-relaxed text-success">
                   Exclusions saved; the scan restarted.
                 </p>
+              ) : null}
+              {nonGitFolders.length > 0 ? (
+                <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                      Unversioned folders in root (no .git)
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground tabular">
+                      {nonGitFolders.length}
+                    </span>
+                  </div>
+                  <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                    {nonGitFolders.map((folder) => {
+                      const folderSessions =
+                        unversionedSessionsByPath.get(folder.path) ?? [];
+                      const alreadyExcluded =
+                        savedExclusions.includes(folder.name) ||
+                        excludedFolders.includes(folder.name);
+                      return (
+                        <li
+                          key={folder.path}
+                          className="flex items-center gap-2 text-[11px]"
+                        >
+                          <span
+                            className="min-w-0 flex-1 truncate font-mono"
+                            title={folder.path}
+                          >
+                            {folder.name}
+                          </span>
+                          {folderSessions.length > 0 ? (
+                            <span className="shrink-0 rounded border border-agent/30 bg-agent/10 px-1 font-mono text-[9px] uppercase text-agent">
+                              {folderSessions
+                                .map((session) => session.harness)
+                                .join(" · ")}
+                            </span>
+                          ) : null}
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={busy || excludedSaving || alreadyExcluded}
+                            onClick={() => {
+                              if (excludedDirty) {
+                                setExcludedDraft((draft) =>
+                                  draft.trim().length > 0
+                                    ? `${draft.trimEnd()}\n${folder.name}`
+                                    : folder.name,
+                                );
+                                setExcludedSaved(false);
+                                setExcludedError(false);
+                              } else {
+                                void onExcludeFolder(folder.name);
+                              }
+                            }}
+                            className="h-5 shrink-0 gap-1 px-1.5 text-[10px]"
+                          >
+                            <PlusIcon className="size-2.5" />
+                            Exclude
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               ) : null}
             </section>
 

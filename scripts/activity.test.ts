@@ -15,8 +15,11 @@ import {
   togglePinnedRepo,
 } from "../src/lib/activity";
 import {
+  agentSessionKey,
   groupAgentSessions,
+  groupUnversionedAgentSessions,
   PLAYBOOKS,
+  playbookPromptMarkdown,
   preferredAgentSession,
   preferredPlaybookOrder,
 } from "../src/lib/agents";
@@ -27,6 +30,7 @@ import type {
   RepositoryActivity,
   RepositoryHygiene,
   RepositorySummary,
+  UnversionedAgentSession,
   WorktreeInfo,
 } from "../src/lib/contracts";
 
@@ -91,6 +95,7 @@ function session(
   return {
     repositoryId,
     harness: "omp",
+    source: "tern",
     blockId,
     tabName: `tab-${blockId}`,
     title: `Session ${blockId}`,
@@ -827,4 +832,84 @@ test("radar sorting switches between priority, recent, and name while keeping pi
     ).map((entry) => entry.name),
     ["Alpha-dirty", "zeta-conflict"],
   );
+});
+
+test("multi-agent selection prefers Tern on state ties and groups unversioned sessions", () => {
+  const procClaude: ActiveAgentSession = {
+    repositoryId: "repo-a",
+    harness: "claude",
+    source: "process",
+    pid: 4242,
+    tabName: "local",
+    title: "Claude Code",
+    state: "unknown",
+  };
+  const ternUnknown: ActiveAgentSession = {
+    repositoryId: "repo-a",
+    harness: "omp",
+    source: "tern",
+    blockId: 9,
+    tabName: "repo // omp",
+    title: "omp",
+    state: "unknown",
+  };
+  assert.equal(
+    preferredAgentSession([procClaude, ternUnknown], "repo-a")?.blockId,
+    9,
+  );
+  assert.equal(
+    preferredAgentSession([procClaude], "repo-a")?.harness,
+    "claude",
+  );
+  assert.equal(agentSessionKey(procClaude), "proc:claude:4242");
+  assert.equal(agentSessionKey(ternUnknown), "tern:9");
+
+  const unversioned: UnversionedAgentSession[] = [
+    {
+      folderName: "franc-banc",
+      folderPath: "/workspace/franc-banc",
+      harness: "codex",
+      source: "process",
+      pid: 777,
+      tabName: "local",
+      title: "Codex",
+      state: "unknown",
+    },
+    {
+      folderName: "ignored",
+      folderPath: "/workspace/ignored",
+      harness: "aider",
+      source: "process",
+      pid: 888,
+      tabName: "local",
+      title: "Aider",
+      state: "unknown",
+    },
+  ];
+  const grouped = groupUnversionedAgentSessions(
+    unversioned,
+    new Set(["/workspace/franc-banc"]),
+  );
+  assert.equal(grouped.size, 1);
+  assert.equal(grouped.get("/workspace/franc-banc")?.[0]?.harness, "codex");
+});
+
+test("playbook prompt markdown includes constraints and escaped repository context", () => {
+  const repository = repo("demo\n# injected", {
+    branch: "agent/pr-b",
+    unstaged: 2,
+    hygiene: hygiene({ hasAgentsDoc: true }),
+  });
+  const playbook = PLAYBOOKS.find((item) => item.id === "audit_changes")!;
+  const prompt = playbookPromptMarkdown(playbook, repository);
+
+  assert.match(prompt, /^# Playbook brief — Audit changes/m);
+  assert.match(prompt, /## Objective/);
+  assert.match(prompt, /## Constraints/);
+  assert.match(prompt, /separate and explicit authorization/);
+  assert.match(prompt, /## Validation/);
+  assert.match(prompt, /## Repository context/);
+  assert.match(prompt, /# demo\\n\\# injected/);
+  assert.doesNotMatch(prompt, /^# injected/m);
+  assert.doesNotMatch(prompt, /diff --git/);
 });

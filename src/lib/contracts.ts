@@ -4,6 +4,11 @@
  * IPC rejections are user-safe strings, never raw Git output.
  */
 
+export type NonGitFolder = {
+  name: string;
+  path: string;
+};
+
 export type WorkspaceSnapshot = {
   /**
    * Strictly increasing revision assigned by the native engine to every
@@ -14,6 +19,8 @@ export type WorkspaceSnapshot = {
   revision: number;
   root: string | null;
   repositories: RepositorySummary[];
+  /** Top-level non-Git directories under the workspace root (excluding containers of Git repos). */
+  nonGitFolders: NonGitFolder[];
   warnings: string[];
   scannedAt: string | null;
 };
@@ -174,6 +181,8 @@ export type InstalledEditor = {
   installed: boolean;
 };
 
+export type PlaybookTarget = "tern" | "clipboard" | "terminal";
+
 export type Settings = {
   root: string | null;
   showTrayIcon: boolean;
@@ -181,6 +190,7 @@ export type Settings = {
   theme: Theme;
   radarSort: RadarSort;
   preferredEditor: EditorPreference;
+  playbookTarget: PlaybookTarget;
   /** Most recently used valid workspace roots, capped at 5 by Rust. */
   recentRoots: string[];
   /** Folder names matched anywhere, or relative paths under the root. */
@@ -191,7 +201,9 @@ export type Settings = {
 
 export type SettingsPatch = Partial<Omit<Settings, "recentRoots">>;
 
-export type HarnessKind = "omp";
+export type HarnessKind = "omp" | "claude" | "codex" | "opencode" | "aider";
+
+export type AgentSource = "tern" | "process";
 
 export type PlaybookId =
   | "free_session"
@@ -205,7 +217,21 @@ export type AgentState = "working" | "idle" | "unknown";
 export type ActiveAgentSession = {
   repositoryId: string;
   harness: HarnessKind;
-  blockId: number;
+  source: AgentSource;
+  blockId?: number;
+  pid?: number;
+  tabName: string;
+  title: string;
+  state: AgentState;
+};
+
+export type UnversionedAgentSession = {
+  folderName: string;
+  folderPath: string;
+  harness: HarnessKind;
+  source: AgentSource;
+  blockId?: number;
+  pid?: number;
   tabName: string;
   title: string;
   state: AgentState;
@@ -215,6 +241,7 @@ export type ActiveAgentSession = {
 export type ActiveAgents = {
   ternAvailable: boolean;
   sessions: ActiveAgentSession[];
+  unversionedSessions: UnversionedAgentSession[];
 };
 
 export type LaunchPlaybookRequest = {

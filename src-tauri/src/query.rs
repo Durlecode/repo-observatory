@@ -11,12 +11,12 @@ use tokio::task::JoinSet;
 
 use crate::activity;
 use crate::contracts::{
-    ActivityThreshold, DiffResult, RepositoryActivity, RepositoryDetail, RepositoryHygiene,
-    RepositorySummary, Settings,
+    ActivityThreshold, DiffResult, NonGitFolder, RepositoryActivity, RepositoryDetail,
+    RepositoryHygiene, RepositorySummary, Settings,
 };
 use crate::error::AppError;
 use crate::git::{self, DiffRequest};
-use crate::harness::{self, ActiveAgents, AgentState};
+use crate::harness::{self, ActiveAgents, AgentSource, AgentState};
 use crate::metadata;
 use crate::settings::SettingsStore;
 use crate::time_util::{now_iso, parse_iso};
@@ -87,6 +87,8 @@ pub struct Overview {
     pub total_repositories: usize,
     pub activity_threshold: ActivityThreshold,
     pub repositories: Vec<OverviewRepository>,
+    #[serde(default)]
+    pub non_git_folders: Vec<NonGitFolder>,
     pub active_agents: Option<ActiveAgents>,
 }
 
@@ -103,6 +105,10 @@ pub struct AlignmentCounts {
     pub dirty: usize,
     pub missing_agents_doc: usize,
     pub active_omp_sessions: usize,
+    #[serde(default)]
+    pub non_git_folders: usize,
+    #[serde(default)]
+    pub unversioned_agent_sessions: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +151,8 @@ pub struct AlignmentReport {
     pub agent_work: Vec<ReportItem>,
     pub dirty: Vec<ReportItem>,
     pub missing_agents_doc: Vec<ReportItem>,
+    #[serde(default)]
+    pub non_git_folders: Vec<NonGitFolder>,
     pub active_agents: Option<ActiveAgents>,
 }
 
@@ -198,6 +206,7 @@ impl QueryContext {
         let WorkspaceScan {
             root,
             repositories: summaries,
+            non_git_folders,
             agents,
             excluded_folders,
             warnings,
@@ -256,6 +265,7 @@ impl QueryContext {
             total_repositories,
             activity_threshold,
             repositories,
+            non_git_folders,
             active_agents: agents,
         })
     }
@@ -264,6 +274,7 @@ impl QueryContext {
         let WorkspaceScan {
             root,
             repositories: summaries,
+            non_git_folders,
             agents,
             excluded_folders,
             warnings,
@@ -358,6 +369,10 @@ impl QueryContext {
             active_omp_sessions: agents
                 .as_ref()
                 .map_or(0, |agents| agents.sessions.len()),
+            non_git_folders: non_git_folders.len(),
+            unversioned_agent_sessions: agents
+                .as_ref()
+                .map_or(0, |agents| agents.unversioned_sessions.len()),
         };
 
         Ok(AlignmentReport {
@@ -374,6 +389,7 @@ impl QueryContext {
             agent_work,
             dirty,
             missing_agents_doc,
+            non_git_folders,
             active_agents: agents,
         })
     }
@@ -414,12 +430,18 @@ impl QueryContext {
         if !root.is_dir() {
             return Ok(ActiveAgents::default());
         }
-        let candidates = discover_candidates(&root, &self.settings.excluded_folders).await?;
-        let scope: Vec<(String, PathBuf)> = candidates
-            .into_iter()
-            .map(|candidate| (candidate.id, candidate.path))
+        let discovery = discover_workspace(&root, &self.settings.excluded_folders).await?;
+        let scope: Vec<(String, PathBuf)> = discovery
+            .paths
+            .iter()
+            .map(|path| (git::repository_id(path), path.clone()))
             .collect();
-        Ok(harness::inspect_active_agents(&root, &scope).await)
+        Ok(harness::inspect_active_agents_with_folders(
+            &root,
+            &scope,
+            &discovery.non_git_folders,
+        )
+        .await)
     }
 
     async fn discovered_candidates(&self) -> Result<(PathBuf, Vec<Candidate>), AppError> {
@@ -535,13 +557,21 @@ impl QueryContext {
         }
 
         let agents = match candidates {
-            Some(candidates) => Some(harness::inspect_active_agents(&root, &candidates).await),
+            Some(candidates) => Some(
+                harness::inspect_active_agents_with_folders(
+                    &root,
+                    &candidates,
+                    &discovery.non_git_folders,
+                )
+                .await,
+            ),
             None => None,
         };
 
         Ok(WorkspaceScan {
             root: Some(root),
             repositories,
+            non_git_folders: discovery.non_git_folders,
             agents,
             excluded_folders: self.settings.excluded_folders.clone(),
             warnings,
@@ -560,6 +590,7 @@ impl QueryContext {
         WorkspaceScan {
             root,
             repositories: Vec::new(),
+            non_git_folders: Vec::new(),
             agents: if include_agents {
                 Some(ActiveAgents::default())
             } else {
@@ -576,6 +607,7 @@ impl QueryContext {
 struct WorkspaceScan {
     root: Option<PathBuf>,
     repositories: Vec<RepositorySummary>,
+    non_git_folders: Vec<NonGitFolder>,
     agents: Option<ActiveAgents>,
     excluded_folders: Vec<String>,
     warnings: Vec<String>,
@@ -1214,6 +1246,21 @@ pub fn format_overview(overview: &Overview) -> String {
             let _ = writeln!(output, "- Error: {}", clean_text(error));
         }
     }
+    if !overview.non_git_folders.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Unversioned folders ({})\n",
+            overview.non_git_folders.len()
+        );
+        for folder in &overview.non_git_folders {
+            let _ = writeln!(
+                output,
+                "- `{}` (`{}`)",
+                clean_text(&folder.name),
+                clean_text(&folder.path)
+            );
+        }
+    }
     output
 }
 
@@ -1304,6 +1351,21 @@ pub fn format_report(report: &AlignmentReport) -> String {
         "Missing AGENTS.md",
         &report.missing_agents_doc,
     );
+    if !report.non_git_folders.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Unversioned folders ({})\n",
+            report.non_git_folders.len()
+        );
+        for folder in &report.non_git_folders {
+            let _ = writeln!(
+                output,
+                "- `{}` (`{}`)",
+                clean_text(&folder.name),
+                clean_text(&folder.path)
+            );
+        }
+    }
     output
 }
 
@@ -1514,22 +1576,56 @@ pub fn format_agents(agents: &ActiveAgents) -> String {
         }
     );
     let _ = writeln!(output, "- Sessions: {}", agents.sessions.len());
+    if !agents.unversioned_sessions.is_empty() {
+        let _ = writeln!(
+            output,
+            "- Unversioned folder sessions: {}",
+            agents.unversioned_sessions.len()
+        );
+    }
 
     let _ = writeln!(output, "\n## Sessions\n");
     if agents.sessions.is_empty() {
         let _ = writeln!(output, "_No active sessions._");
-        return output;
+    } else {
+        for session in &agents.sessions {
+            let identity = match (session.source, session.block_id, session.pid) {
+                (AgentSource::Tern, Some(block_id), _) => format!("Block `{block_id}`"),
+                (AgentSource::Process, _, Some(pid)) => format!("PID `{pid}`"),
+                _ => "Local".to_string(),
+            };
+            let _ = writeln!(
+                output,
+                "- {} — harness `{}` — repository `{}` — state {} — tab {} — {}",
+                identity,
+                session.harness.label(),
+                clean_text(&session.repository_id),
+                agent_state_label(session.state),
+                clean_text(&session.tab_name),
+                clean_text(&session.title)
+            );
+        }
     }
-    for session in &agents.sessions {
-        let _ = writeln!(
-            output,
-            "- Block `{}` — repository `{}` — state {} — tab {} — {}",
-            session.block_id,
-            clean_text(&session.repository_id),
-            agent_state_label(session.state),
-            clean_text(&session.tab_name),
-            clean_text(&session.title)
-        );
+
+    if !agents.unversioned_sessions.is_empty() {
+        let _ = writeln!(output, "\n## Unversioned folders\n");
+        for session in &agents.unversioned_sessions {
+            let identity = match (session.source, session.block_id, session.pid) {
+                (AgentSource::Tern, Some(block_id), _) => format!("Block `{block_id}`"),
+                (AgentSource::Process, _, Some(pid)) => format!("PID `{pid}`"),
+                _ => "Local".to_string(),
+            };
+            let _ = writeln!(
+                output,
+                "- {} — harness `{}` — folder `{}` (`{}`) — state {} — {}",
+                identity,
+                session.harness.label(),
+                clean_text(&session.folder_name),
+                clean_text(&session.folder_path),
+                agent_state_label(session.state),
+                clean_text(&session.title)
+            );
+        }
     }
     output
 }

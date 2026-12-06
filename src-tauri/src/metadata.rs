@@ -4,10 +4,13 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::contracts::NonGitFolder;
+
 pub const MAX_SCAN_DEPTH: usize = 12;
 pub const MAX_VISITED_DIRECTORIES: usize = 800;
 pub const MAX_ENTRIES_PER_DIRECTORY: usize = 500;
 pub const MAX_REPOSITORIES: usize = 100;
+pub const MAX_NON_GIT_FOLDERS: usize = 100;
 const MAX_EXCLUDED_FOLDERS: usize = 50;
 const MAX_EXCLUDED_FOLDER_LEN: usize = 256;
 
@@ -225,6 +228,7 @@ pub struct Discovery {
     pub paths: Vec<PathBuf>,
     pub warnings: Vec<String>,
     pub metadata: BTreeMap<PathBuf, GitMetadata>,
+    pub non_git_folders: Vec<NonGitFolder>,
 }
 
 pub fn is_contained(root: &Path, target: &Path) -> bool {
@@ -763,6 +767,7 @@ struct Builder<'a> {
     root: &'a Path,
     excluded: &'a ExcludedFolders,
     found: BTreeMap<PathBuf, GitMetadata>,
+    top_level_candidates: Vec<PathBuf>,
     warnings: Vec<String>,
     visited: usize,
     repository_limit_warned: bool,
@@ -964,6 +969,11 @@ impl Builder<'_> {
                 if hidden && fs::symlink_metadata(entry.path().join(".git")).is_err() {
                     continue;
                 }
+                if depth == 0 && !hidden && !is_git_repository(&entry.path()) {
+                    if self.top_level_candidates.len() < MAX_NON_GIT_FOLDERS {
+                        self.top_level_candidates.push(entry.path());
+                    }
+                }
                 queue.push_back((entry.path(), depth + 1));
             }
         }
@@ -985,6 +995,7 @@ pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -
         root,
         excluded,
         found: BTreeMap::new(),
+        top_level_candidates: Vec::new(),
         warnings: Vec::new(),
         visited: 0,
         repository_limit_warned: false,
@@ -993,9 +1004,41 @@ pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -
         depth_limit_warned: false,
     };
     builder.walk(root);
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut non_git_folders: Vec<NonGitFolder> = builder
+        .top_level_candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let canonical = fs::canonicalize(&candidate).ok()?;
+            if !is_contained(&canonical_root, &canonical) || !canonical.is_dir() {
+                return None;
+            }
+            if is_git_repository(&canonical) {
+                return None;
+            }
+            if builder
+                .found
+                .keys()
+                .any(|repo| *repo == canonical || repo.starts_with(&canonical))
+            {
+                return None;
+            }
+            let path = canonical.to_str()?.to_string();
+            let name = canonical.file_name()?.to_str()?.to_string();
+            Some(NonGitFolder { name, path })
+        })
+        .collect();
+    non_git_folders.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.path.cmp(&right.path))
+    });
     Discovery {
         paths: builder.found.keys().cloned().collect(),
         warnings: builder.warnings,
         metadata: builder.found,
+        non_git_folders,
     }
 }

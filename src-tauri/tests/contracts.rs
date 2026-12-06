@@ -73,11 +73,13 @@ fn workspace_snapshot_exposes_monotonic_revision() {
         revision: 7,
         root: None,
         repositories: Vec::new(),
+        non_git_folders: Vec::new(),
         warnings: Vec::new(),
         scanned_at: None,
     };
     let value = serde_json::to_value(snapshot).unwrap();
     assert_eq!(value["revision"], serde_json::json!(7));
+    assert_eq!(value["nonGitFolders"], serde_json::json!([]));
 }
 
 #[test]
@@ -97,6 +99,7 @@ fn settings_and_watcher_status_match_frontend_contract() {
     assert_eq!(value["theme"], json!("system"));
     assert_eq!(value["radarSort"], json!("priority"));
     assert_eq!(value["preferredEditor"], json!("auto"));
+    assert_eq!(value["playbookTarget"], json!("tern"));
     assert_eq!(value["recentRoots"], json!([]));
     assert_eq!(value["root"], Value::Null);
     assert_eq!(value["excludedFolders"], json!(["node_modules"]));

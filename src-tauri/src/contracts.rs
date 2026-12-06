@@ -1,5 +1,12 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NonGitFolder {
+    pub name: String,
+    pub path: String,
+}
+
 /// Shared IPC contract. Rust emits lower camel case, matching the former TypeScript contract.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -8,6 +15,8 @@ pub struct WorkspaceSnapshot {
     pub revision: u64,
     pub root: Option<String>,
     pub repositories: Vec<RepositorySummary>,
+    #[serde(default)]
+    pub non_git_folders: Vec<NonGitFolder>,
     pub warnings: Vec<String>,
     pub scanned_at: Option<String>,
 }
@@ -234,6 +243,20 @@ pub struct InstalledEditor {
     pub installed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaybookTarget {
+    Tern,
+    Clipboard,
+    Terminal,
+}
+
+impl Default for PlaybookTarget {
+    fn default() -> Self {
+        Self::Tern
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -243,6 +266,7 @@ pub struct Settings {
     pub theme: Theme,
     pub radar_sort: RadarSort,
     pub preferred_editor: EditorPreference,
+    pub playbook_target: PlaybookTarget,
     pub recent_roots: Vec<String>,
     pub excluded_folders: Vec<String>,
     pub pinned_repos: Vec<String>,
@@ -257,6 +281,7 @@ impl Default for Settings {
             theme: Theme::System,
             radar_sort: RadarSort::Priority,
             preferred_editor: EditorPreference::Auto,
+            playbook_target: PlaybookTarget::Tern,
             recent_roots: Vec::new(),
             excluded_folders: Vec::new(),
             pinned_repos: Vec::new(),
@@ -274,6 +299,7 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub radar_sort: Option<RadarSort>,
     pub preferred_editor: Option<EditorPreference>,
+    pub playbook_target: Option<PlaybookTarget>,
     #[serde(default)]
     pub excluded_folders: Option<Vec<String>>,
     #[serde(default)]

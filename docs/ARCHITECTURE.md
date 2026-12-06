@@ -24,8 +24,8 @@ src/
   components/
     repo-radar-list.tsx       CSS Grid radar, pins, overlay actions
     status-dot.tsx            6 px state dots and titled FSEvents signal
-    agent-session-badge.tsx   omp badge, iris pulse, Tern focus
-    command-palette.tsx       ⌘K palette, playbooks, pins, context
+    agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
+    command-palette.tsx       ⌘K palette, configurable playbook target, pins, context
     repository-view.tsx       compact inspector, hygiene, worktrees, commits, diffs
     commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
     change-list.tsx           files in the current mode, corrected Radix viewport
@@ -54,8 +54,9 @@ src-tauri/
   src/git.rs                  read-only Git engine, diffs, commits, worktrees
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
-  src/metadata.rs             validated scan exclusions
-  src/harness.rs              optional Tern, omp inspection and actions
+  src/metadata.rs             validated scan exclusions and non-Git top-level folder discovery
+  src/harness.rs              optional Tern, multi-agent merge, omp inspection and actions
+  src/local_agents.rs         read-only macOS libproc local agent cwd detection (no shell)
   src/watcher.rs              FSEvents, debounce, Tauri events
   src/tray.rs                 menu bar and macOS lifecycle
   src/query.rs                headless read-only query context and report formatting
@@ -114,7 +115,7 @@ Six numbered filters — **All / Active / Modified / Agents / Align / Conflicts*
 
 - **Active** uses the activity threshold and the selected date.
 - **Modified** requires local work or conflicts.
-- **Agents** includes `agent/*` branches, linked worktrees, repositories with multiple worktrees, and a live omp session.
+- **Agents** includes `agent/*` branches, linked worktrees, repositories with multiple worktrees, and any live agent session (Tern/omp or local `claude`, `codex`, `opencode`, `aider`, `omp` processes detected read-only by `cwd`). Unversioned top-level folders with a live agent are surfaced at the top of the radar; quiet non-Git top-level folders stay collapsed at the bottom with one-click exclusion.
 - **Align** selects only `usesLegacyMaster`, `behindUpstream`, or `hasDetachedHead`. `canFastForward` is **not** an align signal.
 - **Conflicts** covers conflicts and inspection errors.
 
@@ -145,9 +146,10 @@ The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, 
 - theme **System / Light / Dark** (System follows macOS live);
 - activity threshold;
 - **preferred editor** (**Auto** or explicit Antigravity / Cursor / Zed / Visual Studio Code, detected read-only in `/Applications` and `~/Applications`);
+- **command palette playbook target** (**Tern / omp**, **Copy prompt**, or **Terminal**);
 - menu-bar switch;
 - root (`Choose…` / `Clear`);
-- scan **excluded folders**;
+- scan **excluded folders** (including one-click exclusion of unversioned top-level folders detected in the root);
 - **pinned repository** count.
 
 Exclusions are edited one per line — a bare name recognized anywhere, or a relative path under the root, with Unicode accepted — and saved only on explicit action. Failure keeps the draft; success relaunches the Rust scan and fetches the authoritative snapshot. Settings writes are serialized by the frontend: an accepted patch is neither lost nor reclassified as failed because another write started, and an accepted snapshot remains authoritative for the root, including `null`. A change to exclusions triggers an authoritative scan; the frontend also fetches the revision-ordered snapshot rather than relying only on event order. Exclusion-save errors are attached to that attempt, and the previous banner is cleared after success.
@@ -158,7 +160,7 @@ Pin order is priority order, capped at 100 stable 20-hex identifiers.
 
 `⌘K` opens a Radix Dialog without closing the inspector. It targets the explicit identifier supplied by ⚡ on a row or in the inspector, otherwise the inspected repository, otherwise the cursor. On open (empty query), items are ordered as **Playbooks → Actions → Repositories** so commands for the active target are immediately accessible. Search filters commands and repositories (by name or branch); when a non-empty query matches repositories, only those repositories are offered so actions for a previous target cannot fire accidentally. Standard `↑`/`↓` and `Enter` open a repository in the inspector or run an action; `Home`/`End`, modified arrows, modified `Enter`, and IME compositions remain with the text field. `⌘↵` targets the active repository without closing the palette. The pin label actually displayed (`Pin repository`/`Unpin repository`) is searched with accent normalization.
 
-The five omp playbooks are offered in English, with **Migrate master to main** first when the repository still uses `master`. Local utilities copy a Markdown context (name, path, branch, upstream, status, `AGENTS.md or CLAUDE.md` hygiene, no diff or secrets), pin, or open Finder/Terminal. A launch in progress is protected by a synchronous guard shared by mouse and `Enter`; feedback remains attached to the opening that launched it; launch errors stay in the palette; `Escape` closes only the palette. Focus returns to the real trigger (⚡, row, or inspector) or to search if that trigger was unmounted.
+The five playbooks are offered in English, with **Migrate master to main** first when the repository still uses `master`, and execute through the configured **playbook target**: launching `omp` in Tern, copying a structured Markdown prompt + escaped local repository context to the clipboard for any agent, or opening Terminal in the repository with the prompt copied. Local utilities copy a Markdown context (name, path, branch, upstream, status, `AGENTS.md or CLAUDE.md` hygiene, no diff or secrets), pin, or open Editor/Finder/Terminal. A launch in progress is protected by a synchronous guard shared by mouse and `Enter`; feedback remains attached to the opening that launched it; launch errors stay in the palette; `Escape` closes only the palette. Focus returns to the real trigger (⚡, row, or inspector) or to search if that trigger was unmounted.
 
 ### Editor, Finder, and Terminal
 

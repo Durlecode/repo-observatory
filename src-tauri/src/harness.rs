@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::contracts::NonGitFolder;
 use crate::error::AppError;
+use crate::local_agents::{self, DetectedLocalAgent};
 use crate::process::{base_environment, run_command, CommandOutput, CommandSpec};
 
 pub const AGENTS_UPDATED_EVENT: &str = "observatory:agents-updated";
@@ -26,10 +28,53 @@ const AGENT_SCRIPT: &str =
     r#"trap '/bin/rm -f -- "$1"' EXIT; omp --approval-mode=always-ask @"$1" "$2"; exit $?"#;
 const AGENT_TRIGGER: &str = "Read the provided brief, start with inspection and a plan, then wait for separate authorization before any modification.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum HarnessKind {
     #[serde(rename = "omp")]
     OmpTern,
+    #[serde(rename = "claude")]
+    Claude,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "opencode")]
+    OpenCode,
+    #[serde(rename = "aider")]
+    Aider,
+}
+
+impl HarnessKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OmpTern => "omp",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Aider => "aider",
+        }
+    }
+
+    pub fn display_title(self) -> &'static str {
+        match self {
+            Self::OmpTern => "omp",
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::OpenCode => "OpenCode",
+            Self::Aider => "Aider",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSource {
+    Tern,
+    Process,
+}
+
+impl Default for AgentSource {
+    fn default() -> Self {
+        Self::Tern
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +162,29 @@ pub enum AgentState {
 pub struct ActiveAgentSession {
     pub repository_id: String,
     pub harness: HarnessKind,
-    pub block_id: u64,
+    #[serde(default)]
+    pub source: AgentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub tab_name: String,
+    pub title: String,
+    pub state: AgentState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnversionedAgentSession {
+    pub folder_name: String,
+    pub folder_path: String,
+    pub harness: HarnessKind,
+    #[serde(default)]
+    pub source: AgentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     pub tab_name: String,
     pub title: String,
     pub state: AgentState,
@@ -128,26 +195,98 @@ pub struct ActiveAgentSession {
 pub struct ActiveAgents {
     pub tern_available: bool,
     pub sessions: Vec<ActiveAgentSession>,
+    #[serde(default)]
+    pub unversioned_sessions: Vec<UnversionedAgentSession>,
 }
 
 impl ActiveAgents {
-    pub fn new(tern_available: bool, mut sessions: Vec<ActiveAgentSession>) -> Self {
-        sessions.sort_by(|left, right| {
-            left.repository_id
-                .cmp(&right.repository_id)
-                .then_with(|| left.block_id.cmp(&right.block_id))
-                .then_with(|| left.tab_name.cmp(&right.tab_name))
-                .then_with(|| left.title.cmp(&right.title))
-                .then_with(|| left.state.cmp(&right.state))
-        });
-        sessions.dedup_by(|left, right| {
-            left.repository_id == right.repository_id && left.block_id == right.block_id
-        });
+    pub fn new(tern_available: bool, sessions: Vec<ActiveAgentSession>) -> Self {
+        Self::with_unversioned(tern_available, sessions, Vec::new())
+    }
+
+    pub fn with_unversioned(
+        tern_available: bool,
+        mut sessions: Vec<ActiveAgentSession>,
+        mut unversioned_sessions: Vec<UnversionedAgentSession>,
+    ) -> Self {
+        normalize_repo_sessions(&mut sessions);
+        normalize_unversioned_sessions(&mut unversioned_sessions);
         Self {
             tern_available,
             sessions,
+            unversioned_sessions,
         }
     }
+}
+
+fn normalize_repo_sessions(sessions: &mut Vec<ActiveAgentSession>) {
+    sessions.sort_by(|left, right| {
+        left.repository_id
+            .cmp(&right.repository_id)
+            .then_with(|| left.source.cmp(&right.source))
+            .then_with(|| left.harness.cmp(&right.harness))
+            .then_with(|| left.block_id.cmp(&right.block_id))
+            .then_with(|| left.pid.cmp(&right.pid))
+            .then_with(|| left.tab_name.cmp(&right.tab_name))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.state.cmp(&right.state))
+    });
+    let mut tern_blocks: HashSet<(String, u64)> = HashSet::new();
+    let mut tern_harnesses: HashSet<(String, HarnessKind)> = HashSet::new();
+    let mut process_harnesses: HashSet<(String, HarnessKind)> = HashSet::new();
+    sessions.retain(|session| match session.source {
+        AgentSource::Tern => {
+            if let Some(block_id) = session.block_id {
+                if !tern_blocks.insert((session.repository_id.clone(), block_id)) {
+                    return false;
+                }
+            }
+            tern_harnesses.insert((session.repository_id.clone(), session.harness));
+            true
+        }
+        AgentSource::Process => {
+            let key = (session.repository_id.clone(), session.harness);
+            if tern_harnesses.contains(&key) {
+                return false;
+            }
+            process_harnesses.insert(key)
+        }
+    });
+}
+
+fn normalize_unversioned_sessions(sessions: &mut Vec<UnversionedAgentSession>) {
+    sessions.sort_by(|left, right| {
+        left.folder_path
+            .cmp(&right.folder_path)
+            .then_with(|| left.source.cmp(&right.source))
+            .then_with(|| left.harness.cmp(&right.harness))
+            .then_with(|| left.block_id.cmp(&right.block_id))
+            .then_with(|| left.pid.cmp(&right.pid))
+            .then_with(|| left.tab_name.cmp(&right.tab_name))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.state.cmp(&right.state))
+    });
+    let mut tern_blocks: HashSet<(String, u64)> = HashSet::new();
+    let mut tern_harnesses: HashSet<(String, HarnessKind)> = HashSet::new();
+    let mut process_harnesses: HashSet<(String, HarnessKind)> = HashSet::new();
+    sessions.retain(|session| match session.source {
+        AgentSource::Tern => {
+            if let Some(block_id) = session.block_id {
+                if !tern_blocks.insert((session.folder_path.clone(), block_id)) {
+                    return false;
+                }
+            }
+            tern_harnesses.insert((session.folder_path.clone(), session.harness));
+            true
+        }
+        AgentSource::Process => {
+            let key = (session.folder_path.clone(), session.harness);
+            if tern_harnesses.contains(&key) {
+                return false;
+            }
+            process_harnesses.insert(key)
+        }
+    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -228,21 +367,15 @@ struct CanonicalRepository {
     depth: usize,
 }
 
-/// Parses the real `tern inspect --json` schema and keeps only live omp blocks that belong to a
-/// repository of the current workspace. The session file path itself is never read or copied.
-pub fn parse_inspect(
-    json: &str,
-    repositories: &[(String, PathBuf)],
-) -> serde_json::Result<Vec<ActiveAgentSession>> {
-    let inspect: InspectOutput = serde_json::from_str(json)?;
-    Ok(sessions_from_inspect(&inspect, repositories))
+struct CanonicalNonGitFolder {
+    name: String,
+    path: PathBuf,
+    path_string: String,
+    depth: usize,
 }
 
-fn sessions_from_inspect(
-    inspect: &InspectOutput,
-    repositories: &[(String, PathBuf)],
-) -> Vec<ActiveAgentSession> {
-    let repositories: Vec<CanonicalRepository> = repositories
+fn canonicalize_repositories(repositories: &[(String, PathBuf)]) -> Vec<CanonicalRepository> {
+    repositories
         .iter()
         .filter_map(|(id, path)| {
             // The discovered path is authoritative. If it has become a symlink, do not follow it
@@ -265,7 +398,60 @@ fn sessions_from_inspect(
                 depth,
             })
         })
-        .collect();
+        .collect()
+}
+
+fn canonicalize_non_git_folders(folders: &[NonGitFolder]) -> Vec<CanonicalNonGitFolder> {
+    folders
+        .iter()
+        .filter_map(|folder| {
+            let path = Path::new(&folder.path);
+            let link = fs::symlink_metadata(path).ok()?;
+            if link.file_type().is_symlink() || !link.is_dir() {
+                return None;
+            }
+            let canonical = fs::canonicalize(path).ok()?;
+            if canonical.as_path() != path {
+                return None;
+            }
+            let depth = canonical.components().count();
+            Some(CanonicalNonGitFolder {
+                name: folder.name.clone(),
+                path: canonical,
+                path_string: folder.path.clone(),
+                depth,
+            })
+        })
+        .collect()
+}
+
+/// Parses the real `tern inspect --json` schema and keeps only live omp blocks that belong to a
+/// repository of the current workspace. The session file path itself is never read or copied.
+pub fn parse_inspect(
+    json: &str,
+    repositories: &[(String, PathBuf)],
+) -> serde_json::Result<Vec<ActiveAgentSession>> {
+    let inspect: InspectOutput = serde_json::from_str(json)?;
+    let (sessions, _) = sessions_from_inspect(&inspect, repositories, &[]);
+    Ok(sessions)
+}
+
+pub fn parse_inspect_with_folders(
+    json: &str,
+    repositories: &[(String, PathBuf)],
+    non_git_folders: &[NonGitFolder],
+) -> serde_json::Result<(Vec<ActiveAgentSession>, Vec<UnversionedAgentSession>)> {
+    let inspect: InspectOutput = serde_json::from_str(json)?;
+    Ok(sessions_from_inspect(&inspect, repositories, non_git_folders))
+}
+
+fn sessions_from_inspect(
+    inspect: &InspectOutput,
+    repositories: &[(String, PathBuf)],
+    non_git_folders: &[NonGitFolder],
+) -> (Vec<ActiveAgentSession>, Vec<UnversionedAgentSession>) {
+    let repositories = canonicalize_repositories(repositories);
+    let folders = canonicalize_non_git_folders(non_git_folders);
 
     let panes: HashMap<u64, &InspectPane> = inspect
         .panes
@@ -274,6 +460,7 @@ fn sessions_from_inspect(
         .collect();
 
     let mut sessions = Vec::new();
+    let mut unversioned = Vec::new();
     for session in &inspect.sessions {
         for tab in &session.tabs {
             for block in &tab.blocks {
@@ -309,9 +496,6 @@ fn sessions_from_inspect(
                 let Some(cwd) = cwd else {
                     continue;
                 };
-                let Some(repository) = match_repository(cwd, &repositories) else {
-                    continue;
-                };
 
                 let block_title = block
                     .title
@@ -328,19 +512,36 @@ fn sessions_from_inspect(
                     .unwrap_or("Tern")
                     .to_string();
                 let tab_name = tab_label.unwrap_or(title.as_str()).to_string();
+                let state = agent_state(pane);
 
-                sessions.push(ActiveAgentSession {
-                    repository_id: repository.id.clone(),
-                    harness: HarnessKind::OmpTern,
-                    block_id,
-                    tab_name,
-                    title,
-                    state: agent_state(pane),
-                });
+                if let Some(repository) = match_repository(cwd, &repositories) {
+                    sessions.push(ActiveAgentSession {
+                        repository_id: repository.id.clone(),
+                        harness: HarnessKind::OmpTern,
+                        source: AgentSource::Tern,
+                        block_id: Some(block_id),
+                        pid: None,
+                        tab_name,
+                        title,
+                        state,
+                    });
+                } else if let Some(folder) = match_non_git_folder(cwd, &folders) {
+                    unversioned.push(UnversionedAgentSession {
+                        folder_name: folder.name.clone(),
+                        folder_path: folder.path_string.clone(),
+                        harness: HarnessKind::OmpTern,
+                        source: AgentSource::Tern,
+                        block_id: Some(block_id),
+                        pid: None,
+                        tab_name,
+                        title,
+                        state,
+                    });
+                }
             }
         }
     }
-    sessions
+    (sessions, unversioned)
 }
 
 fn is_valid_block_id(id: u64) -> bool {
@@ -446,6 +647,13 @@ fn match_repository<'a>(
         return None;
     }
     let canonical = fs::canonicalize(path).ok()?;
+    match_repository_canonical(&canonical, repositories)
+}
+
+fn match_repository_canonical<'a>(
+    canonical: &Path,
+    repositories: &'a [CanonicalRepository],
+) -> Option<&'a CanonicalRepository> {
     let mut best: Option<&CanonicalRepository> = None;
     for repository in repositories {
         if canonical == repository.path || canonical.starts_with(&repository.path) {
@@ -456,6 +664,75 @@ fn match_repository<'a>(
         }
     }
     best
+}
+
+fn match_non_git_folder<'a>(
+    cwd: &str,
+    folders: &'a [CanonicalNonGitFolder],
+) -> Option<&'a CanonicalNonGitFolder> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return None;
+    }
+    let canonical = fs::canonicalize(path).ok()?;
+    match_non_git_folder_canonical(&canonical, folders)
+}
+
+fn match_non_git_folder_canonical<'a>(
+    canonical: &Path,
+    folders: &'a [CanonicalNonGitFolder],
+) -> Option<&'a CanonicalNonGitFolder> {
+    let mut best: Option<&CanonicalNonGitFolder> = None;
+    for folder in folders {
+        if canonical == folder.path || canonical.starts_with(&folder.path) {
+            let deeper = best.map_or(true, |current| folder.depth >= current.depth);
+            if deeper {
+                best = Some(folder);
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn merge_local_agents(
+    tern_available: bool,
+    mut sessions: Vec<ActiveAgentSession>,
+    mut unversioned: Vec<UnversionedAgentSession>,
+    detected: &[DetectedLocalAgent],
+    repositories: &[(String, PathBuf)],
+    non_git_folders: &[NonGitFolder],
+) -> ActiveAgents {
+    let canonical_repos = canonicalize_repositories(repositories);
+    let canonical_folders = canonicalize_non_git_folders(non_git_folders);
+
+    for agent in detected {
+        if let Some(repository) = match_repository_canonical(&agent.cwd, &canonical_repos) {
+            sessions.push(ActiveAgentSession {
+                repository_id: repository.id.clone(),
+                harness: agent.harness,
+                source: AgentSource::Process,
+                block_id: None,
+                pid: Some(agent.pid),
+                tab_name: "local".to_string(),
+                title: agent.harness.display_title().to_string(),
+                state: AgentState::Unknown,
+            });
+        } else if let Some(folder) = match_non_git_folder_canonical(&agent.cwd, &canonical_folders) {
+            unversioned.push(UnversionedAgentSession {
+                folder_name: folder.name.clone(),
+                folder_path: folder.path_string.clone(),
+                harness: agent.harness,
+                source: AgentSource::Process,
+                block_id: None,
+                pid: Some(agent.pid),
+                tab_name: "local".to_string(),
+                title: agent.harness.display_title().to_string(),
+                state: AgentState::Unknown,
+            });
+        }
+    }
+
+    ActiveAgents::with_unversioned(tern_available, sessions, unversioned)
 }
 
 /// Resolves Tern from absolute PATH entries only, then from the standard per-user locations.
@@ -494,16 +771,38 @@ pub async fn inspect_active_agents(
     root: &Path,
     repositories: &[(String, PathBuf)],
 ) -> ActiveAgents {
-    let Some(tern) = resolve_tern() else {
-        return ActiveAgents::default();
+    inspect_active_agents_with_folders(root, repositories, &[]).await
+}
+
+pub async fn inspect_active_agents_with_folders(
+    root: &Path,
+    repositories: &[(String, PathBuf)],
+    non_git_folders: &[NonGitFolder],
+) -> ActiveAgents {
+    let scan_root = root.to_path_buf();
+    let local_scan = tokio::task::spawn_blocking(move || local_agents::scan_local_agents(&scan_root));
+
+    let tern_result = match resolve_tern() {
+        Some(tern) => match inspect_raw(&tern, root).await {
+            Ok(stdout) => match parse_inspect_with_folders(&stdout, repositories, non_git_folders) {
+                Ok((sessions, unversioned)) => (true, sessions, unversioned),
+                Err(_) => (false, Vec::new(), Vec::new()),
+            },
+            Err(_) => (false, Vec::new(), Vec::new()),
+        },
+        None => (false, Vec::new(), Vec::new()),
     };
-    let Ok(stdout) = inspect_raw(&tern, root).await else {
-        return ActiveAgents::default();
-    };
-    match parse_inspect(&stdout, repositories) {
-        Ok(sessions) => ActiveAgents::new(true, sessions),
-        Err(_) => ActiveAgents::default(),
-    }
+
+    let detected = local_scan.await.unwrap_or_default();
+    let (tern_available, tern_sessions, tern_unversioned) = tern_result;
+    merge_local_agents(
+        tern_available,
+        tern_sessions,
+        tern_unversioned,
+        &detected,
+        repositories,
+        non_git_folders,
+    )
 }
 
 async fn inspect_raw(tern: &Path, cwd: &Path) -> Result<String, AppError> {
@@ -974,7 +1273,19 @@ mod tests {
 
     #[test]
     fn serializes_contract_names() {
-        assert_eq!(serde_json::to_value(HarnessKind::OmpTern).unwrap(), json!("omp"));
+        for (harness, expected) in [
+            (HarnessKind::OmpTern, "omp"),
+            (HarnessKind::Claude, "claude"),
+            (HarnessKind::Codex, "codex"),
+            (HarnessKind::OpenCode, "opencode"),
+            (HarnessKind::Aider, "aider"),
+        ] {
+            assert_eq!(serde_json::to_value(harness).unwrap(), json!(expected));
+            assert_eq!(
+                serde_json::from_value::<HarnessKind>(json!(expected)).unwrap(),
+                harness
+            );
+        }
         for (playbook, expected) in [
             (PlaybookId::FreeSession, "free_session"),
             (PlaybookId::RealignBranches, "realign_branches"),
@@ -997,7 +1308,9 @@ mod tests {
             vec![ActiveAgentSession {
                 repository_id: "repo".to_string(),
                 harness: HarnessKind::OmpTern,
-                block_id: 12,
+                source: AgentSource::Tern,
+                block_id: Some(12),
+                pid: None,
                 tab_name: "Repo // omp".to_string(),
                 title: "omp".to_string(),
                 state: AgentState::Working,
@@ -1010,11 +1323,13 @@ mod tests {
                 "sessions": [{
                     "repositoryId": "repo",
                     "harness": "omp",
+                    "source": "tern",
                     "blockId": 12,
                     "tabName": "Repo // omp",
                     "title": "omp",
                     "state": "working"
-                }]
+                }],
+                "unversionedSessions": []
             })
         );
     }
@@ -1201,7 +1516,7 @@ mod tests {
         });
         let sessions = parse(&value, &repos);
         assert_eq!(sessions.len(), 2);
-        assert!(sessions.iter().all(|session| session.block_id != 1));
+        assert!(sessions.iter().all(|session| session.block_id != Some(1)));
     }
 
     #[test]
@@ -1236,7 +1551,7 @@ mod tests {
         });
         let sessions = parse(&value, &repos);
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].block_id, 5);
+        assert_eq!(sessions[0].block_id, Some(5));
     }
 
     #[test]
@@ -1265,7 +1580,7 @@ mod tests {
         });
         let sessions = parse(&value, &repos);
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].block_id, 1);
+        assert_eq!(sessions[0].block_id, Some(1));
         assert_eq!(sessions[0].repository_id, "other");
     }
 
@@ -1293,7 +1608,7 @@ mod tests {
         });
         let sessions = parse(&value, &repos);
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].block_id, 3);
+        assert_eq!(sessions[0].block_id, Some(3));
     }
 
     #[test]
@@ -1397,8 +1712,89 @@ mod tests {
         let mut sessions = parse(&value, &repos);
         sessions = ActiveAgents::new(true, sessions).sessions;
         assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].block_id, 1);
-        assert_eq!(sessions[1].block_id, 2);
+        assert_eq!(sessions[0].block_id, Some(1));
+        assert_eq!(sessions[1].block_id, Some(2));
+    }
+
+    #[test]
+    fn merges_local_agents_with_tern_priority_and_unversioned_folders() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        let non_git = temp.path().join("scratch-app");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(non_git.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let canonical_repo = fs::canonicalize(&repo).unwrap();
+        let canonical_non_git = fs::canonicalize(&non_git).unwrap();
+        let canonical_outside = fs::canonicalize(&outside).unwrap();
+        let repos = vec![("repo-id".to_string(), canonical_repo.clone())];
+        let folders = vec![NonGitFolder {
+            name: "scratch-app".to_string(),
+            path: canonical_non_git.to_string_lossy().into_owned(),
+        }];
+
+        let tern_sessions = vec![ActiveAgentSession {
+            repository_id: "repo-id".to_string(),
+            harness: HarnessKind::OmpTern,
+            source: AgentSource::Tern,
+            block_id: Some(9),
+            pid: None,
+            tab_name: "Repo // omp".to_string(),
+            title: "omp".to_string(),
+            state: AgentState::Working,
+        }];
+
+        let detected = vec![
+            // Duplicate omp inside the same repo: Tern must win.
+            DetectedLocalAgent {
+                pid: 101,
+                harness: HarnessKind::OmpTern,
+                cwd: canonical_repo.clone(),
+            },
+            // Two claude subprocesses in the same repo: collapse to one (lowest PID).
+            DetectedLocalAgent {
+                pid: 205,
+                harness: HarnessKind::Claude,
+                cwd: canonical_repo.join("src"),
+            },
+            DetectedLocalAgent {
+                pid: 202,
+                harness: HarnessKind::Claude,
+                cwd: canonical_repo.clone(),
+            },
+            // Codex running inside an unversioned top-level folder.
+            DetectedLocalAgent {
+                pid: 303,
+                harness: HarnessKind::Codex,
+                cwd: canonical_non_git.join("sub"),
+            },
+            // Out-of-scope process must be ignored.
+            DetectedLocalAgent {
+                pid: 404,
+                harness: HarnessKind::Aider,
+                cwd: canonical_outside,
+            },
+        ];
+
+        let merged = merge_local_agents(true, tern_sessions, Vec::new(), &detected, &repos, &folders);
+        assert!(merged.tern_available);
+        assert_eq!(merged.sessions.len(), 2);
+        assert_eq!(merged.sessions[0].source, AgentSource::Tern);
+        assert_eq!(merged.sessions[0].harness, HarnessKind::OmpTern);
+        assert_eq!(merged.sessions[0].block_id, Some(9));
+        assert_eq!(merged.sessions[1].source, AgentSource::Process);
+        assert_eq!(merged.sessions[1].harness, HarnessKind::Claude);
+        assert_eq!(merged.sessions[1].block_id, None);
+        assert_eq!(merged.sessions[1].pid, Some(202));
+        assert_eq!(merged.sessions[1].state, AgentState::Unknown);
+
+        assert_eq!(merged.unversioned_sessions.len(), 1);
+        assert_eq!(merged.unversioned_sessions[0].folder_name, "scratch-app");
+        assert_eq!(merged.unversioned_sessions[0].harness, HarnessKind::Codex);
+        assert_eq!(merged.unversioned_sessions[0].source, AgentSource::Process);
+        assert_eq!(merged.unversioned_sessions[0].pid, Some(303));
     }
 
     #[test]
