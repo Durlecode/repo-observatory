@@ -62,8 +62,9 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 
 ## Planned beyond v0.2
 
+- Automated GitHub Releases packaging (`.dmg` + standalone CLI tarball + `SHA256SUMS.txt` + GitHub Build Provenance Attestations) is wired via `.github/workflows/release.yml`.
+- Homebrew Cask / Tap distribution (`Durlecode/homebrew-tap`).
 - Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
-- Homebrew Cask / Tap distribution.
 
 ## Open follow-ups
 
