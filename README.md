@@ -136,6 +136,7 @@ The script is for screenshots, the README report sample, and manual exploration.
 
 ```bash
 pnpm install
+pnpm build
 pnpm build:cli
 pnpm tauri build
 ```
