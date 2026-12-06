@@ -92,6 +92,7 @@ jobs:
           pnpm lint
           pnpm test:parser
           pnpm test:activity
+          pnpm build
           pnpm test:rust
           cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
