@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod app;
 pub mod contracts;
+pub mod editor;
 pub mod error;
 pub mod fs_util;
 pub mod git;

@@ -756,3 +756,75 @@ test("markdown context escapes newlines and controls instead of injecting entrie
   assert.equal(markdown.match(/^- Path: /gm)?.length, 1);
   assert.equal(markdown.match(/^- Branch: /gm)?.length, 1);
 });
+
+test("radar sorting switches between priority, recent, and name while keeping pins first", () => {
+  const conflictOlder = repo("zeta-conflict", {
+    conflicts: 1,
+    activity: activityAt(new Date(NOW_MS - 4 * HOUR_MS).toISOString()),
+  });
+  const cleanNewest = repo("beta-clean", {
+    activity: activityAt(new Date(NOW_MS - 10 * 60 * 1_000).toISOString()),
+  });
+  const dirtyMedium = repo("Alpha-dirty", {
+    unstaged: 1,
+    activity: activityAt(new Date(NOW_MS - 2 * HOUR_MS).toISOString()),
+  });
+  const pinnedLast = repo("omega-pinned", {
+    activity: activityAt(null),
+  });
+  const repos = [conflictOlder, cleanNewest, dirtyMedium, pinnedLast];
+  const threshold = 24 * HOUR_MS;
+
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repos,
+      "all",
+      threshold,
+      NOW_MS,
+      [pinnedLast.id],
+      undefined,
+      "priority",
+    ).map((entry) => entry.name),
+    ["omega-pinned", "zeta-conflict", "Alpha-dirty", "beta-clean"],
+  );
+
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repos,
+      "all",
+      threshold,
+      NOW_MS,
+      [pinnedLast.id],
+      undefined,
+      "recent",
+    ).map((entry) => entry.name),
+    ["omega-pinned", "beta-clean", "Alpha-dirty", "zeta-conflict"],
+  );
+
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repos,
+      "all",
+      threshold,
+      NOW_MS,
+      [pinnedLast.id],
+      undefined,
+      "name",
+    ).map((entry) => entry.name),
+    ["omega-pinned", "Alpha-dirty", "beta-clean", "zeta-conflict"],
+  );
+
+  // Pins still respect the active filter in every sort mode.
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repos,
+      "modified",
+      threshold,
+      NOW_MS,
+      [pinnedLast.id],
+      undefined,
+      "name",
+    ).map((entry) => entry.name),
+    ["Alpha-dirty", "zeta-conflict"],
+  );
+});

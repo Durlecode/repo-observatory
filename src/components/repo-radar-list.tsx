@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   CheckIcon,
+  Code2Icon,
   CopyIcon,
   FolderOpenIcon,
   GitForkIcon,
@@ -248,6 +249,8 @@ function RepositoryRow({
   onSelect,
   onOpenFinder,
   onOpenTerminal,
+  onOpenEditor,
+  editorLabel,
   onTogglePin,
   onOpenPalette,
   onFocusAgentSession,
@@ -265,6 +268,8 @@ function RepositoryRow({
   onSelect: (id: string) => void;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onOpenEditor: (path: string) => void;
+  editorLabel: string;
   onTogglePin: (id: string) => void;
   onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
   onFocusAgentSession: (blockId: number) => void;
@@ -484,6 +489,15 @@ function RepositoryRow({
           <StarIcon className={pinned ? "fill-current text-warning" : undefined} />
         </RowAction>
         <RowAction
+          label={`Open in ${editorLabel}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenEditor(repository.path);
+          }}
+        >
+          <Code2Icon />
+        </RowAction>
+        <RowAction
           label="Open in Finder"
           onClick={(event) => {
             event.stopPropagation();
@@ -526,6 +540,8 @@ export function RepoRadarList({
   onSelect,
   onOpenFinder,
   onOpenTerminal,
+  onOpenEditor,
+  editorLabel,
   onTogglePin,
   onOpenPalette,
   onFocusAgentSession,
@@ -543,6 +559,8 @@ export function RepoRadarList({
   onSelect: (id: string) => void;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onOpenEditor: (path: string) => void;
+  editorLabel: string;
   onTogglePin: (id: string) => void;
   onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
   onFocusAgentSession: (blockId: number) => void;
@@ -610,6 +628,8 @@ export function RepoRadarList({
           onSelect={onSelect}
           onOpenFinder={onOpenFinder}
           onOpenTerminal={onOpenTerminal}
+          onOpenEditor={onOpenEditor}
+          editorLabel={editorLabel}
           onTogglePin={onTogglePin}
           onOpenPalette={onOpenPalette}
           onFocusAgentSession={onFocusAgentSession}

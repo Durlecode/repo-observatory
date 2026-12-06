@@ -159,6 +159,7 @@ fn settings_round_trip_defaults_and_explicit_null_root() {
         theme: Theme::Dark,
         excluded_folders: vec!["node_modules".to_string(), "vendor/cache".to_string()],
         pinned_repos: vec![pin(1)],
+        ..Settings::default()
     };
     store.save(&settings).unwrap();
     let (loaded, warnings) = store.load();
@@ -323,4 +324,73 @@ fn settings_validate_exclusions_and_pins() {
         settings::validate_pinned_repos(&deduplicated_pins).unwrap(),
         vec![pin(1)]
     );
+}
+
+#[test]
+fn settings_sanitize_and_cap_recent_roots_and_parse_v02_patch_fields() {
+    use repo_observatory::contracts::{EditorPreference, RadarSort};
+
+    let fixture = Fixture::new();
+    let mut dirs = Vec::new();
+    for index in 0..7 {
+        let dir = fixture.dir(&format!("ws-{index}"));
+        dirs.push(dir.to_string_lossy().into_owned());
+    }
+
+    // Legacy settings without recentRoots silently include the active root without warning.
+    common::write(
+        &fixture.root.join("settings.json"),
+        &json!({
+            "root": dirs[0],
+            "showTrayIcon": true,
+            "activityThreshold": "24h",
+            "theme": "system"
+        })
+        .to_string(),
+    );
+    let store = SettingsStore::new(fixture.root.clone());
+    let (loaded, warnings) = store.load();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(loaded.recent_roots, vec![dirs[0].clone()]);
+    assert_eq!(loaded.radar_sort, RadarSort::Priority);
+    assert_eq!(loaded.preferred_editor, EditorPreference::Auto);
+
+    // Invalid, duplicate, and excess recent roots are sanitized and capped at 5.
+    common::write(
+        &fixture.root.join("settings.json"),
+        &json!({
+            "root": dirs[1],
+            "recentRoots": [
+                "relative/path",
+                dirs[2],
+                dirs[2],
+                "/path/that/does/not/exist/anywhere",
+                dirs[3],
+                dirs[4],
+                dirs[5],
+                dirs[6],
+                dirs[0]
+            ]
+        })
+        .to_string(),
+    );
+    let (loaded, warnings) = store.load();
+    assert!(warnings.iter().any(|warning| warning.contains("recent workspace roots")));
+    assert_eq!(loaded.recent_roots.len(), 5);
+    assert_eq!(loaded.recent_roots[0], dirs[1]);
+    assert_eq!(loaded.recent_roots[1], dirs[2]);
+
+    // MRU recording promotes an existing root and keeps at most 5 entries.
+    let mut mru = loaded.recent_roots.clone();
+    settings::record_recent_root(&mut mru, &dirs[4]);
+    assert_eq!(mru[0], dirs[4]);
+    assert_eq!(mru.len(), 5);
+
+    // SettingsPatch parses radarSort and preferredEditor and rejects invalid enums.
+    let patch: SettingsPatch =
+        serde_json::from_str(r#"{"radarSort":"recent","preferredEditor":"zed"}"#).unwrap();
+    assert_eq!(patch.radar_sort, Some(RadarSort::Recent));
+    assert_eq!(patch.preferred_editor, Some(EditorPreference::Zed));
+    assert!(serde_json::from_str::<SettingsPatch>(r#"{"radarSort":"invalid"}"#).is_err());
+    assert!(serde_json::from_str::<SettingsPatch>(r#"{"preferredEditor":"vim"}"#).is_err());
 }

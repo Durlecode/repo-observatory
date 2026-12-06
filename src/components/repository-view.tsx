@@ -5,10 +5,13 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  Code2Icon,
   Columns2Icon,
   CopyIcon,
+  FileDiffIcon,
   FolderOpenIcon,
   GitBranchIcon,
+  GitCommitHorizontalIcon,
   GitForkIcon,
   LayersIcon,
   RefreshCwIcon,
@@ -47,6 +50,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChangeList } from "@/components/change-list";
+import { CommitList } from "@/components/commit-list";
 import { DiffViewer } from "@/components/diff-viewer";
 import { useNow } from "@/hooks/use-now";
 import {
@@ -187,6 +191,8 @@ export function RepositoryView({
   onRefresh,
   onOpenFinder,
   onOpenTerminal,
+  onOpenEditor,
+  editorLabel,
   agentSessions,
   pinned,
   pinDisabled = false,
@@ -216,6 +222,8 @@ export function RepositoryView({
   onRefresh: () => void;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onOpenEditor: (path: string) => void;
+  editorLabel: string;
   agentSessions: readonly ActiveAgentSession[];
   pinned: boolean;
   pinDisabled?: boolean;
@@ -233,6 +241,19 @@ export function RepositoryView({
   );
 
   const [worktreesOpen, setWorktreesOpen] = useState(true);
+  const [tabSelection, setTabSelection] = useState<{
+    repoId: string;
+    tab: "files" | "commits";
+  } | null>(null);
+  const defaultTab: "files" | "commits" =
+    detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
+      ? "commits"
+      : "files";
+  const inspectorTab =
+    tabSelection?.repoId === repository.id ? tabSelection.tab : defaultTab;
+  const setInspectorTab = (tab: "files" | "commits") => {
+    setTabSelection({ repoId: repository.id, tab });
+  };
   const [copied, setCopied] = useState<"path" | "branch" | null>(null);
   useEffect(() => {
     if (copied === null) {
@@ -378,15 +399,20 @@ export function RepositoryView({
               worktree
             </Badge>
           ) : null}
-          <Badge
-            variant="outline"
-            className="h-5 rounded px-1.5 font-mono text-[10px] text-muted-foreground"
-            title={repository.upstream ?? "No local upstream"}
+          <button
+            type="button"
+            onClick={() => setInspectorTab("commits")}
+            title={`${repository.upstream ?? "No local upstream"} — view commits`}
+            className="inline-flex h-5 items-center rounded border border-border px-1.5 font-mono text-[10px] text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             {repository.upstream ?? "no upstream"}
-            {repository.ahead > 0 ? ` ↑${repository.ahead}` : ""}
-            {repository.behind > 0 ? ` ↓${repository.behind}` : ""}
-          </Badge>
+            {repository.ahead > 0 ? (
+              <span className="ml-1 text-info">↑{repository.ahead}</span>
+            ) : null}
+            {repository.behind > 0 ? (
+              <span className="ml-1 text-warning">↓{repository.behind}</span>
+            ) : null}
+          </button>
 
           <div className="ml-auto flex flex-wrap items-center gap-1">
             <Button
@@ -425,6 +451,16 @@ export function RepositoryView({
                 <RefreshCwIcon data-icon="inline-start" />
               )}
               Refresh
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onOpenEditor(repository.path)}
+              title={`Open in ${editorLabel}`}
+            >
+              <Code2Icon data-icon="inline-start" />
+              {editorLabel}
             </Button>
             <Button
               type="button"
@@ -532,6 +568,51 @@ export function RepositoryView({
               tone="text-warning"
             />
           ) : null}
+
+          <div className="ml-auto flex items-center">
+            <ToggleGroup
+              type="single"
+              value={inspectorTab}
+              onValueChange={(value) => {
+                if (value === "files" || value === "commits") {
+                  setInspectorTab(value);
+                }
+              }}
+              className="h-6"
+              aria-label="Inspector view"
+              rovingFocus={false}
+            >
+              <ToggleGroupItem
+                value="files"
+                className="h-6 gap-1 px-2 text-[10.5px] text-muted-foreground"
+              >
+                <FileDiffIcon aria-hidden className="size-3" />
+                <span>Files</span>
+                {detail.files.length > 0 ? (
+                  <span className="font-mono text-[9.5px] text-muted-foreground/80 tabular">
+                    {detail.files.length}
+                  </span>
+                ) : null}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="commits"
+                className="h-6 gap-1 px-2 text-[10.5px] text-muted-foreground"
+              >
+                <GitCommitHorizontalIcon aria-hidden className="size-3" />
+                <span>Commits</span>
+                {repository.ahead > 0 ? (
+                  <span className="font-mono text-[9.5px] text-info tabular">
+                    ↑{repository.ahead}
+                  </span>
+                ) : null}
+                {repository.behind > 0 ? (
+                  <span className="font-mono text-[9.5px] text-warning tabular">
+                    ↓{repository.behind}
+                  </span>
+                ) : null}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
         </div>
       </div>
 
@@ -604,6 +685,16 @@ export function RepositoryView({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
+                      aria-label={`Open worktree in ${editorLabel}`}
+                      title={`Open in ${editorLabel}`}
+                      onClick={() => onOpenEditor(worktree.path)}
+                    >
+                      <Code2Icon />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
                       aria-label="Open worktree in Finder"
                       onClick={() => onOpenFinder(worktree.path)}
                     >
@@ -652,7 +743,17 @@ export function RepositoryView({
         </Alert>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col pt-2 sm:flex-row">
+      {inspectorTab === "commits" ? (
+        <CommitList
+          commits={detail.commits}
+          branch={repository.branch}
+          upstream={repository.upstream}
+          ahead={repository.ahead}
+          behind={repository.behind}
+          now={now}
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col pt-2 sm:flex-row">
         <div className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-y border-border/70 sm:max-h-none sm:w-[240px] sm:border-r sm:border-y-0 md:w-[320px]">
           <div className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-2.5 py-2">
             <ToggleGroup
@@ -808,7 +909,8 @@ export function RepositoryView({
             )}
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </section>
   );
 }

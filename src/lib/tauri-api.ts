@@ -6,6 +6,7 @@ import type {
   ActiveAgents,
   DiffMode,
   DiffResult,
+  InstalledEditor,
   LaunchPlaybookRequest,
   RepositoryDetail,
   RepositoryUpdateEvent,
@@ -123,6 +124,14 @@ export function launchAgentPlaybook({
 
 export function openInTerminal(path: string): Promise<void> {
   return call<void>("open_in_terminal", { path });
+}
+
+export function openInEditor(path: string): Promise<void> {
+  return call<void>("open_in_editor", { path });
+}
+
+export function getAvailableEditors(): Promise<InstalledEditor[]> {
+  return call<InstalledEditor[]>("get_available_editors");
 }
 
 /** Native directory chooser; resolves null when the user cancels. */

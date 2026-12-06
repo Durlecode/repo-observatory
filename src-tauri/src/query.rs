@@ -1445,6 +1445,59 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
             let _ = writeln!(output, "- `{}`", clean_text(reference));
         }
     }
+
+    let commits = &detail.commits;
+    if !commits.ahead.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Commits ahead ({}{})\n",
+            commits.ahead.len(),
+            if commits.ahead_truncated { "+" } else { "" }
+        );
+        for commit in &commits.ahead {
+            let _ = writeln!(
+                output,
+                "- `{}` {} — {} ({})",
+                clean_text(&commit.short_hash),
+                clean_text(&commit.subject),
+                clean_text(&commit.author),
+                clean_text(&commit.authored_at)
+            );
+        }
+    }
+    if !commits.behind.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Commits behind ({}{})\n",
+            commits.behind.len(),
+            if commits.behind_truncated { "+" } else { "" }
+        );
+        for commit in &commits.behind {
+            let _ = writeln!(
+                output,
+                "- `{}` {} — {} ({})",
+                clean_text(&commit.short_hash),
+                clean_text(&commit.subject),
+                clean_text(&commit.author),
+                clean_text(&commit.authored_at)
+            );
+        }
+    }
+    let _ = writeln!(output, "\n## Recent commits ({})\n", commits.recent.len());
+    if commits.recent.is_empty() {
+        let _ = writeln!(output, "_No commits._");
+    } else {
+        for commit in &commits.recent {
+            let _ = writeln!(
+                output,
+                "- `{}` {} — {} ({})",
+                clean_text(&commit.short_hash),
+                clean_text(&commit.subject),
+                clean_text(&commit.author),
+                clean_text(&commit.authored_at)
+            );
+        }
+    }
     output
 }
 

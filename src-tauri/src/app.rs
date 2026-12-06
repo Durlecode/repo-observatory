@@ -10,9 +10,10 @@ use tokio::task::JoinSet;
 
 use crate::activity::ActivityStore;
 use crate::contracts::{
-    DiffMode, RepoUpdatedPayload, RepositoryDetail, RepositorySummary, Settings, SettingsPatch,
-    WatcherStatus, WorkspaceSnapshot,
+    DiffMode, InstalledEditor, RepoUpdatedPayload, RepositoryDetail, RepositorySummary, Settings,
+    SettingsPatch, WatcherStatus, WorkspaceSnapshot,
 };
+use crate::editor;
 use crate::error::AppError;
 use crate::fs_util::create_private_dir;
 use crate::git;
@@ -677,6 +678,7 @@ impl<R: Runtime> AppState<R> {
         {
             let mut settings_guard = self.settings.write().await;
             let mut candidate = settings_guard.clone();
+            settings::record_recent_root(&mut candidate.recent_roots, &root_string);
             candidate.root = Some(root_string);
             self.settings_store
                 .save(&candidate)
@@ -763,6 +765,8 @@ impl<R: Runtime> AppState<R> {
             show_tray_icon,
             activity_threshold,
             theme,
+            radar_sort,
+            preferred_editor,
             excluded_folders,
             pinned_repos,
         } = patch;
@@ -807,6 +811,12 @@ impl<R: Runtime> AppState<R> {
             if let Some(theme) = theme {
                 candidate.theme = theme;
             }
+            if let Some(radar_sort) = radar_sort {
+                candidate.radar_sort = radar_sort;
+            }
+            if let Some(preferred_editor) = preferred_editor {
+                candidate.preferred_editor = preferred_editor;
+            }
             if let Some(excluded_folders) = &excluded_folders {
                 candidate.excluded_folders = excluded_folders.clone();
             }
@@ -814,6 +824,9 @@ impl<R: Runtime> AppState<R> {
                 candidate.pinned_repos = pinned_repos.clone();
             }
             if let Some(change) = &root_change {
+                if let Some((_, root_string)) = change.as_ref() {
+                    settings::record_recent_root(&mut candidate.recent_roots, root_string);
+                }
                 candidate.root = change.as_ref().map(|(_, root_string)| root_string.clone());
             }
             let exclusions_changed = candidate.excluded_folders.len()
@@ -1154,7 +1167,7 @@ impl<R: Runtime> AppState<R> {
         .await
     }
 
-    pub async fn open_path(&self, input: &str, terminal: bool) -> Result<(), AppError> {
+    async fn validate_confined_path(&self, input: &str) -> Result<PathBuf, AppError> {
         let root = self
             .current_root()
             .await
@@ -1169,6 +1182,11 @@ impl<R: Runtime> AppState<R> {
                 "Path is outside the selected workspace folder",
             ));
         }
+        Ok(path)
+    }
+
+    pub async fn open_path(&self, input: &str, terminal: bool) -> Result<(), AppError> {
+        let path = self.validate_confined_path(input).await?;
         if !Path::new("/usr/bin/open").is_file() {
             return Err(AppError::new("Finder integration is unavailable"));
         }
@@ -1185,6 +1203,14 @@ impl<R: Runtime> AppState<R> {
             return Err(AppError::new("Could not open the path"));
         }
         Ok(())
+    }
+
+    pub async fn open_in_editor(&self, input: &str) -> Result<(), AppError> {
+        let path = self.validate_confined_path(input).await?;
+        let preference = self.settings.read().await.preferred_editor;
+        tokio::task::spawn_blocking(move || editor::open_path_in_editor(&path, preference))
+            .await
+            .map_err(|_| AppError::new("Could not open the path in the editor"))?
     }
 
     pub async fn handle_watcher_batch(
@@ -1677,6 +1703,22 @@ pub async fn open_in_terminal(
 }
 
 #[tauri::command]
+pub async fn open_in_editor(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<(), AppError> {
+    let state = Arc::clone(state.inner());
+    state.open_in_editor(&path).await
+}
+
+#[tauri::command]
+pub async fn get_available_editors() -> Result<Vec<InstalledEditor>, AppError> {
+    tokio::task::spawn_blocking(editor::detect_installed_editors)
+        .await
+        .map_err(|_| AppError::new("Could not detect installed editors"))
+}
+
+#[tauri::command]
 pub async fn get_watcher_status(
     state: State<'_, Arc<AppState>>,
 ) -> Result<WatcherStatus, AppError> {
@@ -1772,6 +1814,8 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             update_settings,
             open_in_finder,
             open_in_terminal,
+            open_in_editor,
+            get_available_editors,
             get_watcher_status,
             get_active_agents,
             focus_agent_session,
@@ -2273,6 +2317,60 @@ mod tests {
         let state = test_state(&temp, Some(workspace));
         let error = state.focus_agent_session(42).await.unwrap_err();
         assert!(error.message().contains("no longer active"));
+    }
+
+    #[tokio::test]
+    async fn activate_root_tracks_recent_roots_mru_capped_at_five_and_open_editor_enforces_root_confinement(
+    ) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut dirs = Vec::new();
+        for index in 0..6 {
+            let dir = temp.path().join(format!("ws-{index}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            dirs.push(std::fs::canonicalize(dir).unwrap());
+        }
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside = std::fs::canonicalize(outside).unwrap();
+
+        let state = test_state(&temp, None);
+        for dir in &dirs {
+            state
+                .activate_root(&dir.to_string_lossy())
+                .await
+                .unwrap();
+        }
+        let settings = state.settings_snapshot().await;
+        assert_eq!(settings.recent_roots.len(), 5);
+        assert_eq!(settings.recent_roots[0], dirs[5].to_string_lossy());
+        assert!(!settings
+            .recent_roots
+            .contains(&dirs[0].to_string_lossy().into_owned()));
+
+        // Re-activating an older root promotes it to the top.
+        state
+            .activate_root(&dirs[2].to_string_lossy())
+            .await
+            .unwrap();
+        let settings = state.settings_snapshot().await;
+        assert_eq!(settings.recent_roots[0], dirs[2].to_string_lossy());
+
+        // Clearing root keeps recent_roots intact.
+        state.clear_root().await.unwrap();
+        let cleared = state.settings_snapshot().await;
+        assert!(cleared.root.is_none());
+        assert_eq!(cleared.recent_roots.len(), 5);
+
+        // open_in_editor rejects paths outside the active workspace root.
+        state
+            .activate_root(&dirs[5].to_string_lossy())
+            .await
+            .unwrap();
+        let error = state
+            .open_in_editor(&outside.to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("outside the selected workspace"));
     }
 
     #[test]

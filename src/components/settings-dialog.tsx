@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   AlertCircleIcon,
+  Code2Icon,
   FolderOpenIcon,
   LayersIcon,
   MonitorIcon,
@@ -21,6 +22,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -30,7 +39,13 @@ import {
   ACTIVITY_THRESHOLD_OPTIONS,
   type ActivityThreshold,
 } from "@/lib/activity";
-import type { Settings, SettingsPatch, Theme } from "@/lib/contracts";
+import type {
+  EditorPreference,
+  InstalledEditor,
+  Settings,
+  SettingsPatch,
+  Theme,
+} from "@/lib/contracts";
 import { pluralize } from "@/lib/format";
 
 const THEME_OPTIONS: readonly {
@@ -45,6 +60,23 @@ const THEME_OPTIONS: readonly {
 
 function isActivityThreshold(value: string): value is ActivityThreshold {
   return ACTIVITY_THRESHOLD_OPTIONS.some((option) => option.value === value);
+}
+
+const EDITOR_OPTIONS: readonly {
+  value: Exclude<EditorPreference, "auto">;
+  label: string;
+}[] = [
+  { value: "antigravity", label: "Antigravity" },
+  { value: "cursor", label: "Cursor" },
+  { value: "zed", label: "Zed" },
+  { value: "vscode", label: "Visual Studio Code" },
+];
+
+function isEditorPreference(value: string): value is EditorPreference {
+  return (
+    value === "auto" ||
+    EDITOR_OPTIONS.some((option) => option.value === value)
+  );
 }
 
 function isTheme(value: string): value is Theme {
@@ -63,6 +95,7 @@ export function SettingsDialog({
   open,
   onOpenChange,
   settings,
+  availableEditors,
   loading,
   error,
   busy,
@@ -73,6 +106,7 @@ export function SettingsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   settings: Settings | null;
+  availableEditors: readonly InstalledEditor[];
   loading: boolean;
   error: string | null;
   busy: boolean;
@@ -82,6 +116,17 @@ export function SettingsDialog({
 }) {
   const trayId = useId();
   const exclusionsId = useId();
+  const autoDetectedEditor = useMemo(
+    () => availableEditors.find((editor) => editor.installed) ?? null,
+    [availableEditors],
+  );
+  const installedById = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const editor of availableEditors) {
+      map.set(editor.id, editor.installed);
+    }
+    return map;
+  }, [availableEditors]);
   const savedExclusions = settings?.excludedFolders ?? [];
   const savedExclusionsKey = savedExclusions.join("\n");
   const [excludedDraft, setExcludedDraft] = useState(savedExclusionsKey);
@@ -224,6 +269,61 @@ export function SettingsDialog({
               <p className="text-[11px] leading-relaxed text-muted-foreground">
                 Exact boundary between Active and repositories without recent
                 activity. The green dot&apos;s 2-minute filter stays independent.
+              </p>
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <Code2Icon
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                  Preferred editor
+                </span>
+              </div>
+              <Select
+                value={settings.preferredEditor}
+                onValueChange={(value) => {
+                  if (isEditorPreference(value)) {
+                    void onUpdate({ preferredEditor: value });
+                  }
+                }}
+                disabled={busy}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full text-xs"
+                  aria-label="Preferred editor"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="auto">
+                      Auto
+                      {autoDetectedEditor
+                        ? ` (${autoDetectedEditor.name})`
+                        : " (none detected)"}
+                    </SelectItem>
+                    {EDITOR_OPTIONS.map((option) => {
+                      const installed = installedById.get(option.value);
+                      return (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                          {installed === false ? " (not installed)" : ""}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Read-only detection in /Applications (Antigravity, Cursor, Zed,
+                VS Code). Open in Editor applies the same root confinement check
+                as Finder and Terminal.
               </p>
             </section>
 

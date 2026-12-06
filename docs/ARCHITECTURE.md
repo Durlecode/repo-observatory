@@ -26,11 +26,12 @@ src/
     status-dot.tsx            6 px state dots and titled FSEvents signal
     agent-session-badge.tsx   omp badge, iris pulse, Tern focus
     command-palette.tsx       ⌘K palette, playbooks, pins, context
-    repository-view.tsx       compact inspector, hygiene, worktrees, diffs
+    repository-view.tsx       compact inspector, hygiene, worktrees, commits, diffs
+    commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
     change-list.tsx           files in the current mode, corrected Radix viewport
     diff-viewer.tsx           unified / side-by-side diff (shared parser)
-    settings-dialog.tsx       theme, threshold, menu bar, root, exclusions
-    ui/                       Radix/shadcn primitives, including switch.tsx
+    settings-dialog.tsx       theme, threshold, editor, menu bar, root, exclusions
+    ui/                       Radix/shadcn primitives (dialog, dropdown-menu, select, switch)
   hooks/
     use-observatory.ts        IPC, events, repository flash, races
     use-now.ts                15 s clock for thresholds and relative times
@@ -49,7 +50,8 @@ src/
 
 src-tauri/
   src/app.rs                  AppState, IPC commands, bounded scan, revisions
-  src/git.rs                  read-only Git engine, diffs, worktrees
+  src/editor.rs               read-only macOS editor detection and confined open
+  src/git.rs                  read-only Git engine, diffs, commits, worktrees
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
   src/metadata.rs             validated scan exclusions
@@ -98,7 +100,7 @@ pnpm build
 
 ### Choose a root
 
-The root pill in the title bar shows the abbreviated path (for example `~/Projects`) and opens the native macOS picker through `tauri-plugin-dialog`. Validation starts a bounded scan and remembers the root. **Clear** removes the root without touching files; the contract applies `update_settings({ root: null })`.
+The root pill in the title bar shows the abbreviated path (for example `~/Projects`) and opens a quick-switch menu listing the 5 most recently used roots (`recentRoots`), **Choose folder…** (native macOS picker through `tauri-plugin-dialog`), and **Clear root**. Validation starts a bounded scan and records the root in MRU order. **Clear root** removes the active root without touching files or erasing `recentRoots`; the contract applies `update_settings({ root: null })`.
 
 ### Read the radar
 
@@ -118,7 +120,7 @@ Six numbered filters — **All / Active / Modified / Agents / Align / Conflicts*
 
 Pinned repositories respect every filter and the search: they bypass no predicate, appear first among matching results in recorded pin priority, and do not mutate the settings list. A refused pin (100-entry limit or settings busy) shows a message instead of failing silently.
 
-Radar search (`/`) covers name, branch, path, upstream, and worktree branches. The **1h / 24h / 7d** threshold is exact: a selected date strictly younger than the threshold is active. Active uses the observed date or, when absent, the local estimate; the green **live** dot uses only the observed date.
+Radar search (`/`) covers name, branch, path, upstream, and worktree branches. A compact sort selector beside the **1h / 24h / 7d** threshold switches radar ordering between **Priority** (operational urgency), **Recent** (newest activity first), and **Name** (alphabetical) while keeping pinned repositories at the top in operator priority order. The **1h / 24h / 7d** threshold is exact: a selected date strictly younger than the threshold is active. Active uses the observed date or, when absent, the local estimate; the green **live** dot uses only the observed date.
 
 ### Inspect a repository
 
@@ -126,9 +128,11 @@ The compact inspector shows the branch, upstream, ahead/behind, index/worktree/u
 
 Repositories on an `agent/*` branch are marked **agent**. Linked worktrees are marked **worktree** and listed with path, branch, HEAD, main worktree, bare or detached state, and Finder/Terminal shortcuts. omp sessions use an **omp** badge: `working` pulses in iris, `idle` stays stable, `unknown` stays visible without inventing state; clicking focuses the session in Tern through IPC, and an error is displayed without opening or closing the inspector.
 
-### Read diffs
+### Read diffs and commit preview
 
-Four modes: **Unstaged** (including conflicts), **Staged**, **Untracked**, and **Compare** (`ref...HEAD`). Compare preselects the repository's upstream when it appears in the validated references, otherwise `main`/`origin/main`, otherwise another reference. The file list comes from the full `ref → HEAD` patch, never from the working tree. For a conflicted file, the detail explicitly says **"Conflict: working copy vs. ours (--ours)"**. The viewer keeps both **unified** and **side-by-side** views with Git line numbers.
+Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **Staged**, **Untracked**, and **Compare** (`ref...HEAD`). Compare preselects the repository's upstream when it appears in the validated references, otherwise `main`/`origin/main`, otherwise another reference. The file list comes from the full `ref → HEAD` patch, never from the working tree. For a conflicted file, the detail explicitly says **"Conflict: working copy vs. ours (--ours)"**. The viewer keeps both **unified** and **side-by-side** views with Git line numbers.
+
+The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) shows a read-only, bounded `git log` preview under the same `process.rs` hardening and 128 KiB output cap: up to 15 commits ahead of upstream, up to 15 commits behind upstream (local view, no `fetch`), and the last 15 commits on `HEAD`. Clicking a commit's short hash copies the full SHA.
 
 ### Refresh
 
@@ -140,6 +144,7 @@ Four modes: **Unstaged** (including conflicts), **Staged**, **Untracked**, and *
 
 - theme **System / Light / Dark** (System follows macOS live);
 - activity threshold;
+- **preferred editor** (**Auto** or explicit Antigravity / Cursor / Zed / Visual Studio Code, detected read-only in `/Applications` and `~/Applications`);
 - menu-bar switch;
 - root (`Choose…` / `Clear`);
 - scan **excluded folders**;
@@ -155,9 +160,9 @@ Pin order is priority order, capped at 100 stable 20-hex identifiers.
 
 The five omp playbooks are offered in English, with **Migrate master to main** first when the repository still uses `master`. Local utilities copy a Markdown context (name, path, branch, upstream, status, `AGENTS.md or CLAUDE.md` hygiene, no diff or secrets), pin, or open Finder/Terminal. A launch in progress is protected by a synchronous guard shared by mouse and `Enter`; feedback remains attached to the opening that launched it; launch errors stay in the palette; `Escape` closes only the palette. Focus returns to the real trigger (⚡, row, or inspector) or to search if that trigger was unmounted.
 
-### Finder and Terminal
+### Editor, Finder, and Terminal
 
-Actions open a repository or worktree path with native IPC commands. The engine verifies that the path remains inside the configured root before any opening. These are the only routes toward Git operations: the application runs neither `fetch`, nor a write, nor worktree creation for you.
+Actions open a repository or worktree path with native IPC commands (`open_in_editor`, `open_in_finder`, `open_in_terminal`). The engine verifies that the canonical path remains inside the configured root before any opening, and `open_in_editor` only resolves bundles from the fixed supported editor catalog (`Antigravity.app`, `Cursor.app`, `Zed.app`, `Visual Studio Code.app`). These remain external hand-offs: the application runs neither `fetch`, nor a write, nor worktree creation for you.
 
 ### macOS lifecycle
 
@@ -216,7 +221,7 @@ The native app writes into its data folder:
 `~/Library/Application Support/dev.durlecode.repo-observatory/`
 
 - `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename.
-- `settings.json`: root, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
+- `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
 
 The first-run default root is `$HOME/Projects` when that folder exists; an explicit stored root, including an explicitly empty one, always wins. The old Next.js state `.repo-observatory/` is no longer read or written and can remain on disk without effect.
 
@@ -309,7 +314,7 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted overview |
 | `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts and prioritized lists |
-| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, and references for a repository |
+| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
 | `observatory_active_agents` | `root?` | omp sessions observed through Tern |
 
@@ -330,7 +335,7 @@ Commands exposed to the frontend:
 - `get_repository_detail(id)`;
 - `get_repository_diff(id, mode, filePath?, compareRef?)`;
 - `get_settings`, `update_settings(patch)`;
-- `open_in_finder(path)`, `open_in_terminal(path)`;
+- `open_in_finder(path)`, `open_in_terminal(path)`, `open_in_editor(path)`, `get_available_editors()`;
 - `get_active_agents`, `focus_agent_session({ blockId })`, `launch_agent_playbook({ repositoryId, playbook, harness?, customPrompt? })`;
 - `get_watcher_status` and `get_active_agents` restore state that may precede the subscription.
 
