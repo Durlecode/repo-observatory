@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build a disposable Repo Observatory demo workspace: nine small fictional
-# repositories plus one linked worktree. Bare origins live outside the scanned
-# root in <TARGET>-remotes. No network is used.
+# repositories, one linked worktree, and one unversioned top-level folder. Bare
+# origins live outside the scanned root in <TARGET>-remotes. No network is used.
 #
 # Usage: create-demo-workspace.sh [TARGET_DIR] [--force]
 # Safety: parent must exist; /, HOME, final symlinks, files, control characters and unsafe components are refused;
@@ -395,10 +395,15 @@ printf ':root {\n  color-scheme: light dark;\n  --prism-ink: #101216;\n  --prism
 commit_all "$repo" "feat: add prism design tokens"
 publish_initial prism-design main
 
+# sandbox-notes: unversioned top-level folder (no .git) for non-Git visibility demos.
+mkdir -p "$TARGET/sandbox-notes"
+printf '# Sandbox notes\n\nScratch pad outside Git tracking.\n' > "$TARGET/sandbox-notes/notes.md"
+
 printf '\nDemo workspace ready.\n'
 printf '  scan root: %s\n' "$TARGET"
 printf '  remotes:   %s (outside the scan root)\n' "$REMOTES"
 printf '  entries:   aurora-api, pulse-web, ledger-core, atlas-cli,\n'
 printf '             atlas-cli-wt, legacy-billing, beacon-worker, forge-docs,\n'
 printf '             conflict-sandbox, prism-design\n'
+printf '  non-git:   sandbox-notes\n'
 printf '\nOpen Repo Observatory and choose the scan root above.\n'

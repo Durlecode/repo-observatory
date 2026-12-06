@@ -115,7 +115,7 @@ export function launchAgentPlaybook({
   customPrompt,
 }: LaunchPlaybookRequest): Promise<void> {
   return call<void>("launch_agent_playbook", {
-    repositoryId,
+    repositoryId: repositoryId ?? null,
     playbook,
     harness,
     customPrompt: customPrompt ?? null,

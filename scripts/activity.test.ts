@@ -22,8 +22,16 @@ import {
   playbookPromptMarkdown,
   preferredAgentSession,
   preferredPlaybookOrder,
+  WORKSPACE_PLAYBOOKS,
+  workspacePlaybookPromptMarkdown,
 } from "../src/lib/agents";
-import { formatActivityAge, pluralize, visibleLineDelta } from "../src/lib/format";
+import {
+  formatActivityAge,
+  nestedRepositoryParent,
+  pluralize,
+  repositoryRelativePath,
+  visibleLineDelta,
+} from "../src/lib/format";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
 import type {
   ActiveAgentSession,
@@ -719,10 +727,10 @@ test("line deltas hide each zero independently and never render +0 or −0", () 
   }
 });
 
-test("playbook order keeps all five entries and migrates first on master", () => {
+test("playbook order keeps all six repository entries and migrates first on master", () => {
   assert.deepEqual(preferredPlaybookOrder(false), PLAYBOOKS);
   const legacyOrder = preferredPlaybookOrder(true);
-  assert.equal(legacyOrder.length, 5);
+  assert.equal(legacyOrder.length, 6);
   assert.equal(legacyOrder[0]?.id, "migrate_master_to_main");
   assert.deepEqual(
     new Set(legacyOrder.map((playbook) => playbook.id)),
@@ -912,4 +920,107 @@ test("playbook prompt markdown includes constraints and escaped repository conte
   assert.match(prompt, /# demo\\n\\# injected/);
   assert.doesNotMatch(prompt, /^# injected/m);
   assert.doesNotMatch(prompt, /diff --git/);
+});
+
+test("workspace playbooks include alignment signals, unversioned folders, and escaping", () => {
+  assert.ok(PLAYBOOKS.some((item) => item.id === "create_worktree"));
+  assert.deepEqual(
+    WORKSPACE_PLAYBOOKS.map((item) => item.id),
+    ["align_workspace", "init_standardized_repo"],
+  );
+
+  const align = WORKSPACE_PLAYBOOKS.find((item) => item.id === "align_workspace")!;
+  const init = WORKSPACE_PLAYBOOKS.find(
+    (item) => item.id === "init_standardized_repo",
+  )!;
+  const legacy = repo("legacy-app", {
+    path: "/workspace/archive/legacy-app",
+    branch: "master",
+    behind: 2,
+    unstaged: 1,
+    hygiene: hygiene({ usesLegacyMaster: true, behindUpstream: true }),
+  });
+  const evil = repo("evil\n# heading", {
+    path: "/workspace/evil\n# heading",
+    conflicts: 1,
+    hygiene: hygiene({ hasDetachedHead: true, hasAgentsDoc: true }),
+  });
+  const agents = {
+    ternAvailable: false,
+    sessions: [],
+    unversionedSessions: [
+      {
+        folderName: "sandbox",
+        folderPath: "/workspace/sandbox",
+        harness: "claude" as const,
+        source: "process" as const,
+        pid: 42,
+        tabName: "local",
+        title: "Claude Code",
+        state: "unknown" as const,
+      },
+    ],
+  };
+
+  const alignPrompt = workspacePlaybookPromptMarkdown(align, {
+    root: "/workspace",
+    repositories: [legacy, evil],
+    nonGitFolders: [{ name: "sandbox", path: "/workspace/sandbox" }],
+    agents,
+  });
+  assert.match(alignPrompt, /^# Playbook brief — Align workspace/m);
+  assert.match(alignPrompt, /Legacy master \(1\): archive\/legacy\\-app/);
+  assert.match(alignPrompt, /Behind upstream \(1\): archive\/legacy\\-app \\\(\\-2\\\)/);
+  assert.match(
+    alignPrompt,
+    /Unversioned folders with live agents \(1\): sandbox \\\(claude\\\)/,
+  );
+  assert.doesNotMatch(alignPrompt, /^# heading/m);
+  assert.match(alignPrompt, /evil\\n\\# heading/);
+
+  const initPrompt = workspacePlaybookPromptMarkdown(init, {
+    root: "/workspace",
+    repositories: [legacy],
+    nonGitFolders: [{ name: "sandbox", path: "/workspace/sandbox" }],
+    agents,
+  });
+  assert.match(initPrompt, /^# Playbook brief — Initialize standardized repo/m);
+  assert.match(
+    initPrompt,
+    /Unversioned top-level folders \(1\): sandbox \\\(live agent\\\)/,
+  );
+});
+
+test("nestedRepositoryParent disambiguates nested repos while keeping top-level rows clean", () => {
+  assert.equal(nestedRepositoryParent(null, "/workspace/app"), null);
+  assert.equal(nestedRepositoryParent("/workspace", "/workspace/app"), null);
+  assert.equal(nestedRepositoryParent("/workspace/", "/workspace/app"), null);
+  assert.equal(nestedRepositoryParent("/workspace", "/other/archive/app"), null);
+
+  assert.deepEqual(
+    nestedRepositoryParent("/workspace", "/workspace/archive/app"),
+    {
+      full: "archive",
+      compact: "archive/",
+      relativePath: "archive/app",
+    },
+  );
+  assert.deepEqual(
+    nestedRepositoryParent(
+      "/workspace",
+      "/workspace/vps-backup/home/ubuntu/projects/deploy-webhook-system",
+    ),
+    {
+      full: "vps-backup/home/ubuntu/projects",
+      compact: "vps-backup/…",
+      relativePath: "vps-backup/home/ubuntu/projects/deploy-webhook-system",
+    },
+  );
+  assert.equal(
+    repositoryRelativePath(
+      "/workspace/",
+      "/workspace/vps-backup/home/ubuntu/projects/deploy-webhook-system",
+    ),
+    "vps-backup/home/ubuntu/projects/deploy-webhook-system",
+  );
 });

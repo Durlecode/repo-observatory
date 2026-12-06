@@ -254,4 +254,62 @@ export function unstagedWithoutConflicts(
   return Math.max(0, repository.unstaged - repository.conflicts);
 }
 
+export type NestedRepositoryParent = {
+  /** Full parent path relative to root, e.g. `vps-backup/home/ubuntu/projects`. */
+  full: string;
+  /** Compact hint for narrow rows, e.g. `archive/` or `vps-backup/…`. */
+  compact: string;
+  /** Full repository path relative to root, e.g. `vps-backup/home/ubuntu/projects/app`. */
+  relativePath: string;
+};
+
+/**
+ * Computes the repository path relative to the workspace root, falling back to
+ * the repository name when the root is absent or does not prefix the path.
+ */
+export function repositoryRelativePath(
+  root: string | null,
+  repositoryPath: string,
+  fallbackName?: string,
+): string {
+  if (!root) {
+    return fallbackName ?? repositoryPath;
+  }
+  const normalizedRoot = root.length > 1 ? root.replace(/\/+$/, "") : root;
+  const prefix = normalizedRoot === "/" ? "/" : `${normalizedRoot}/`;
+  if (!repositoryPath.startsWith(prefix)) {
+    return fallbackName ?? repositoryPath;
+  }
+  const relative = repositoryPath.slice(prefix.length);
+  return relative.length > 0 ? relative : (fallbackName ?? repositoryPath);
+}
+
+/**
+ * Returns parent-folder metadata only when a repository is nested below the
+ * top level of the workspace root (`relativePath` contains `/`). Top-level
+ * repositories return null so ordinary rows stay uncluttered.
+ */
+export function nestedRepositoryParent(
+  root: string | null,
+  repositoryPath: string,
+): NestedRepositoryParent | null {
+  if (!root) {
+    return null;
+  }
+  const normalizedRoot = root.length > 1 ? root.replace(/\/+$/, "") : root;
+  const prefix = normalizedRoot === "/" ? "/" : `${normalizedRoot}/`;
+  if (!repositoryPath.startsWith(prefix)) {
+    return null;
+  }
+  const relativePath = repositoryPath.slice(prefix.length);
+  const slashIndex = relativePath.lastIndexOf("/");
+  if (slashIndex <= 0) {
+    return null;
+  }
+  const full = relativePath.slice(0, slashIndex);
+  const segments = full.split("/");
+  const compact = segments.length > 1 ? `${segments[0]}/…` : `${full}/`;
+  return { full, compact, relativePath };
+}
+
 

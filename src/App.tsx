@@ -1017,6 +1017,7 @@ export function App() {
           {observatory.selectedId !== null ? (
             observatory.detail ? (
               <RepositoryView
+                root={root}
                 detail={observatory.detail}
                 detailLoading={observatory.detailLoading}
                 detailError={observatory.detailError}
@@ -1128,6 +1129,7 @@ export function App() {
             </div>
           ) : (
             <RepoRadarList
+              root={root}
               repositories={visible}
               nonGitFolders={visibleNonGitFolders}
               unversionedSessionsByPath={unversionedSessionsByPath}
@@ -1175,7 +1177,9 @@ export function App() {
         <CommandPalette
           open={paletteOpen}
           onOpenChange={handlePaletteOpenChange}
+          root={root}
           repositories={repositories}
+          nonGitFolders={nonGitFolders}
           initialRepositoryId={paletteTargetId}
           pinnedRepos={pinnedRepos}
           agents={observatory.agents}
