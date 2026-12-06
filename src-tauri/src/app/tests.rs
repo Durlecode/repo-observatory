@@ -1,0 +1,579 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use tokio::sync::{Mutex, RwLock};
+
+use super::agents::{AgentRegistry, AgentScope};
+use super::{is_local_app_url, AppState, Inner, WatcherHealth};
+use crate::activity::ActivityStore;
+use crate::contracts::{Settings, SettingsPatch};
+use crate::fs_util::create_private_dir;
+use crate::git;
+use crate::harness::ActiveAgents;
+use crate::settings::SettingsStore;
+use crate::watcher;
+
+fn test_state(
+    temp: &tempfile::TempDir,
+    root: Option<PathBuf>,
+) -> Arc<AppState<tauri::test::MockRuntime>> {
+    let app = tauri::test::mock_app();
+    let data_dir = temp.path().join("app-data");
+    create_private_dir(&data_dir).unwrap();
+    let settings_store = SettingsStore::new(data_dir.clone());
+    let settings = Settings {
+        root: root.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        ..Settings::default()
+    };
+    settings_store.save(&settings).unwrap();
+    let activity = Arc::new(ActivityStore::new(data_dir.clone()));
+    Arc::new(AppState {
+        app: app.handle().clone(),
+        data_dir,
+        initial_settings: settings.clone(),
+        settings: RwLock::new(settings),
+        settings_store,
+        activity,
+        scan_lock: Mutex::new(()),
+        inner: Mutex::new(Inner::new(root)),
+        watcher: Mutex::new(watcher::WatcherManager::new()),
+        watcher_health: StdMutex::new(WatcherHealth::default()),
+        agents: StdMutex::new(AgentRegistry::default()),
+        settings_warnings: StdMutex::new(Vec::new()),
+    })
+}
+
+fn test_git_command(repo: &Path) -> std::process::Command {
+    // Match tests/common: clear inherited Git variables so no GIT_DIR, GIT_WORK_TREE or
+    // GIT_INDEX_FILE can redirect writes outside the fixture, and neutralize user config.
+    let mut command = std::process::Command::new(git::git_binary());
+    command
+        .current_dir(repo)
+        .env_clear()
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .env("HOME", "/tmp")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+fn run_test_git(repo: &Path, args: &[&str]) {
+    let status = test_git_command(repo).args(args).status().unwrap();
+    assert!(status.success(), "git {:?} failed", args);
+}
+
+fn init_git_repo(root: &Path, name: &str) -> PathBuf {
+    let repo = root.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = std::fs::canonicalize(repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test User"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["config", "commit.gpgSign", "false"][..],
+    ] {
+        let status = test_git_command(&repo).args(args).status().unwrap();
+        assert!(status.success());
+    }
+    std::fs::write(repo.join("file.txt"), "one\n").unwrap();
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "initial"][..]] {
+        let status = test_git_command(&repo).args(args).status().unwrap();
+        assert!(status.success());
+    }
+    repo
+}
+
+#[tokio::test]
+async fn first_ipc_get_workspace_starts_watcher_before_initialize() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let _repo = init_git_repo(&workspace, "alpha");
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let first = state.get_workspace().await;
+    assert_eq!(first.repositories.len(), 1);
+    let status = state.watcher_status().await;
+    assert!(status.active);
+    assert_eq!(
+        status.watching_root.as_deref(),
+        Some(workspace.to_string_lossy().as_ref())
+    );
+    let generation_after_ipc = state.watcher_generation();
+    assert!(generation_after_ipc >= 1);
+
+    state.initialize().await;
+    assert_eq!(state.watcher_generation(), generation_after_ipc);
+}
+
+#[tokio::test]
+async fn manual_refresh_is_not_overwritten_by_stale_watcher_batch_and_unaffected_repo_keeps_baseline()
+{
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let alpha = init_git_repo(&workspace, "alpha");
+    let beta = init_git_repo(&workspace, "beta");
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    let generation = state.watcher_generation();
+    assert_eq!(initial.repositories.len(), 2);
+    let beta_initial = initial
+        .repositories
+        .iter()
+        .find(|repo| repo.path == beta.to_string_lossy())
+        .unwrap()
+        .clone();
+    assert!(beta_initial
+        .activity
+        .as_ref()
+        .is_some_and(|activity| activity.last_changed_at.is_none()));
+
+    std::fs::write(alpha.join("file.txt"), "one\nmanual-refresh\n").unwrap();
+    let refreshed = state.refresh_workspace().await.unwrap();
+    assert!(refreshed.revision > initial.revision);
+    let alpha_refreshed = refreshed
+        .repositories
+        .iter()
+        .find(|repo| repo.path == alpha.to_string_lossy())
+        .unwrap()
+        .clone();
+    assert_eq!(alpha_refreshed.unstaged, 1);
+    let beta_refreshed = refreshed
+        .repositories
+        .iter()
+        .find(|repo| repo.path == beta.to_string_lossy())
+        .unwrap()
+        .clone();
+    assert!(beta_refreshed
+        .activity
+        .as_ref()
+        .is_some_and(|activity| activity.last_changed_at.is_none()));
+
+    state
+        .handle_watcher_batch(generation, vec![alpha.join("file.txt")], false)
+        .await;
+
+    let after_batch = state.get_workspace().await;
+    assert_eq!(after_batch.revision, refreshed.revision);
+    let alpha_after = after_batch
+        .repositories
+        .iter()
+        .find(|repo| repo.path == alpha.to_string_lossy())
+        .unwrap();
+    assert_eq!(alpha_after.unstaged, 1);
+    let beta_after = after_batch
+        .repositories
+        .iter()
+        .find(|repo| repo.path == beta.to_string_lossy())
+        .unwrap();
+    assert_eq!(beta_after.activity, beta_refreshed.activity);
+}
+
+#[tokio::test]
+async fn exclusion_patch_rescans_but_pin_patch_does_not() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let _alpha = init_git_repo(&workspace, "alpha");
+    let _beta = init_git_repo(&workspace, "beta");
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    assert_eq!(initial.repositories.len(), 2);
+
+    let settings = state
+        .update_settings(SettingsPatch {
+            excluded_folders: Some(vec!["alpha".to_string()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.excluded_folders, vec!["alpha"]);
+    let filtered = state.get_workspace().await;
+    assert!(filtered.revision > initial.revision);
+    assert_eq!(filtered.repositories.len(), 1);
+    assert_eq!(filtered.repositories[0].name, "beta");
+
+    let revision = filtered.revision;
+    let pin = filtered.repositories[0].id.clone();
+    let settings = state
+        .update_settings(SettingsPatch {
+            pinned_repos: Some(vec![pin.clone()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.pinned_repos, vec![pin]);
+    let unchanged = state.get_workspace().await;
+    assert_eq!(unchanged.revision, revision);
+}
+
+#[tokio::test]
+async fn watcher_hygiene_refresh_does_not_touch_activity_timestamp() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let repo = init_git_repo(&workspace, "alpha");
+    std::fs::write(repo.join(".gitignore"), "/AGENTS.md\n").unwrap();
+    run_test_git(&repo, &["add", ".gitignore"]);
+    run_test_git(&repo, &["commit", "-q", "-m", "ignore agents doc"]);
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    let generation = state.watcher_generation();
+    let path = repo.to_string_lossy().into_owned();
+    let before = initial
+        .repositories
+        .iter()
+        .find(|summary| summary.path == path)
+        .unwrap()
+        .clone();
+    assert!(before
+        .activity
+        .as_ref()
+        .is_some_and(|activity| activity.last_changed_at.is_none()));
+    assert!(!before.hygiene.has_agents_doc);
+
+    std::fs::write(repo.join("AGENTS.md"), "doc\n").unwrap();
+    state
+        .handle_watcher_batch(generation, vec![repo.join("AGENTS.md")], false)
+        .await;
+
+    let after = state.get_workspace().await;
+    assert!(after.revision > initial.revision);
+    let summary = after
+        .repositories
+        .iter()
+        .find(|summary| summary.path == path)
+        .unwrap();
+    assert!(summary.hygiene.has_agents_doc);
+    assert_eq!(summary.untracked, 0);
+    assert_eq!(
+        summary
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.last_changed_at.clone()),
+        before
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.last_changed_at.clone())
+    );
+}
+
+#[tokio::test]
+async fn stale_watcher_generation_cannot_publish_health_error() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+
+    let state = test_state(&temp, Some(workspace));
+    state.initialize().await;
+    let old_generation = state.watcher_generation();
+    state.restart_watcher_locked().await;
+    let new_generation = state.watcher_generation();
+    assert!(new_generation > old_generation);
+
+    state.note_watcher_error(old_generation, "stale error".to_string());
+    assert!(state.watcher_status().await.error.is_none());
+
+    state.note_watcher_error(new_generation, "live error".to_string());
+    assert_eq!(
+        state.watcher_status().await.error.as_deref(),
+        Some("live error")
+    );
+}
+
+#[tokio::test]
+async fn agent_registry_discards_sessions_from_another_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let state = test_state(&temp, Some(workspace.clone()));
+    let payload = ActiveAgents::new(
+        true,
+        vec![crate::harness::ActiveAgentSession {
+            repository_id: "repo".to_string(),
+            harness: crate::harness::HarnessKind::OmpTern,
+            source: crate::harness::AgentSource::Tern,
+            block_id: Some(7),
+            pid: None,
+            tab_name: "Repo // omp".to_string(),
+            title: "omp".to_string(),
+            state: crate::harness::AgentState::Working,
+        }],
+    );
+
+    let scope = AgentScope {
+        root: workspace,
+        repositories: Vec::new(),
+        non_git_folders: Vec::new(),
+    };
+    state.commit_agents(Some(scope), payload.clone());
+    assert_eq!(state.active_agents().await, payload);
+
+    state.commit_agents(
+        Some(AgentScope {
+            root: temp.path().join("other"),
+            repositories: Vec::new(),
+            non_git_folders: Vec::new(),
+        }),
+        payload,
+    );
+    assert_eq!(state.active_agents().await, ActiveAgents::default());
+}
+
+#[tokio::test]
+async fn removing_a_repository_invalidates_cached_sessions_at_the_same_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let alpha = init_git_repo(&workspace, "alpha");
+    let _beta = init_git_repo(&workspace, "beta");
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    assert_eq!(initial.repositories.len(), 2);
+    let scope = state.agents_scope().await.unwrap();
+    let payload = ActiveAgents::new(
+        true,
+        vec![crate::harness::ActiveAgentSession {
+            repository_id: git::repository_id(&alpha),
+            harness: crate::harness::HarnessKind::OmpTern,
+            source: crate::harness::AgentSource::Tern,
+            block_id: Some(7),
+            pid: None,
+            tab_name: "alpha // omp".to_string(),
+            title: "omp".to_string(),
+            state: crate::harness::AgentState::Working,
+        }],
+    );
+    state.commit_agents(Some(scope), payload.clone());
+    assert_eq!(state.active_agents().await, payload);
+
+    state
+        .update_settings(SettingsPatch {
+            excluded_folders: Some(vec!["alpha".to_string()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(state.active_agents().await, ActiveAgents::default());
+}
+
+#[tokio::test]
+async fn rejects_unknown_well_formed_pin_and_keeps_stored_pins() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let alpha = init_git_repo(&workspace, "alpha");
+    let _beta = init_git_repo(&workspace, "beta");
+    let state = test_state(&temp, Some(workspace));
+    let initial = state.get_workspace().await;
+
+    let unknown = "0123456789abcdef0123".to_string();
+    assert_ne!(unknown, git::repository_id(&alpha));
+    let error = state
+        .update_settings(SettingsPatch {
+            pinned_repos: Some(vec![unknown]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("not part of the current workspace"));
+    assert!(state.settings_snapshot().await.pinned_repos.is_empty());
+
+    let alpha_id = git::repository_id(&alpha);
+    state
+        .update_settings(SettingsPatch {
+            pinned_repos: Some(vec![alpha_id.clone()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    // The old pin survives even when its repository leaves the discovered workspace.
+    let settings = state
+        .update_settings(SettingsPatch {
+            excluded_folders: Some(vec!["alpha".to_string()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.pinned_repos, vec![alpha_id]);
+    let filtered = state.get_workspace().await;
+    assert_eq!(filtered.repositories.len(), initial.repositories.len() - 1);
+}
+
+#[tokio::test]
+async fn combined_root_exclusions_and_pin_patch_uses_resulting_workspace() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let first = std::fs::canonicalize(first).unwrap();
+    let second = std::fs::canonicalize(second).unwrap();
+    let _alpha = init_git_repo(&first, "alpha");
+    let gamma = init_git_repo(&second, "gamma");
+    let delta = init_git_repo(&second, "delta");
+    let state = test_state(&temp, Some(first.clone()));
+    state.get_workspace().await;
+
+    let gamma_id = git::repository_id(&gamma);
+    let delta_id = git::repository_id(&delta);
+    let settings = state
+        .update_settings(SettingsPatch {
+            root: Some(Some(second.to_string_lossy().into_owned())),
+            excluded_folders: Some(Vec::new()),
+            pinned_repos: Some(vec![gamma_id.clone()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.pinned_repos, vec![gamma_id.clone()]);
+    assert_eq!(
+        settings.root.as_deref(),
+        Some(second.to_string_lossy().as_ref())
+    );
+
+    // The same patch shape is rejected when the new pin's repository is excluded.
+    let error = state
+        .update_settings(SettingsPatch {
+            root: Some(Some(second.to_string_lossy().into_owned())),
+            excluded_folders: Some(vec!["delta".to_string()]),
+            pinned_repos: Some(vec![gamma_id.clone(), delta_id]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("not part of the current workspace"));
+    let unchanged = state.settings_snapshot().await;
+    assert_eq!(unchanged.pinned_repos, vec![gamma_id]);
+    assert_eq!(
+        unchanged.root.as_deref(),
+        Some(second.to_string_lossy().as_ref())
+    );
+}
+
+#[tokio::test]
+async fn exclusion_and_tray_patch_without_root_is_persisted() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let state = test_state(&temp, None);
+    let settings = state
+        .update_settings(SettingsPatch {
+            excluded_folders: Some(vec!["archive".to_string()]),
+            show_tray_icon: Some(false),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.excluded_folders, vec!["archive"]);
+    assert!(!settings.show_tray_icon);
+    assert!(state.settings_snapshot().await.root.is_none());
+}
+
+#[tokio::test]
+async fn focus_rejects_a_block_that_is_not_active() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let state = test_state(&temp, Some(workspace));
+    let error = state.focus_agent_session(42).await.unwrap_err();
+    assert!(error.message().contains("no longer active"));
+}
+
+#[tokio::test]
+async fn activate_root_tracks_recent_roots_mru_capped_at_five_and_open_editor_enforces_root_confinement()
+{
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut dirs = Vec::new();
+    for index in 0..6 {
+        let dir = temp.path().join(format!("ws-{index}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dirs.push(std::fs::canonicalize(dir).unwrap());
+    }
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside = std::fs::canonicalize(outside).unwrap();
+
+    let state = test_state(&temp, None);
+    for dir in &dirs {
+        state
+            .activate_root(&dir.to_string_lossy())
+            .await
+            .unwrap();
+    }
+    let settings = state.settings_snapshot().await;
+    assert_eq!(settings.recent_roots.len(), 5);
+    assert_eq!(settings.recent_roots[0], dirs[5].to_string_lossy());
+    assert!(!settings
+        .recent_roots
+        .contains(&dirs[0].to_string_lossy().into_owned()));
+
+    // Re-activating an older root promotes it to the top.
+    state
+        .activate_root(&dirs[2].to_string_lossy())
+        .await
+        .unwrap();
+    let settings = state.settings_snapshot().await;
+    assert_eq!(settings.recent_roots[0], dirs[2].to_string_lossy());
+
+    // Clearing root keeps recent_roots intact.
+    state.clear_root().await.unwrap();
+    let cleared = state.settings_snapshot().await;
+    assert!(cleared.root.is_none());
+    assert_eq!(cleared.recent_roots.len(), 5);
+
+    // open_in_editor rejects paths outside the active workspace root.
+    state
+        .activate_root(&dirs[5].to_string_lossy())
+        .await
+        .unwrap();
+    let error = state
+        .open_in_editor(&outside.to_string_lossy())
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("outside the selected workspace"));
+}
+
+#[test]
+fn navigation_guard_allows_only_local_app_urls() {
+    for allowed in [
+        "tauri://localhost/index.html",
+        "http://tauri.localhost/index.html",
+        "https://tauri.localhost/index.html",
+        "about:blank",
+    ] {
+        assert!(
+            is_local_app_url(&tauri::Url::parse(allowed).unwrap()),
+            "{allowed} should be allowed"
+        );
+    }
+    for rejected in [
+        "https://example.com/",
+        "http://localhost:1420/",
+        "http://ipc.localhost/",
+        "file:///etc/passwd",
+        "data:text/html,hello",
+        "tauri://evil.example/index.html",
+    ] {
+        assert!(
+            !is_local_app_url(&tauri::Url::parse(rejected).unwrap()),
+            "{rejected} should be blocked"
+        );
+    }
+}
