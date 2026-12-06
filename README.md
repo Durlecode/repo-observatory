@@ -127,14 +127,19 @@ The script is for screenshots, the README report sample, and manual exploration.
 ### Homebrew (recommended)
 
 ```bash
+# Tap and trust once (Homebrew 5 third-party tap trust)
+brew tap durlecode/tap
+brew trust durlecode/tap
+
 # Desktop app + repo-observatory-cli linked in PATH
-brew install --cask --no-quarantine durlecode/tap/repo-observatory
+brew install --cask durlecode/tap/repo-observatory
+xattr -cr "/Applications/Repo Observatory.app"
 
 # Or headless CLI & MCP server only
 brew install durlecode/tap/repo-observatory-cli
 ```
 
-Upgrade later with `brew upgrade --cask --no-quarantine durlecode/tap/repo-observatory` (or `brew upgrade durlecode/tap/repo-observatory-cli`). See [Durlecode/homebrew-tap](https://github.com/Durlecode/homebrew-tap).
+Upgrade later with `brew upgrade --cask durlecode/tap/repo-observatory && xattr -cr "/Applications/Repo Observatory.app"` (or `brew upgrade durlecode/tap/repo-observatory-cli`). See [Durlecode/homebrew-tap](https://github.com/Durlecode/homebrew-tap).
 
 ### Prebuilt GitHub Releases
 
