@@ -386,11 +386,20 @@ fn settings_sanitize_and_cap_recent_roots_and_parse_v02_patch_fields() {
     assert_eq!(mru[0], dirs[4]);
     assert_eq!(mru.len(), 5);
 
-    // SettingsPatch parses radarSort and preferredEditor and rejects invalid enums.
-    let patch: SettingsPatch =
-        serde_json::from_str(r#"{"radarSort":"recent","preferredEditor":"zed"}"#).unwrap();
+    // SettingsPatch parses radarSort, preferredEditor, and playbookTarget and rejects invalid enums.
+    use repo_observatory::contracts::PlaybookTarget;
+    assert_eq!(loaded.playbook_target, PlaybookTarget::Tern);
+    let patch: SettingsPatch = serde_json::from_str(
+        r#"{"radarSort":"recent","preferredEditor":"zed","playbookTarget":"clipboard"}"#,
+    )
+    .unwrap();
     assert_eq!(patch.radar_sort, Some(RadarSort::Recent));
     assert_eq!(patch.preferred_editor, Some(EditorPreference::Zed));
+    assert_eq!(patch.playbook_target, Some(PlaybookTarget::Clipboard));
+    let terminal_patch: SettingsPatch =
+        serde_json::from_str(r#"{"playbookTarget":"terminal"}"#).unwrap();
+    assert_eq!(terminal_patch.playbook_target, Some(PlaybookTarget::Terminal));
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"radarSort":"invalid"}"#).is_err());
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"preferredEditor":"vim"}"#).is_err());
+    assert!(serde_json::from_str::<SettingsPatch>(r#"{"playbookTarget":"ssh"}"#).is_err());
 }

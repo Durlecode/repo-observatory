@@ -58,6 +58,7 @@ import {
   LOCAL_ESTIMATE_SOURCE_NOTE,
   repositoryDotStatus,
 } from "@/lib/activity";
+import { agentSessionKey } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
 import type {
   ActiveAgentSession,
@@ -350,7 +351,7 @@ export function RepositoryView({
           ) : null}
           {agentSessions.map((session) => (
             <AgentSessionBadge
-              key={session.blockId}
+              key={agentSessionKey(session)}
               session={session}
               compact={false}
               onFocus={onFocusAgentSession}
@@ -766,13 +767,14 @@ export function RepositoryView({
               }}
               variant="outline"
               size="sm"
-              className="w-full flex-wrap gap-1"
+              spacing={1}
+              className="grid w-full grid-cols-2 gap-1"
             >
               {MODES.map((option) => (
                 <ToggleGroupItem
                   key={option.value}
                   value={option.value}
-                  className="flex-1 basis-[calc(50%_-_0.25rem)] px-1.5 text-[10.5px]"
+                  className="w-full px-1.5 text-[10.5px]"
                 >
                   {option.label}
                 </ToggleGroupItem>

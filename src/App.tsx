@@ -57,12 +57,18 @@ import {
   type RadarFilter,
   type RadarSort,
 } from "@/lib/activity";
-import { groupAgentSessions } from "@/lib/agents";
+import {
+  groupAgentSessions,
+  groupUnversionedAgentSessions,
+} from "@/lib/agents";
 import type {
   ActiveAgentSession,
   EditorPreference,
   InstalledEditor,
+  NonGitFolder,
+  PlaybookTarget,
   RepositorySummary,
+  UnversionedAgentSession,
 } from "@/lib/contracts";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
@@ -70,8 +76,10 @@ import { useTheme } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
 
 const EMPTY_REPOSITORIES: RepositorySummary[] = [];
+const EMPTY_NON_GIT_FOLDERS: readonly NonGitFolder[] = [];
 const EMPTY_PINNED_REPOS: readonly string[] = [];
 const EMPTY_SESSIONS: readonly ActiveAgentSession[] = [];
+const EMPTY_UNVERSIONED_SESSIONS: readonly UnversionedAgentSession[] = [];
 const MAX_PINNED_REPOS = 100;
 
 const RADAR_DOTS: Record<RadarFilter, string> = {
@@ -191,6 +199,8 @@ export function App() {
   const threshold: ActivityThreshold =
     observatory.settings?.activityThreshold ?? "24h";
   const radarSort: RadarSort = observatory.settings?.radarSort ?? "priority";
+  const playbookTarget: PlaybookTarget =
+    observatory.settings?.playbookTarget ?? "tern";
   const recentRoots = observatory.settings?.recentRoots ?? [];
   const editorLabel = useMemo(
     () =>
@@ -210,6 +220,8 @@ export function App() {
       : (observatory.settings?.root ?? null);
   const canRefresh = root !== null && !observatory.busy;
   const repositories = observatory.snapshot?.repositories ?? EMPTY_REPOSITORIES;
+  const nonGitFolders =
+    observatory.snapshot?.nonGitFolders ?? EMPTY_NON_GIT_FOLDERS;
   const thresholdMs = activityThresholdMs(threshold);
   const pinnedRepos =
     observatory.settings?.pinnedRepos ?? EMPTY_PINNED_REPOS;
@@ -223,6 +235,36 @@ export function App() {
       repositoryIds,
     );
   }, [observatory.agents?.sessions, repositories]);
+
+  const unversionedSessionsByPath = useMemo(() => {
+    const folderPaths = new Set(nonGitFolders.map((folder) => folder.path));
+    return groupUnversionedAgentSessions(
+      observatory.agents?.unversionedSessions ?? EMPTY_UNVERSIONED_SESSIONS,
+      folderPaths,
+    );
+  }, [nonGitFolders, observatory.agents?.unversionedSessions]);
+
+  const visibleNonGitFolders = useMemo(() => {
+    if (radarFilter !== "all" && radarFilter !== "agents") {
+      return EMPTY_NON_GIT_FOLDERS;
+    }
+    const needle = query.trim().toLowerCase();
+    return nonGitFolders.filter((folder) => {
+      if (
+        radarFilter === "agents" &&
+        (unversionedSessionsByPath.get(folder.path)?.length ?? 0) === 0
+      ) {
+        return false;
+      }
+      if (!needle) {
+        return true;
+      }
+      return (
+        folder.name.toLowerCase().includes(needle) ||
+        folder.path.toLowerCase().includes(needle)
+      );
+    });
+  }, [nonGitFolders, query, radarFilter, unversionedSessionsByPath]);
 
   const liveAgentRepositoryIds = useMemo(
     () => new Set(sessionsByRepository.keys()),
@@ -369,9 +411,7 @@ export function App() {
   );
 
   const handleOpenTerminal = useCallback(
-    (path: string) => {
-      void openTerminal(path);
-    },
+    (path: string) => openTerminal(path),
     [openTerminal],
   );
 
@@ -457,6 +497,25 @@ export function App() {
       reportActionError,
       updateSettings,
     ],
+  );
+
+  const handleExcludeFolder = useCallback(
+    async (folderName: string): Promise<boolean> => {
+      const current = observatory.settings?.excludedFolders;
+      if (current === undefined) {
+        reportActionError(
+          "Settings unavailable: the folder was not excluded.",
+        );
+        return false;
+      }
+      if (current.includes(folderName)) {
+        return true;
+      }
+      return updateSettings({
+        excludedFolders: [...current, folderName],
+      });
+    },
+    [observatory.settings?.excludedFolders, reportActionError, updateSettings],
   );
 
   const handleFocusAgentSession = useCallback(
@@ -1044,7 +1103,7 @@ export function App() {
                 Retry
               </Button>
             </div>
-          ) : repositories.length === 0 ? (
+          ) : repositories.length === 0 && nonGitFolders.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
               <FolderOpenIcon
                 aria-hidden
@@ -1070,6 +1129,8 @@ export function App() {
           ) : (
             <RepoRadarList
               repositories={visible}
+              nonGitFolders={visibleNonGitFolders}
+              unversionedSessionsByPath={unversionedSessionsByPath}
               selectedId={observatory.selectedId}
               cursorId={cursorId}
               cursorFocusToken={cursorFocusToken}
@@ -1077,6 +1138,7 @@ export function App() {
               sessionsByRepository={sessionsByRepository}
               pinnedRepos={pinnedRepos}
               pinDisabled={pinBusy || observatory.settingsBusy}
+              excludeDisabled={observatory.busy || observatory.settingsBusy}
               now={now}
               onCursorChange={handleCursorChange}
               onSelect={handleSelect}
@@ -1085,6 +1147,9 @@ export function App() {
               onOpenEditor={handleOpenEditor}
               editorLabel={editorLabel}
               onTogglePin={handleTogglePin}
+              onExcludeFolder={(folderName) => {
+                void handleExcludeFolder(folderName);
+              }}
               onOpenPalette={openPalette}
               onFocusAgentSession={handleFocusAgentSession}
             />
@@ -1096,10 +1161,13 @@ export function App() {
           onOpenChange={setSettingsOpen}
           settings={observatory.settings}
           availableEditors={observatory.availableEditors}
+          nonGitFolders={nonGitFolders}
+          unversionedSessionsByPath={unversionedSessionsByPath}
           loading={observatory.settingsLoading}
           error={observatory.settingsError}
           busy={observatory.busy || observatory.settingsBusy}
           onUpdate={updateSettings}
+          onExcludeFolder={handleExcludeFolder}
           onChooseRoot={chooseRoot}
           onClearRoot={clearRoot}
         />
@@ -1118,6 +1186,7 @@ export function App() {
           onOpenTerminal={handleOpenTerminal}
           onOpenEditor={handleOpenEditor}
           editorLabel={editorLabel}
+          playbookTarget={playbookTarget}
           onLaunchPlaybook={launchPlaybook}
           onCloseAutoFocus={handlePaletteCloseAutoFocus}
         />

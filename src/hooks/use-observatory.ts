@@ -116,7 +116,7 @@ export type ObservatoryController = {
   changeCompareRef: (ref: string) => void;
   retryDiff: () => void;
   openFinder: (path: string) => Promise<void>;
-  openTerminal: (path: string) => Promise<void>;
+  openTerminal: (path: string) => Promise<boolean>;
   openEditor: (path: string) => Promise<void>;
   focusSession: (blockId: number) => Promise<boolean>;
   launchPlaybook: (request: LaunchPlaybookRequest) => Promise<void>;
@@ -1116,12 +1116,14 @@ export function useObservatory(): ObservatoryController {
     }
   }, []);
 
-  const openTerminal = useCallback(async (path: string) => {
+  const openTerminal = useCallback(async (path: string): Promise<boolean> => {
     setActionError(null);
     try {
       await openInTerminal(path);
+      return true;
     } catch (error) {
       setActionError(errorMessage(error));
+      return false;
     }
   }, []);
 

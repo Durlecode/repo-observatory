@@ -16,7 +16,7 @@ Commands:
   report     Alignment and hygiene report
   repo       Repository detail
   diff       Repository diff
-  agents     Active omp sessions
+  agents     Active coding agent sessions
   mcp        MCP stdio server (JSON-RPC 2.0)
 
 Global options:
@@ -32,7 +32,7 @@ Options:
   --data-dir <DIR>   Data directory (settings.json, activity.json)
   --filter <FILTER>  all | dirty | align | agents | conflicts
   --query <TEXT>     Filter by name, identifier, path, branch, or upstream
-  --no-agents        Do not inspect omp sessions
+  --no-agents        Do not inspect active agent sessions
   --json             JSON output
   -h, --help         Show this help";
 
@@ -41,7 +41,7 @@ const REPORT_USAGE: &str = "Usage: repo-observatory-cli report [options]
 Options:
   --root <DIR>       Override the configured root
   --data-dir <DIR>   Data directory (settings.json, activity.json)
-  --no-agents        Do not inspect omp sessions
+  --no-agents        Do not inspect active agent sessions
   --json             JSON output
   -h, --help         Show this help";
 

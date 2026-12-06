@@ -667,7 +667,7 @@ fn tools() -> Value {
         {
             "name": "observatory_overview",
             "title": "Overview",
-            "description": "Read-only local analysis of repositories: root, filters, search, and optional omp sessions.",
+            "description": "Read-only local analysis of repositories: root, filters, search, unversioned top-level folders, and live local coding agent sessions.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -679,7 +679,7 @@ fn tools() -> Value {
                         "description": "Filter by all, dirty, align, agents, or conflicts."
                     },
                     "query": {"type": "string", "maxLength": MAX_QUERY_CHARS, "description": "Search text over repository name, ID, path, branch, and upstream."},
-                    "includeAgents": {"type": "boolean", "description": "Include optional Tern/omp agent sessions when available."}
+                    "includeAgents": {"type": "boolean", "description": "Include live local coding agent sessions (Tern/omp and local processes) when available."}
                 }
             },
             "annotations": annotations()
@@ -693,7 +693,7 @@ fn tools() -> Value {
                 "additionalProperties": false,
                 "properties": {
                     "root": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS, "description": "Absolute workspace path; defaults to the configured root when omitted."},
-                    "includeAgents": {"type": "boolean", "description": "Include optional Tern/omp agent sessions when available."}
+                    "includeAgents": {"type": "boolean", "description": "Include live local coding agent sessions (Tern/omp and local processes) when available."}
                 }
             },
             "annotations": annotations()
@@ -738,7 +738,7 @@ fn tools() -> Value {
         {
             "name": "observatory_active_agents",
             "title": "Active agents",
-            "description": "Live omp sessions observed locally through Tern, read-only and without access to session contents.",
+            "description": "Live local coding agent sessions (Tern/omp and local claude, codex, opencode, aider, omp processes) observed read-only by cwd, without access to session contents.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

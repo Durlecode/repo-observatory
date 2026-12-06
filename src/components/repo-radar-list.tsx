@@ -9,8 +9,12 @@ import {
 } from "react";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   Code2Icon,
   CopyIcon,
+  EyeOffIcon,
+  FolderIcon,
   FolderOpenIcon,
   GitForkIcon,
   SquareTerminalIcon,
@@ -32,9 +36,14 @@ import {
   repositoryDotStatus,
   selectedActivity,
 } from "@/lib/activity";
-import { preferredAgentSession } from "@/lib/agents";
+import { agentSessionKey, preferredAgentSession } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
-import type { ActiveAgentSession, RepositorySummary } from "@/lib/contracts";
+import type {
+  ActiveAgentSession,
+  NonGitFolder,
+  RepositorySummary,
+  UnversionedAgentSession,
+} from "@/lib/contracts";
 import {
   formatActivityAge,
   formatExactDateTime,
@@ -46,6 +55,9 @@ import { cn } from "@/lib/utils";
 
 const EMPTY_FLASH_TOKENS: Readonly<Record<string, number>> = {};
 const NO_SESSIONS: readonly ActiveAgentSession[] = [];
+const NO_NON_GIT_FOLDERS: readonly NonGitFolder[] = [];
+const EMPTY_UNVERSIONED_SESSIONS: ReadonlyMap<string, UnversionedAgentSession[]> =
+  new Map();
 
 function AgentPill() {
   return (
@@ -526,8 +538,109 @@ function RepositoryRow({
   );
 }
 
+function NonGitFolderRow({
+  folder,
+  sessions,
+  editorLabel,
+  excludeDisabled,
+  onOpenFinder,
+  onOpenTerminal,
+  onOpenEditor,
+  onExcludeFolder,
+  onFocusAgentSession,
+}: {
+  folder: NonGitFolder;
+  sessions: readonly UnversionedAgentSession[];
+  editorLabel: string;
+  excludeDisabled: boolean;
+  onOpenFinder: (path: string) => void;
+  onOpenTerminal: (path: string) => void;
+  onOpenEditor: (path: string) => void;
+  onExcludeFolder?: (folderName: string) => void;
+  onFocusAgentSession: (blockId: number) => void;
+}) {
+  const hasLiveAgents = sessions.length > 0;
+  return (
+    <li
+      className={cn(
+        "group flex h-9 items-center gap-2 border-b border-border/50 px-3 transition-colors",
+        hasLiveAgents
+          ? "border-agent/20 bg-agent/[0.06] hover:bg-agent/[0.1]"
+          : "hover:bg-accent/30",
+      )}
+    >
+      <FolderIcon
+        aria-hidden
+        className={cn(
+          "size-3.5 shrink-0",
+          hasLiveAgents ? "text-agent" : "text-muted-foreground/70",
+        )}
+      />
+      <span
+        className="min-w-0 truncate text-[12px] font-medium"
+        title={folder.path}
+      >
+        {folder.name}
+      </span>
+      <span className="inline-flex h-4 shrink-0 items-center rounded border border-border/60 bg-muted/40 px-1 font-mono text-[9px] text-muted-foreground">
+        no .git
+      </span>
+      {sessions.map((session) => (
+        <AgentSessionBadge
+          key={agentSessionKey(session)}
+          session={session}
+          onFocus={onFocusAgentSession}
+        />
+      ))}
+      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <RowAction
+          label={`Open in ${editorLabel}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenEditor(folder.path);
+          }}
+        >
+          <Code2Icon />
+        </RowAction>
+        <RowAction
+          label="Open in Finder"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenFinder(folder.path);
+          }}
+        >
+          <FolderOpenIcon />
+        </RowAction>
+        <RowAction
+          label="Open in Terminal"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenTerminal(folder.path);
+          }}
+        >
+          <SquareTerminalIcon />
+        </RowAction>
+        {onExcludeFolder ? (
+          <RowAction
+            label={`Exclude ${folder.name}`}
+            disabled={excludeDisabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              onExcludeFolder(folder.name);
+            }}
+          >
+            <EyeOffIcon />
+          </RowAction>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
 export function RepoRadarList({
   repositories,
+  nonGitFolders = NO_NON_GIT_FOLDERS,
+  unversionedSessionsByPath = EMPTY_UNVERSIONED_SESSIONS,
   selectedId,
   cursorId,
   cursorFocusToken,
@@ -535,6 +648,7 @@ export function RepoRadarList({
   sessionsByRepository,
   pinnedRepos,
   pinDisabled = false,
+  excludeDisabled = false,
   now,
   onCursorChange,
   onSelect,
@@ -543,10 +657,13 @@ export function RepoRadarList({
   onOpenEditor,
   editorLabel,
   onTogglePin,
+  onExcludeFolder,
   onOpenPalette,
   onFocusAgentSession,
 }: {
   repositories: readonly RepositorySummary[];
+  nonGitFolders?: readonly NonGitFolder[];
+  unversionedSessionsByPath?: ReadonlyMap<string, UnversionedAgentSession[]>;
   selectedId: string | null;
   cursorId: string | null;
   cursorFocusToken: number;
@@ -554,6 +671,7 @@ export function RepoRadarList({
   sessionsByRepository: ReadonlyMap<string, ActiveAgentSession[]>;
   pinnedRepos: readonly string[];
   pinDisabled?: boolean;
+  excludeDisabled?: boolean;
   now: number;
   onCursorChange: (id: string) => void;
   onSelect: (id: string) => void;
@@ -562,11 +680,20 @@ export function RepoRadarList({
   onOpenEditor: (path: string) => void;
   editorLabel: string;
   onTogglePin: (id: string) => void;
+  onExcludeFolder?: (folderName: string) => void;
   onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
   onFocusAgentSession: (blockId: number) => void;
 }) {
+  const [quietFoldersExpanded, setQuietFoldersExpanded] = useState(false);
   const rowsRef = useRef(new Map<string, HTMLLIElement>());
   const lastFocusTokenRef = useRef(cursorFocusToken);
+
+  const activeNonGitFolders = nonGitFolders.filter(
+    (folder) => (unversionedSessionsByPath.get(folder.path)?.length ?? 0) > 0,
+  );
+  const quietNonGitFolders = nonGitFolders.filter(
+    (folder) => (unversionedSessionsByPath.get(folder.path)?.length ?? 0) === 0,
+  );
 
   const registerRow = useCallback(
     (id: string, node: HTMLLIElement | null) => {
@@ -600,7 +727,11 @@ export function RepoRadarList({
       ?.focus({ preventScroll: true });
   }, [cursorFocusToken, cursorId]);
 
-  if (repositories.length === 0) {
+  if (
+    repositories.length === 0 &&
+    activeNonGitFolders.length === 0 &&
+    quietNonGitFolders.length === 0
+  ) {
     return (
       <p className="px-4 py-10 text-center text-[11.5px] text-muted-foreground">
         No repositories match this filter or search.
@@ -609,33 +740,111 @@ export function RepoRadarList({
   }
 
   return (
-    <ul
-      aria-label="Repositories"
-      className="scroll-thin m-0 min-h-0 flex-1 list-none overflow-x-hidden overflow-y-auto p-0"
-    >
-      {repositories.map((repository) => (
-        <RepositoryRow
-          key={repository.id}
-          repository={repository}
-          sessions={sessionsByRepository.get(repository.id) ?? NO_SESSIONS}
-          now={now}
-          cursor={cursorId === repository.id}
-          inspected={selectedId === repository.id}
-          pinned={pinnedRepos.includes(repository.id)}
-          pinDisabled={pinDisabled}
-          flashToken={flashedRepos[repository.id]}
-          onCursorChange={onCursorChange}
-          onSelect={onSelect}
-          onOpenFinder={onOpenFinder}
-          onOpenTerminal={onOpenTerminal}
-          onOpenEditor={onOpenEditor}
-          editorLabel={editorLabel}
-          onTogglePin={onTogglePin}
-          onOpenPalette={onOpenPalette}
-          onFocusAgentSession={onFocusAgentSession}
-          registerRow={registerRow}
-        />
-      ))}
-    </ul>
+    <div className="scroll-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+      {activeNonGitFolders.length > 0 ? (
+        <section aria-label="Unversioned folders with active agents">
+          <div className="flex items-center gap-2 border-b border-agent/25 bg-agent/10 px-3 py-1 font-mono text-[9.5px] tracking-[0.08em] text-agent uppercase">
+            <span>
+              Live agent in unversioned{" "}
+              {pluralize(activeNonGitFolders.length, "folder", "folders")}
+            </span>
+          </div>
+          <ul className="m-0 list-none p-0">
+            {activeNonGitFolders.map((folder) => (
+              <NonGitFolderRow
+                key={folder.path}
+                folder={folder}
+                sessions={unversionedSessionsByPath.get(folder.path) ?? []}
+                editorLabel={editorLabel}
+                excludeDisabled={excludeDisabled}
+                onOpenFinder={onOpenFinder}
+                onOpenTerminal={onOpenTerminal}
+                onOpenEditor={onOpenEditor}
+                onExcludeFolder={onExcludeFolder}
+                onFocusAgentSession={onFocusAgentSession}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {repositories.length > 0 ? (
+        <ul aria-label="Repositories" className="m-0 list-none p-0">
+          {repositories.map((repository) => (
+            <RepositoryRow
+              key={repository.id}
+              repository={repository}
+              sessions={sessionsByRepository.get(repository.id) ?? NO_SESSIONS}
+              now={now}
+              cursor={cursorId === repository.id}
+              inspected={selectedId === repository.id}
+              pinned={pinnedRepos.includes(repository.id)}
+              pinDisabled={pinDisabled}
+              flashToken={flashedRepos[repository.id]}
+              onCursorChange={onCursorChange}
+              onSelect={onSelect}
+              onOpenFinder={onOpenFinder}
+              onOpenTerminal={onOpenTerminal}
+              onOpenEditor={onOpenEditor}
+              editorLabel={editorLabel}
+              onTogglePin={onTogglePin}
+              onOpenPalette={onOpenPalette}
+              onFocusAgentSession={onFocusAgentSession}
+              registerRow={registerRow}
+            />
+          ))}
+        </ul>
+      ) : activeNonGitFolders.length === 0 ? (
+        <p className="px-4 py-8 text-center text-[11.5px] text-muted-foreground">
+          No repositories match this filter or search.
+        </p>
+      ) : null}
+
+      {quietNonGitFolders.length > 0 ? (
+        <section
+          aria-label="Unversioned folders"
+          className="border-t border-border/50"
+        >
+          <button
+            type="button"
+            aria-expanded={quietFoldersExpanded}
+            onClick={() => setQuietFoldersExpanded((open) => !open)}
+            className="flex h-8 w-full items-center gap-1.5 px-3 text-left font-mono text-[10px] text-muted-foreground transition-colors outline-none hover:bg-accent/30 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/40"
+          >
+            {quietFoldersExpanded ? (
+              <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
+            )}
+            <span>
+              {pluralize(
+                quietNonGitFolders.length,
+                "unversioned folder",
+                "unversioned folders",
+              )}{" "}
+              (no .git)
+            </span>
+          </button>
+          {quietFoldersExpanded ? (
+            <ul className="m-0 list-none border-t border-border/40 p-0">
+              {quietNonGitFolders.map((folder) => (
+                <NonGitFolderRow
+                  key={folder.path}
+                  folder={folder}
+                  sessions={[]}
+                  editorLabel={editorLabel}
+                  excludeDisabled={excludeDisabled}
+                  onOpenFinder={onOpenFinder}
+                  onOpenTerminal={onOpenTerminal}
+                  onOpenEditor={onOpenEditor}
+                  onExcludeFolder={onExcludeFolder}
+                  onFocusAgentSession={onFocusAgentSession}
+                />
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
   );
 }

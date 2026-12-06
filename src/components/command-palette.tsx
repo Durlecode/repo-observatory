@@ -30,6 +30,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
   PLAYBOOKS,
+  playbookPromptMarkdown,
+  playbookTargetShortLabel,
   preferredPlaybookOrder,
   type PlaybookDefinition,
 } from "@/lib/agents";
@@ -38,6 +40,7 @@ import type {
   ActiveAgents,
   LaunchPlaybookRequest,
   PlaybookId,
+  PlaybookTarget,
   RepositorySummary,
 } from "@/lib/contracts";
 import { repositoryMarkdownContext } from "@/lib/repository-context";
@@ -111,6 +114,7 @@ export function CommandPalette({
   onOpenTerminal,
   onOpenEditor,
   editorLabel,
+  playbookTarget,
   onLaunchPlaybook,
   onCloseAutoFocus,
 }: {
@@ -124,9 +128,10 @@ export function CommandPalette({
   onSelectRepository: (id: string) => void;
   onTogglePin: (id: string) => Promise<boolean>;
   onOpenFinder: (path: string) => void;
-  onOpenTerminal: (path: string) => void;
+  onOpenTerminal: (path: string) => Promise<boolean> | void;
   onOpenEditor: (path: string) => void;
   editorLabel: string;
+  playbookTarget: PlaybookTarget;
   onLaunchPlaybook: (request: LaunchPlaybookRequest) => Promise<void>;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
@@ -282,6 +287,49 @@ export function CommandPalette({
       setBusyKey(key);
       setFeedback(null);
       try {
+        if (playbookTarget === "clipboard") {
+          const copied = await copyText(
+            playbookPromptMarkdown(playbook, target),
+          );
+          if (openingRef.current === opening) {
+            setFeedback(
+              copied
+                ? {
+                    tone: "success",
+                    text: `Prompt "${playbook.label}" copied to clipboard (no diff or secrets).`,
+                  }
+                : {
+                    tone: "error",
+                    text: "Copy failed in this context.",
+                  },
+            );
+          }
+          return;
+        }
+        if (playbookTarget === "terminal") {
+          const copied = await copyText(
+            playbookPromptMarkdown(playbook, target),
+          );
+          const opened = await onOpenTerminal(target.path);
+          if (openingRef.current === opening) {
+            setFeedback(
+              opened === false
+                ? {
+                    tone: "error",
+                    text: copied
+                      ? "Could not open Terminal; prompt copied to clipboard."
+                      : "Could not open Terminal.",
+                  }
+                : {
+                    tone: "success",
+                    text: copied
+                      ? `Terminal opened in ${target.name}; prompt copied to clipboard.`
+                      : `Terminal opened in ${target.name} (clipboard copy unavailable).`,
+                  },
+            );
+          }
+          return;
+        }
         await onLaunchPlaybook({
           repositoryId: target.id,
           playbook: playbook.id,
@@ -305,7 +353,7 @@ export function CommandPalette({
         setBusyKey(null);
       }
     },
-    [onLaunchPlaybook, target],
+    [onLaunchPlaybook, onOpenTerminal, playbookTarget, target],
   );
 
   const runUtility = useCallback(
@@ -447,17 +495,22 @@ export function CommandPalette({
     [activate, activeItem, items.length],
   );
 
-  const ternLabel = agents
-    ? agents.ternAvailable
-      ? "Tern active"
-      : "Tern unavailable"
-    : agentsError
-      ? "Tern: error"
-      : "Tern: unknown";
-  const sessionCount =
+  const repoSessionCount =
     agents?.sessions.filter((session) =>
       repositoryById.has(session.repositoryId),
     ).length ?? 0;
+  const unversionedSessionCount = agents?.unversionedSessions.length ?? 0;
+  const totalAgentCount = repoSessionCount + unversionedSessionCount;
+  const agentStatusLabel = agents
+    ? agents.ternAvailable
+      ? "Tern active"
+      : totalAgentCount > 0
+        ? "Local agents"
+        : "Tern unavailable"
+    : agentsError
+      ? "Agents: error"
+      : "Agents: unknown";
+  const targetBadge = playbookTargetShortLabel(playbookTarget);
   const activeItemKey = activeItem ? `command-item-${activeItem.key}` : undefined;
 
   return (
@@ -485,19 +538,21 @@ export function CommandPalette({
                 aria-hidden
                 className={cn(
                   "size-1.5 rounded-full",
-                  agents?.ternAvailable
+                  agents?.ternAvailable || totalAgentCount > 0
                     ? "bg-agent"
                     : agents
                       ? "bg-muted-foreground/50"
                       : "bg-muted-foreground/30",
                 )}
               />
-              {ternLabel}
-              {sessionCount > 0 ? ` · ${sessionCount} session${sessionCount > 1 ? "s" : ""}` : ""}
+              {agentStatusLabel}
+              {totalAgentCount > 0
+                ? ` · ${totalAgentCount} agent${totalAgentCount > 1 ? "s" : ""}`
+                : ""}
             </span>
           </div>
           <DialogDescription className="sr-only">
-            Search for a repository, then launch an omp playbook or a local action.
+            Search for a repository, then run a playbook or a local action.
           </DialogDescription>
           <div className="relative mt-1">
             <SearchIcon
@@ -645,7 +700,7 @@ export function CommandPalette({
                       )}
                     >
                       <span className="mt-0.5 flex h-4 shrink-0 items-center justify-center rounded border border-agent/30 bg-agent/10 px-1 font-mono text-[8.5px] leading-none text-agent">
-                        omp
+                        {targetBadge}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
@@ -721,7 +776,9 @@ export function CommandPalette({
             <span>Esc close</span>
             <span className="ml-auto">
               {target
-                ? `5 playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
+                ? playbookTarget === "tern" && agents && !agents.ternAvailable
+                  ? "Tern unavailable · switch target in Settings (⌘,)"
+                  : `5 playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
                 : "Select a repository"}
             </span>
           </div>

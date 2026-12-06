@@ -10,14 +10,16 @@ use tokio::task::JoinSet;
 
 use crate::activity::ActivityStore;
 use crate::contracts::{
-    DiffMode, InstalledEditor, RepoUpdatedPayload, RepositoryDetail, RepositorySummary, Settings,
-    SettingsPatch, WatcherStatus, WorkspaceSnapshot,
+    DiffMode, InstalledEditor, NonGitFolder, RepoUpdatedPayload, RepositoryDetail,
+    RepositorySummary, Settings, SettingsPatch, WatcherStatus, WorkspaceSnapshot,
 };
 use crate::editor;
 use crate::error::AppError;
 use crate::fs_util::create_private_dir;
 use crate::git;
-use crate::harness::{self, ActiveAgents, HarnessKind, PlaybookId, AGENTS_UPDATED_EVENT};
+use crate::harness::{
+    self, ActiveAgents, AgentSource, HarnessKind, PlaybookId, AGENTS_UPDATED_EVENT,
+};
 use crate::metadata::{self, Discovery, GitMetadata};
 use crate::settings::{self, SettingsStore};
 use crate::time_util::now_iso;
@@ -53,6 +55,7 @@ struct Inner {
     snapshot: Option<WorkspaceSnapshot>,
     repositories: HashMap<String, RepositorySummary>,
     metadata: HashMap<String, RepoMetadata>,
+    non_git_folders: Vec<NonGitFolder>,
     fingerprints: HashMap<String, String>,
     base_warnings: Vec<String>,
 }
@@ -65,6 +68,7 @@ impl Inner {
             snapshot: None,
             repositories: HashMap::new(),
             metadata: HashMap::new(),
+            non_git_folders: Vec::new(),
             fingerprints: HashMap::new(),
             base_warnings: Vec::new(),
         }
@@ -74,6 +78,7 @@ impl Inner {
         self.snapshot = None;
         self.repositories.clear();
         self.metadata.clear();
+        self.non_git_folders.clear();
         self.fingerprints.clear();
         self.base_warnings.clear();
     }
@@ -91,13 +96,18 @@ fn agent_scope_from_inner(inner: &Inner) -> Option<AgentScope> {
             .cmp(&right.0)
             .then_with(|| left.1.cmp(&right.1))
     });
-    Some(AgentScope { root, repositories })
+    Some(AgentScope {
+        root,
+        repositories,
+        non_git_folders: inner.non_git_folders.clone(),
+    })
 }
 
 struct ScanOutcome {
     snapshot: WorkspaceSnapshot,
     repositories: Vec<RepositorySummary>,
     metadata: HashMap<String, RepoMetadata>,
+    non_git_folders: Vec<NonGitFolder>,
     fingerprints: HashMap<String, String>,
     base_warnings: Vec<String>,
 }
@@ -112,6 +122,7 @@ struct WatcherHealth {
 struct AgentScope {
     root: PathBuf,
     repositories: Vec<(String, PathBuf)>,
+    non_git_folders: Vec<NonGitFolder>,
 }
 
 #[derive(Default)]
@@ -216,6 +227,7 @@ impl<R: Runtime> AppState<R> {
             revision: inner.revision,
             root: None,
             repositories: Vec::new(),
+            non_git_folders: Vec::new(),
             warnings: Vec::new(),
             scanned_at: None,
         }
@@ -274,8 +286,9 @@ impl<R: Runtime> AppState<R> {
             if registry.scope == scope {
                 return;
             }
-            let had_payload =
-                !registry.payload.sessions.is_empty() || registry.payload.tern_available;
+            let had_payload = !registry.payload.sessions.is_empty()
+                || !registry.payload.unversioned_sessions.is_empty()
+                || registry.payload.tern_available;
             registry.scope = scope;
             registry.payload = ActiveAgents::default();
             had_payload
@@ -295,7 +308,12 @@ impl<R: Runtime> AppState<R> {
             }
             return;
         };
-        let payload = harness::inspect_active_agents(&scope.root, &scope.repositories).await;
+        let payload = harness::inspect_active_agents_with_folders(
+            &scope.root,
+            &scope.repositories,
+            &scope.non_git_folders,
+        )
+        .await;
         // A scan may have changed the root or its repositories while Tern was inspected. The
         // comparison and the commit share the scan lock, so no rescan can interleave.
         let _guard = self.scan_lock.lock().await;
@@ -322,7 +340,11 @@ impl<R: Runtime> AppState<R> {
             .agents_scope()
             .await
             .ok_or_else(|| AppError::new("No workspace is active."))?;
-        let repository_id = {
+        enum FocusTarget {
+            Repository(String),
+            Unversioned(String),
+        }
+        let target = {
             let registry = self
                 .agents
                 .lock()
@@ -336,43 +358,101 @@ impl<R: Runtime> AppState<R> {
                 .payload
                 .sessions
                 .iter()
-                .find(|session| session.block_id == block_id)
-                .map(|session| session.repository_id.clone())
+                .find(|session| {
+                    session.source == AgentSource::Tern && session.block_id == Some(block_id)
+                })
+                .map(|session| FocusTarget::Repository(session.repository_id.clone()))
+                .or_else(|| {
+                    registry
+                        .payload
+                        .unversioned_sessions
+                        .iter()
+                        .find(|session| {
+                            session.source == AgentSource::Tern
+                                && session.block_id == Some(block_id)
+                        })
+                        .map(|session| FocusTarget::Unversioned(session.folder_path.clone()))
+                })
         }
         .ok_or_else(|| {
             AppError::new("This agent session is no longer active in the current workspace.")
         })?;
-        if !scope
-            .repositories
-            .iter()
-            .any(|(id, _)| id == &repository_id)
-        {
-            return Err(AppError::new(
-                "This agent session is no longer active in the current workspace.",
-            ));
+        match &target {
+            FocusTarget::Repository(repository_id) => {
+                if !scope
+                    .repositories
+                    .iter()
+                    .any(|(id, _)| id == repository_id)
+                {
+                    return Err(AppError::new(
+                        "This agent session is no longer active in the current workspace.",
+                    ));
+                }
+            }
+            FocusTarget::Unversioned(folder_path) => {
+                if !scope
+                    .non_git_folders
+                    .iter()
+                    .any(|folder| &folder.path == folder_path)
+                {
+                    return Err(AppError::new(
+                        "This agent session is no longer active in the current workspace.",
+                    ));
+                }
+            }
         }
 
         let tern = harness::resolve_tern().ok_or_else(|| {
             AppError::new("Tern was not found; install it or check PATH.")
         })?;
         // Block identifiers are not globally stable across Tern restarts: require a fresh
-        // inspection that binds the same block to the same repository before acting.
-        let fresh =
-            harness::inspect_active_agents(&scope.root, &scope.repositories).await;
+        // inspection that binds the same block to the same repository or folder before acting.
+        let fresh = harness::inspect_active_agents_with_folders(
+            &scope.root,
+            &scope.repositories,
+            &scope.non_git_folders,
+        )
+        .await;
         if !fresh.tern_available {
             return Err(AppError::new(
                 "The Tern daemon could not be queried; no action was performed.",
             ));
         }
-        let same_repository = fresh
-            .sessions
-            .iter()
-            .any(|session| session.block_id == block_id && session.repository_id == repository_id);
-        let other_repository = fresh
-            .sessions
-            .iter()
-            .any(|session| session.block_id == block_id && session.repository_id != repository_id);
-        if !same_repository || other_repository {
+        let matches_target = match &target {
+            FocusTarget::Repository(repository_id) => {
+                let same = fresh.sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern
+                        && session.block_id == Some(block_id)
+                        && &session.repository_id == repository_id
+                });
+                let other_repo = fresh.sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern
+                        && session.block_id == Some(block_id)
+                        && &session.repository_id != repository_id
+                });
+                let other_folder = fresh.unversioned_sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern && session.block_id == Some(block_id)
+                });
+                same && !other_repo && !other_folder
+            }
+            FocusTarget::Unversioned(folder_path) => {
+                let same = fresh.unversioned_sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern
+                        && session.block_id == Some(block_id)
+                        && &session.folder_path == folder_path
+                });
+                let other_folder = fresh.unversioned_sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern
+                        && session.block_id == Some(block_id)
+                        && &session.folder_path != folder_path
+                });
+                let other_repo = fresh.sessions.iter().any(|session| {
+                    session.source == AgentSource::Tern && session.block_id == Some(block_id)
+                });
+                same && !other_folder && !other_repo
+            }
+        };
+        if !matches_target {
             return Err(AppError::new(
                 "This agent session is no longer active in the expected repository; no action was performed.",
             ));
@@ -516,11 +596,13 @@ impl<R: Runtime> AppState<R> {
                 revision: 0,
                 root: Some(root.to_string_lossy().into_owned()),
                 repositories: summaries.clone(),
+                non_git_folders: discovery.non_git_folders.clone(),
                 warnings: base_warnings.clone(),
                 scanned_at: Some(now_iso()),
             },
             repositories: summaries,
             metadata: metadata_map,
+            non_git_folders: discovery.non_git_folders,
             fingerprints,
             base_warnings,
         }
@@ -539,6 +621,7 @@ impl<R: Runtime> AppState<R> {
             mut snapshot,
             repositories,
             metadata,
+            non_git_folders,
             fingerprints,
             base_warnings,
         } = outcome;
@@ -551,6 +634,7 @@ impl<R: Runtime> AppState<R> {
             .map(|summary| (summary.id.clone(), summary))
             .collect();
         inner.metadata = metadata;
+        inner.non_git_folders = non_git_folders;
         inner.fingerprints = fingerprints;
         inner.base_warnings = base_warnings;
         let scope = agent_scope_from_inner(inner);
@@ -564,6 +648,7 @@ impl<R: Runtime> AppState<R> {
             revision,
             root: None,
             repositories: Vec::new(),
+            non_git_folders: Vec::new(),
             warnings: Vec::new(),
             scanned_at: None,
         };
@@ -572,6 +657,7 @@ impl<R: Runtime> AppState<R> {
         inner.snapshot = Some(snapshot.clone());
         inner.repositories.clear();
         inner.metadata.clear();
+        inner.non_git_folders.clear();
         inner.fingerprints.clear();
         inner.base_warnings.clear();
         self.reconcile_agents(None);
@@ -600,6 +686,7 @@ impl<R: Runtime> AppState<R> {
                 paths: Vec::new(),
                 warnings: vec!["Could not scan the selected folder".to_string()],
                 metadata: std::collections::BTreeMap::new(),
+                non_git_folders: Vec::new(),
             },
         }
     }
@@ -767,6 +854,7 @@ impl<R: Runtime> AppState<R> {
             theme,
             radar_sort,
             preferred_editor,
+            playbook_target,
             excluded_folders,
             pinned_repos,
         } = patch;
@@ -816,6 +904,9 @@ impl<R: Runtime> AppState<R> {
             }
             if let Some(preferred_editor) = preferred_editor {
                 candidate.preferred_editor = preferred_editor;
+            }
+            if let Some(playbook_target) = playbook_target {
+                candidate.playbook_target = playbook_target;
             }
             if let Some(excluded_folders) = &excluded_folders {
                 candidate.excluded_folders = excluded_folders.clone();
@@ -1445,6 +1536,7 @@ impl<R: Runtime> AppState<R> {
                 revision,
                 root: snapshot.root.clone(),
                 repositories,
+                non_git_folders: snapshot.non_git_folders.clone(),
                 warnings: snapshot.warnings.clone(),
                 scanned_at: snapshot.scanned_at.clone(),
             };
@@ -2137,7 +2229,9 @@ mod tests {
             vec![crate::harness::ActiveAgentSession {
                 repository_id: "repo".to_string(),
                 harness: crate::harness::HarnessKind::OmpTern,
-                block_id: 7,
+                source: crate::harness::AgentSource::Tern,
+                block_id: Some(7),
+                pid: None,
                 tab_name: "Repo // omp".to_string(),
                 title: "omp".to_string(),
                 state: crate::harness::AgentState::Working,
@@ -2147,6 +2241,7 @@ mod tests {
         let scope = AgentScope {
             root: workspace,
             repositories: Vec::new(),
+            non_git_folders: Vec::new(),
         };
         state.commit_agents(Some(scope), payload.clone());
         assert_eq!(state.active_agents().await, payload);
@@ -2155,6 +2250,7 @@ mod tests {
             Some(AgentScope {
                 root: temp.path().join("other"),
                 repositories: Vec::new(),
+                non_git_folders: Vec::new(),
             }),
             payload,
         );
@@ -2178,7 +2274,9 @@ mod tests {
             vec![crate::harness::ActiveAgentSession {
                 repository_id: git::repository_id(&alpha),
                 harness: crate::harness::HarnessKind::OmpTern,
-                block_id: 7,
+                source: crate::harness::AgentSource::Tern,
+                block_id: Some(7),
+                pid: None,
                 tab_name: "alpha // omp".to_string(),
                 title: "omp".to_string(),
                 state: crate::harness::AgentState::Working,
