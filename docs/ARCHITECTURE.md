@@ -20,8 +20,10 @@ This document is the complete technical reference. The shorter project overview 
 ```text
 src/
   main.tsx                    React entry point, local IBM Plex fonts
-  App.tsx                     macOS title bar, filter rail, shortcuts
+  App.tsx                     root layout, alert banners, radar/inspector shell
   components/
+    title-bar.tsx             macOS drag region, root switcher, watcher dot, search, actions
+    filter-rail.tsx           numbered radar filters, sort selector, activity threshold
     repo-radar-list.tsx       CSS Grid radar, pins, overlay actions
     status-dot.tsx            6 px state dots and titled FSEvents signal
     agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
@@ -34,6 +36,7 @@ src/
     ui/                       Radix/shadcn primitives (dialog, dropdown-menu, select, switch)
   hooks/
     use-observatory.ts        IPC, events, repository flash, races
+    use-radar-shortcuts.ts    keyboard shortcuts (⌘K, ⌘R, ⌘,, /, 1–6, j/k/arrows, Escape)
     use-now.ts                15 s clock for thresholds and relative times
     use-theme.ts              persistent native theme
   lib/
@@ -49,13 +52,22 @@ src/
   styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion
 
 src-tauri/
-  src/app.rs                  AppState, IPC commands, bounded scan, revisions
+  src/app/                    AppState, Tauri lifecycle, scan/watcher routing, agent registry, IPC commands
+    mod.rs                    AppState core, watcher health, tray/publish, initialize, build/run
+    scan.rs                   bounded discovery, inspect_one, watcher batch routing, detail/diff
+    agents.rs                 AgentRegistry, telemetry polling, focus_agent_session, launch_agent_playbook
+    commands.rs               #[tauri::command] handlers, settings updates, confined open helpers
+    tests.rs                  AppState unit & integration tests
   src/editor.rs               read-only macOS editor detection and confined open
   src/git.rs                  read-only Git engine, diffs, commits, worktrees
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
   src/metadata.rs             validated scan exclusions and non-Git top-level folder discovery
-  src/harness.rs              optional Tern, multi-agent merge, omp inspection and actions
+  src/harness/                optional Tern integration, multi-agent merge, omp playbooks
+    mod.rs                    HarnessKind, AgentSource, PlaybookId, ActiveAgents normalization
+    tern.rs                   Tern binary resolution, JSON inspect parsing, local agent merge, focus_block
+    playbooks.rs              workspace context formatting, private 0600 briefs, block proof, launch
+    tests.rs                  harness unit tests
   src/local_agents.rs         read-only macOS libproc local agent cwd detection (no shell)
   src/watcher.rs              FSEvents, debounce, Tauri events
   src/tray.rs                 menu bar and macOS lifecycle
