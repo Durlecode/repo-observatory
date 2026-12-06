@@ -66,6 +66,29 @@ export type WorktreeInfo = {
   isDetached: boolean;
 };
 
+export type BranchHygieneSummary = {
+  /** Number of local branches inspected under `refs/heads/` (capped at 100). */
+  localCount: number;
+  /** Non-current, non-base local branches strictly merged into the local base branch. */
+  mergedCount: number;
+  /** Local branches whose tracked upstream is locally marked `[gone]`. */
+  goneCount: number;
+};
+
+export type LocalBranchInfo = {
+  name: string;
+  shortHash: string;
+  upstream: string | null;
+  upstreamGone: boolean;
+  ahead: number;
+  behind: number;
+  committedAt: string | null;
+  isCurrent: boolean;
+  isAgentBranch: boolean;
+  mergedIntoBase: boolean;
+  worktreePath: string | null;
+};
+
 export type RepositoryHygiene = {
   /** The repository's default branch is still `master`. */
   usesLegacyMaster: boolean;
@@ -115,6 +138,8 @@ export type RepositorySummary = {
   warnings?: string[];
   /** Local hygiene flags observed with the same status pass. */
   hygiene: RepositoryHygiene;
+  /** Read-only local branch hygiene counts (no fetch, no deletion). */
+  branches?: BranchHygieneSummary;
 };
 
 export type FileChange = {
@@ -154,6 +179,9 @@ export type RepositoryDetail = {
   files: FileChange[];
   refs: string[];
   commits: RepositoryCommits;
+  branches: LocalBranchInfo[];
+  branchesBaseRef?: string | null;
+  branchesTruncated: boolean;
 };
 
 export type DiffResult = {
@@ -212,6 +240,7 @@ export type PlaybookId =
   | "audit_changes"
   | "prepare_commit_mr"
   | "create_worktree"
+  | "clean_stale_branches"
   | "align_workspace"
   | "init_standardized_repo";
 

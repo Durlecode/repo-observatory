@@ -49,6 +49,30 @@ pub struct WorktreeInfo {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct BranchHygieneSummary {
+    pub local_count: usize,
+    pub merged_count: usize,
+    pub gone_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBranchInfo {
+    pub name: String,
+    pub short_hash: String,
+    pub upstream: Option<String>,
+    pub upstream_gone: bool,
+    pub ahead: u64,
+    pub behind: u64,
+    pub committed_at: Option<String>,
+    pub is_current: bool,
+    pub is_agent_branch: bool,
+    pub merged_into_base: bool,
+    pub worktree_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RepositoryHygiene {
     pub uses_legacy_master: bool,
     pub behind_upstream: bool,
@@ -84,6 +108,8 @@ pub struct RepositorySummary {
     pub is_worktree: bool,
     pub worktrees: Vec<WorktreeInfo>,
     pub hygiene: RepositoryHygiene,
+    #[serde(default)]
+    pub branches: BranchHygieneSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,6 +155,12 @@ pub struct RepositoryDetail {
     pub refs: Vec<String>,
     #[serde(default)]
     pub commits: RepositoryCommits,
+    #[serde(default)]
+    pub branches: Vec<LocalBranchInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branches_base_ref: Option<String>,
+    #[serde(default)]
+    pub branches_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

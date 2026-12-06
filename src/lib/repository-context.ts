@@ -65,6 +65,12 @@ export function repositoryMarkdownContext(
     `conflicts ${repository.conflicts}`,
   ].join(", ") + lineDelta;
 
+  const branchLine =
+    repository.branches &&
+    (repository.branches.mergedCount > 0 || repository.branches.goneCount > 0)
+      ? `- Local branches: ${repository.branches.localCount} total (merged ${repository.branches.mergedCount}, upstream gone ${repository.branches.goneCount})`
+      : null;
+
   return [
     `# ${escapeMarkdown(repository.name)}`,
     "",
@@ -74,6 +80,7 @@ export function repositoryMarkdownContext(
     `- Ahead/behind: +${repository.ahead}/−${repository.behind}`,
     `- Local state: ${escapeMarkdown(counts)}`,
     `- Hygiene: ${escapeMarkdown(hygieneSummary(repository))}`,
+    ...(branchLine ? [branchLine] : []),
     "",
     "Context generated locally by Repo Observatory. No file contents, diff, secret, or agent session is included.",
   ].join("\n");

@@ -49,6 +49,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { BranchList } from "@/components/branch-list";
 import { ChangeList } from "@/components/change-list";
 import { CommitList } from "@/components/commit-list";
 import { DiffViewer } from "@/components/diff-viewer";
@@ -247,17 +248,21 @@ export function RepositoryView({
   const [worktreesOpen, setWorktreesOpen] = useState(true);
   const [tabSelection, setTabSelection] = useState<{
     repoId: string;
-    tab: "files" | "commits";
+    tab: "files" | "commits" | "branches";
   } | null>(null);
-  const defaultTab: "files" | "commits" =
+  const defaultTab: "files" | "commits" | "branches" =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
       ? "commits"
       : "files";
   const inspectorTab =
     tabSelection?.repoId === repository.id ? tabSelection.tab : defaultTab;
-  const setInspectorTab = (tab: "files" | "commits") => {
+  const setInspectorTab = (tab: "files" | "commits" | "branches") => {
     setTabSelection({ repoId: repository.id, tab });
   };
+  const localBranches = detail.branches ?? [];
+  const staleBranchCount =
+    (repository.branches?.mergedCount ?? 0) +
+    (repository.branches?.goneCount ?? 0);
   const [copied, setCopied] = useState<"path" | "branch" | null>(null);
   useEffect(() => {
     if (copied === null) {
@@ -346,13 +351,15 @@ export function RepositoryView({
               {nested.full}/
             </span>
           ) : null}
-          <Badge
-            variant="outline"
-            className="h-5 max-w-48 gap-1 rounded px-1.5 font-mono text-[10px]"
+          <button
+            type="button"
+            onClick={() => setInspectorTab("branches")}
+            title={`${repository.branch || "no branch"} — view local branches`}
+            className="inline-flex h-5 max-w-48 items-center gap-1 rounded border border-border px-1.5 font-mono text-[10px] text-foreground transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <GitBranchIcon data-icon="inline-start" />
+            <GitBranchIcon aria-hidden className="size-3 shrink-0" />
             <span className="truncate">{repository.branch || "no branch"}</span>
-          </Badge>
+          </button>
           {repository.isAgentBranch ? (
             <Badge
               variant="outline"
@@ -587,7 +594,11 @@ export function RepositoryView({
               type="single"
               value={inspectorTab}
               onValueChange={(value) => {
-                if (value === "files" || value === "commits") {
+                if (
+                  value === "files" ||
+                  value === "commits" ||
+                  value === "branches"
+                ) {
                   setInspectorTab(value);
                 }
               }}
@@ -623,6 +634,23 @@ export function RepositoryView({
                     ↓{repository.behind}
                   </span>
                 ) : null}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="branches"
+                className="h-6 gap-1 px-2 text-[10.5px] text-muted-foreground"
+              >
+                <GitBranchIcon aria-hidden className="size-3" />
+                <span>Branches</span>
+                <span
+                  className={cn(
+                    "font-mono text-[9.5px] tabular",
+                    staleBranchCount > 0
+                      ? "text-warning"
+                      : "text-muted-foreground/80",
+                  )}
+                >
+                  {localBranches.length}
+                </span>
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -763,6 +791,14 @@ export function RepositoryView({
           upstream={repository.upstream}
           ahead={repository.ahead}
           behind={repository.behind}
+          now={now}
+        />
+      ) : inspectorTab === "branches" ? (
+        <BranchList
+          branches={localBranches}
+          baseRef={detail.branchesBaseRef ?? null}
+          truncated={detail.branchesTruncated ?? false}
+          summary={repository.branches}
           now={now}
         />
       ) : (

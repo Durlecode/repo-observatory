@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::branches::{self, BranchInspection};
 use crate::contracts::{
-    CommitInfo, DiffMode, DiffResult, FileChange, RepositoryCommits, RepositoryDetail,
-    RepositoryHygiene, RepositorySummary, WorktreeInfo,
+    BranchHygieneSummary, CommitInfo, DiffMode, DiffResult, FileChange, RepositoryCommits,
+    RepositoryDetail, RepositoryHygiene, RepositorySummary, WorktreeInfo,
 };
 use crate::error::AppError;
 use crate::local_modification::{estimate_local_modification, is_safe_relative_path};
@@ -17,7 +18,7 @@ use crate::metadata::{self, GitMetadata};
 use crate::process::{run_command, CommandOutput, CommandSpec};
 use crate::time_util::{iso_from_system_time, system_time_millis};
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_MAX_BYTES: usize = 2 * 1024 * 1024;
 const NUMSTAT_MAX_BYTES: usize = 1024 * 1024;
@@ -218,7 +219,7 @@ fn config_environment() -> Vec<(String, String)> {
     environment
 }
 
-async fn run_git(
+pub(crate) async fn run_git(
     repo: &Path,
     metadata: Option<&GitMetadata>,
     args: &[&str],
@@ -889,6 +890,7 @@ fn has_agents_doc(repo: &Path) -> bool {
 pub struct Inspection {
     pub summary: RepositorySummary,
     pub files: Vec<FileChange>,
+    pub branches: BranchInspection,
 }
 
 struct FileComputation {
@@ -1056,11 +1058,15 @@ pub(crate) async fn inspect_observed_repository(
 
     let repo_owned = repo.to_path_buf();
     let entries = status.entries;
-    let computation = tokio::task::spawn_blocking(move || {
-        compute_files(repo_owned, entries, staged_stats, unstaged_stats)
-    })
-    .await
-    .map_err(|_| AppError::new("Could not inspect repository"))?;
+    let (computation, mut branch_inspection) = tokio::join!(
+        tokio::task::spawn_blocking(move || {
+            compute_files(repo_owned, entries, staged_stats, unstaged_stats)
+        }),
+        branches::inspect_local_branches(repo, metadata, branch_refs.main, branch_refs.master),
+    );
+    let computation = computation
+        .map_err(|_| AppError::new("Could not inspect repository"))?;
+    branches::attach_worktree_paths(&mut branch_inspection, &worktrees);
 
     warnings.extend(computation.warnings);
     let name = repo
@@ -1108,10 +1114,12 @@ pub(crate) async fn inspect_observed_repository(
         is_worktree,
         worktrees,
         hygiene,
+        branches: branch_inspection.summary,
     };
     Ok(Inspection {
         summary,
         files: computation.files,
+        branches: branch_inspection,
     })
 }
 
@@ -1146,6 +1154,7 @@ pub fn failed_summary(
         is_worktree,
         worktrees: Vec::new(),
         hygiene: RepositoryHygiene::default(),
+        branches: BranchHygieneSummary::default(),
     }
 }
 
@@ -1247,7 +1256,7 @@ pub(crate) async fn observe_status(
 
     let activity_fingerprint = hex(&Sha256::digest(parts.join("\n").as_bytes()));
     if let Some(common_dir) = common_dir {
-        for relative in ["refs/heads/main", "refs/heads/master", "packed-refs"] {
+        for relative in ["refs/heads", "refs/heads/main", "refs/heads/master", "packed-refs"] {
             push_fingerprint_stat(&mut parts, relative, &common_dir.join(relative));
         }
     }
@@ -1954,11 +1963,21 @@ pub(crate) async fn assemble_repository_detail(
             summary.warnings.push(warning);
         }
     }
+    let branch_inspection = inspection.branches;
+    if branch_inspection.truncated {
+        summary.warnings.push(format!(
+            "Local branches are limited to the first {} entries",
+            branch_inspection.branches.len()
+        ));
+    }
     Ok(RepositoryDetail {
         repository: summary,
         files: inspection.files,
         refs,
         commits,
+        branches: branch_inspection.branches,
+        branches_base_ref: branch_inspection.base_ref,
+        branches_truncated: branch_inspection.truncated,
     })
 }
 

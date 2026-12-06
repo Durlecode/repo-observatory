@@ -11,8 +11,8 @@ use tokio::task::JoinSet;
 
 use crate::activity;
 use crate::contracts::{
-    ActivityThreshold, DiffResult, NonGitFolder, RepositoryActivity, RepositoryDetail,
-    RepositoryHygiene, RepositorySummary, Settings,
+    ActivityThreshold, BranchHygieneSummary, DiffResult, NonGitFolder, RepositoryActivity,
+    RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings,
 };
 use crate::error::AppError;
 use crate::git::{self, DiffRequest};
@@ -106,6 +106,10 @@ pub struct AlignmentCounts {
     pub missing_agents_doc: usize,
     pub active_omp_sessions: usize,
     #[serde(default)]
+    pub merged_branches: usize,
+    #[serde(default)]
+    pub gone_branches: usize,
+    #[serde(default)]
     pub non_git_folders: usize,
     #[serde(default)]
     pub unversioned_agent_sessions: usize,
@@ -127,6 +131,8 @@ pub struct ReportItem {
     pub untracked: u64,
     pub conflicts: u64,
     pub hygiene: RepositoryHygiene,
+    #[serde(default)]
+    pub branches: BranchHygieneSummary,
     pub worktrees_count: usize,
     pub is_agent_branch: bool,
     pub is_worktree: bool,
@@ -150,6 +156,8 @@ pub struct AlignmentReport {
     pub detached_head: Vec<ReportItem>,
     pub agent_work: Vec<ReportItem>,
     pub dirty: Vec<ReportItem>,
+    #[serde(default)]
+    pub stale_branches: Vec<ReportItem>,
     pub missing_agents_doc: Vec<ReportItem>,
     #[serde(default)]
     pub non_git_folders: Vec<NonGitFolder>,
@@ -307,6 +315,7 @@ impl QueryContext {
                 untracked: summary.untracked,
                 conflicts: summary.conflicts,
                 hygiene: summary.hygiene,
+                branches: summary.branches,
                 is_agent_branch: summary.is_agent_branch,
                 is_worktree: summary.is_worktree,
                 error: summary.error,
@@ -346,9 +355,24 @@ impl QueryContext {
         let dirty = collect_report_items(&items, is_modified_item, &pins, |item| {
             (item.staged + item.unstaged + item.untracked + item.conflicts) as i64
         });
+        let stale_branches = collect_report_items(
+            &items,
+            |item| item.branches.merged_count > 0 || item.branches.gone_count > 0,
+            &pins,
+            |item| (item.branches.merged_count + item.branches.gone_count) as i64,
+        );
         let missing_agents_doc = collect_report_items(&items, missing_agents_doc, &pins, |item| {
             item.active_agents as i64
         });
+
+        let merged_branches: usize = items
+            .iter()
+            .map(|item| item.branches.merged_count)
+            .sum();
+        let gone_branches: usize = items
+            .iter()
+            .map(|item| item.branches.gone_count)
+            .sum();
 
         let counts = AlignmentCounts {
             conflicts_or_errors: conflicts_or_errors.len(),
@@ -369,6 +393,8 @@ impl QueryContext {
             active_omp_sessions: agents
                 .as_ref()
                 .map_or(0, |agents| agents.sessions.len()),
+            merged_branches,
+            gone_branches,
             non_git_folders: non_git_folders.len(),
             unversioned_agent_sessions: agents
                 .as_ref()
@@ -388,6 +414,7 @@ impl QueryContext {
             detached_head,
             agent_work,
             dirty,
+            stale_branches,
             missing_agents_doc,
             non_git_folders,
             active_agents: agents,
@@ -1335,6 +1362,16 @@ pub fn format_report(report: &AlignmentReport) -> String {
         "- Active omp sessions: {}",
         counts.active_omp_sessions
     );
+    let _ = writeln!(
+        output,
+        "- Merged local branches: {}",
+        counts.merged_branches
+    );
+    let _ = writeln!(
+        output,
+        "- Upstream gone branches: {}",
+        counts.gone_branches
+    );
 
     write_report_list(
         &mut output,
@@ -1346,6 +1383,7 @@ pub fn format_report(report: &AlignmentReport) -> String {
     write_report_list(&mut output, "Detached HEAD", &report.detached_head);
     write_report_list(&mut output, "Agent work", &report.agent_work);
     write_report_list(&mut output, "Modified repositories", &report.dirty);
+    write_report_list(&mut output, "Stale branches", &report.stale_branches);
     write_report_list(
         &mut output,
         "Missing AGENTS.md",
@@ -1408,6 +1446,13 @@ fn write_report_list(output: &mut String, title: &str, items: &[ReportItem]) {
         }
         if item.active_agents > 0 {
             let _ = write!(line, " — {} agent session(s)", item.active_agents);
+        }
+        if item.branches.merged_count > 0 || item.branches.gone_count > 0 {
+            let _ = write!(
+                line,
+                " — {} merged, {} upstream gone ({} local)",
+                item.branches.merged_count, item.branches.gone_count, item.branches.local_count
+            );
         }
         if item.pinned {
             let _ = write!(line, " — pinned");
@@ -1496,6 +1541,54 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
                 if file.unstaged { " — unstaged" } else { "" },
                 if file.conflicted { " — conflicted" } else { "" }
             );
+        }
+    }
+
+    let _ = writeln!(
+        output,
+        "\n## Local branches ({}{})\n",
+        detail.branches.len(),
+        if detail.branches_truncated { "+" } else { "" }
+    );
+    if detail.branches.is_empty() {
+        let _ = writeln!(output, "_No local branches._");
+    } else {
+        let base_label = detail.branches_base_ref.as_deref();
+        for branch in &detail.branches {
+            let mut line = format!(
+                "- `{}` (`{}`)",
+                clean_text(&branch.name),
+                clean_text(&branch.short_hash)
+            );
+            if branch.is_current {
+                let _ = write!(line, " [current]");
+            }
+            if branch.merged_into_base {
+                if let Some(base) = base_label {
+                    let _ = write!(line, " [merged into {}]", clean_text(base));
+                } else {
+                    let _ = write!(line, " [merged]");
+                }
+            }
+            if branch.upstream_gone {
+                let _ = write!(line, " [upstream gone]");
+            }
+            if branch.is_agent_branch {
+                let _ = write!(line, " [agent]");
+            }
+            if let Some(worktree_path) = branch.worktree_path.as_deref() {
+                let _ = write!(line, " [worktree `{}`]", clean_text(worktree_path));
+            }
+            if let Some(upstream) = branch.upstream.as_deref() {
+                let _ = write!(line, " — upstream `{}`", clean_text(upstream));
+                if branch.ahead > 0 || branch.behind > 0 {
+                    let _ = write!(line, " (+{}, -{})", branch.ahead, branch.behind);
+                }
+            }
+            if let Some(committed_at) = branch.committed_at.as_deref() {
+                let _ = write!(line, " ({})", clean_text(committed_at));
+            }
+            let _ = writeln!(output, "{line}");
         }
     }
 

@@ -88,6 +88,16 @@ export const PLAYBOOKS: readonly PlaybookDefinition[] = [
     validation:
       "Verify the target sibling path does not exist, the branch name is unused, and the base branch is clean before proposing git worktree add.",
   },
+  {
+    id: "clean_stale_branches",
+    scope: "repository",
+    label: "Clean up stale branches",
+    description: "Review merged or gone local branches and propose safe cleanup.",
+    objective:
+      "Inspect local branches reported as merged or whose tracked upstream is gone, propose git branch -d for strictly merged branches, and ask explicit Operator confirmation before inspecting or deleting gone or unmerged branches.",
+    validation:
+      "Verify git status is clean, no linked worktree uses a candidate branch, and no unmerged commits would be lost before proposing any git branch -d command.",
+  },
 ];
 
 /** Workspace-scoped hygiene playbooks targeting the active root. */
@@ -206,6 +216,7 @@ export function workspacePlaybookPromptMarkdown(
     const behind: string[] = [];
     const detached: string[] = [];
     const dirty: string[] = [];
+    const staleBranches: string[] = [];
     const missingAgentsDoc: string[] = [];
     let agentBranches = 0;
     let linkedWorktrees = 0;
@@ -231,6 +242,14 @@ export function workspacePlaybookPromptMarkdown(
         repository.conflicts > 0
       ) {
         dirty.push(rel);
+      }
+      if (
+        repository.branches &&
+        (repository.branches.mergedCount > 0 || repository.branches.goneCount > 0)
+      ) {
+        staleBranches.push(
+          `${rel} (merged ${repository.branches.mergedCount}, gone ${repository.branches.goneCount})`,
+        );
       }
       if (!repository.hygiene.hasAgentsDoc) {
         missingAgentsDoc.push(rel);
@@ -262,6 +281,7 @@ export function workspacePlaybookPromptMarkdown(
       formatCappedList("Detached HEAD", detached),
       formatCappedList("Unversioned folders with live agents", unversionedAgentList),
       formatCappedList("Modified", dirty),
+      formatCappedList("Stale branches", staleBranches),
       formatCappedList("Missing AGENTS.md", missingAgentsDoc),
     ]) {
       if (line) {

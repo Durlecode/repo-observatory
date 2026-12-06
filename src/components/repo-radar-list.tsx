@@ -49,6 +49,7 @@ import {
   formatExactDateTime,
   nestedRepositoryParent,
   pluralize,
+  staleBranchBadge,
   unstagedWithoutConflicts,
   visibleLineDelta,
 } from "@/lib/format";
@@ -104,13 +105,24 @@ function WorktreePill({ worktrees }: { worktrees: RepositorySummary["worktrees"]
   );
 }
 
-function HygienePill({ label, hint }: { label: string; hint: string }) {
+function HygienePill({
+  label,
+  hint,
+  tone,
+}: {
+  label: string;
+  hint: string;
+  tone?: string;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span
           tabIndex={0}
-          className="inline-flex h-4 shrink-0 items-center rounded border border-border/60 bg-muted/30 px-1 font-mono text-[9px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className={cn(
+            "inline-flex h-4 shrink-0 items-center rounded border border-border/60 bg-muted/30 px-1 font-mono text-[9px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            tone,
+          )}
         >
           {label}
         </span>
@@ -324,6 +336,7 @@ function RepositoryRow({
     : repository.branch;
   const showLegacyMaster =
     repository.hygiene.usesLegacyMaster && agentBranch !== "master";
+  const staleBranches = staleBranchBadge(repository.branches);
 
   const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -424,6 +437,17 @@ function RepositoryRow({
           <HygienePill
             label="detached"
             hint="The main worktree is on a detached HEAD; no branch name is tracked."
+          />
+        ) : null}
+        {staleBranches ? (
+          <HygienePill
+            label={staleBranches.label}
+            hint={staleBranches.hint}
+            tone={
+              staleBranches.hasGone
+                ? "border-warning/35 bg-warning/10 text-warning"
+                : undefined
+            }
           />
         ) : null}
       </div>

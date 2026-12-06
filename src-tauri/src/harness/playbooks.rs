@@ -338,6 +338,7 @@ pub fn format_workspace_playbook_context(
             let mut behind = Vec::new();
             let mut detached = Vec::new();
             let mut dirty = Vec::new();
+            let mut stale_branches = Vec::new();
             let mut missing_agents_doc = Vec::new();
             let mut agent_branches = 0usize;
             let mut linked_worktrees = 0usize;
@@ -362,6 +363,12 @@ pub fn format_workspace_playbook_context(
                     || repository.conflicts > 0
                 {
                     dirty.push(rel.clone());
+                }
+                if repository.branches.merged_count > 0 || repository.branches.gone_count > 0 {
+                    stale_branches.push(format!(
+                        "{rel} (merged {}, gone {})",
+                        repository.branches.merged_count, repository.branches.gone_count
+                    ));
                 }
                 if !repository.hygiene.has_agents_doc {
                     missing_agents_doc.push(rel);
@@ -403,6 +410,7 @@ pub fn format_workspace_playbook_context(
                 &unversioned_agent_folders,
             );
             push_capped_list(&mut lines, "Modified", &dirty);
+            push_capped_list(&mut lines, "Stale branches", &stale_branches);
             push_capped_list(&mut lines, "Missing AGENTS.md", &missing_agents_doc);
         }
         PlaybookId::InitStandardizedRepo => {

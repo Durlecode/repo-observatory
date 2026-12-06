@@ -86,6 +86,7 @@ pub enum PlaybookId {
     AuditChanges,
     PrepareCommitMr,
     CreateWorktree,
+    CleanStaleBranches,
     AlignWorkspace,
     InitStandardizedRepo,
 }
@@ -99,6 +100,7 @@ impl PlaybookId {
             Self::AuditChanges => "audit_changes",
             Self::PrepareCommitMr => "prepare_commit_mr",
             Self::CreateWorktree => "create_worktree",
+            Self::CleanStaleBranches => "clean_stale_branches",
             Self::AlignWorkspace => "align_workspace",
             Self::InitStandardizedRepo => "init_standardized_repo",
         }
@@ -116,6 +118,7 @@ impl PlaybookId {
             Self::AuditChanges => "Audit changes",
             Self::PrepareCommitMr => "Prepare commit & MR/PR",
             Self::CreateWorktree => "Create isolated worktree",
+            Self::CleanStaleBranches => "Clean up stale branches",
             Self::AlignWorkspace => "Align workspace",
             Self::InitStandardizedRepo => "Initialize standardized repo",
         }
@@ -140,6 +143,9 @@ impl PlaybookId {
             }
             Self::CreateWorktree => {
                 "Propose an isolated sibling git worktree at ../<repo>-wt-<slug> on branch agent/<slug>; ask the Operator for the slug and base branch before creating anything."
+            }
+            Self::CleanStaleBranches => {
+                "Inspect local branches reported as merged or whose tracked upstream is gone, propose git branch -d for strictly merged branches, and ask explicit Operator confirmation before inspecting or deleting gone or unmerged branches."
             }
             Self::AlignWorkspace => {
                 "Review the local workspace alignment signals across repositories (conflicts, legacy master branches, behind upstream, detached HEAD, missing AGENTS.md, unversioned agent folders) and propose a prioritized, lossless cleanup plan."
@@ -169,6 +175,9 @@ impl PlaybookId {
             }
             Self::CreateWorktree => {
                 "Verify the target sibling path does not exist, the branch name is unused, and the base branch is clean before proposing git worktree add."
+            }
+            Self::CleanStaleBranches => {
+                "Verify git status is clean, no linked worktree uses a candidate branch, and no unmerged commits would be lost before proposing any git branch -d command."
             }
             Self::AlignWorkspace => {
                 "Confirm every repository status and remote tracking state before proposing any per-repository command or migration."

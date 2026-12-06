@@ -84,6 +84,7 @@ fn serializes_contract_names() {
         (PlaybookId::AuditChanges, "audit_changes"),
         (PlaybookId::PrepareCommitMr, "prepare_commit_mr"),
         (PlaybookId::CreateWorktree, "create_worktree"),
+        (PlaybookId::CleanStaleBranches, "clean_stale_branches"),
         (PlaybookId::AlignWorkspace, "align_workspace"),
         (PlaybookId::InitStandardizedRepo, "init_standardized_repo"),
     ] {
@@ -874,7 +875,7 @@ fn resolves_tern_from_absolute_path_then_home() {
 
 #[test]
 fn formats_workspace_playbook_context_with_escaping_and_caps() {
-    use crate::contracts::RepositoryHygiene;
+    use crate::contracts::{BranchHygieneSummary, RepositoryHygiene};
 
     let root = PathBuf::from("/tmp/ws");
     let repos = vec![
@@ -907,6 +908,11 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
                 can_fast_forward: true,
                 has_agents_doc: false,
             },
+            branches: BranchHygieneSummary {
+                local_count: 3,
+                merged_count: 1,
+                gone_count: 1,
+            },
         },
         RepositorySummary {
             id: "bbb".to_string(),
@@ -937,6 +943,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
                 can_fast_forward: false,
                 has_agents_doc: true,
             },
+            branches: BranchHygieneSummary::default(),
         },
     ];
     let folders = vec![NonGitFolder {
@@ -980,6 +987,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
     assert!(align.contains("Legacy master (1): archive/legacy\\-app"));
     assert!(align.contains("Behind upstream (1): archive/legacy\\-app \\(\\-3\\)"));
     assert!(align.contains("Unversioned folders with live agents (1): sandbox \\(claude\\)"));
+    assert!(align.contains("Stale branches (1): archive/legacy\\-app \\(merged 1, gone 1\\)"));
     assert!(!align.contains("\n# heading"));
     assert!(align.contains("evil\\n\\# heading"));
 

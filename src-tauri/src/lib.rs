@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod app;
+pub mod branches;
 pub mod contracts;
 pub mod editor;
 pub mod error;

@@ -28,7 +28,8 @@ src/
     status-dot.tsx            6 px state dots and titled FSEvents signal
     agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
     command-palette.tsx       ⌘K palette, configurable playbook target, pins, context
-    repository-view.tsx       compact inspector, hygiene, worktrees, commits, diffs
+    repository-view.tsx       compact inspector, hygiene, worktrees, commits, branches, diffs
+    branch-list.tsx           bounded read-only local branch inventory (merged, upstream gone)
     commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
     change-list.tsx           files in the current mode, corrected Radix viewport
     diff-viewer.tsx           unified / side-by-side diff (shared parser)
@@ -59,6 +60,7 @@ src-tauri/
     commands.rs               #[tauri::command] handlers, settings updates, confined open helpers
     tests.rs                  AppState unit & integration tests
   src/editor.rs               read-only macOS editor detection and confined open
+  src/branches.rs             bounded read-only local branch inspection (`for-each-ref`, conditional `--merged`)
   src/git.rs                  read-only Git engine, diffs, commits, worktrees
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
@@ -147,6 +149,8 @@ Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **S
 
 The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) shows a read-only, bounded `git log` preview under the same `process.rs` hardening and 128 KiB output cap: up to 15 commits ahead of upstream, up to 15 commits behind upstream (local view, no `fetch`), and the last 15 commits on `HEAD`. Clicking a commit's short hash copies the full SHA.
 
+The **Branches** tab (also reachable by clicking the branch badge in the inspector header) lists up to 100 local branches under `refs/heads/` sorted by most recent committer date, with factual signals (`current`, `worktree`, `agent`, `merged` via strict Git ancestry against local `main` → `master` → `HEAD`, and `upstream gone` from `[gone]`), upstream divergence, short commit hash, relative commit age with exact tooltip, and click-to-copy branch name. The radar also surfaces a compact hygiene pill when a repository has non-zero merged or `[gone]` branches, with a tooltip explaining that the view is strictly local (no `git fetch` or deletion).
+
 ### Refresh
 
 `⌘R` or the title-bar button performs an explicit root analysis. The FSEvents watcher also updates affected repositories; every update triggers a brief row flash of 1.2 s, disabled under `prefers-reduced-motion`.
@@ -172,7 +176,7 @@ Pin order is priority order, capped at 100 stable 20-hex identifiers.
 
 `⌘K` opens a Radix Dialog without closing the inspector. It targets the explicit identifier supplied by ⚡ on a row or in the inspector, otherwise the inspected repository, otherwise the cursor. On open (empty query), items are ordered as **Playbooks → Workspace → Actions → Repositories** so commands for the active target and global workspace hygiene playbooks are immediately accessible (workspace playbooks stay available whenever a root is selected, even with zero Git repositories). Search filters commands and repositories (by name, relative path, or branch); when a non-empty query matches repositories, only those repositories are offered so actions for a previous target cannot fire accidentally. Standard `↑`/`↓` and `Enter` open a repository in the inspector or run an action; `Home`/`End`, modified arrows, modified `Enter`, and IME compositions remain with the text field. `⌘↵` targets the active repository without closing the palette. The pin label actually displayed (`Pin repository`/`Unpin repository`) is searched with accent normalization.
 
-Six repository playbooks (with **Migrate master to main** first when the repository still uses `master`, plus **Create isolated worktree**) and two workspace-scoped playbooks (**Align workspace** with bounded alignment signals, and **Initialize standardized repo** listing unversioned top-level folders) execute through the configured **playbook target**: launching `omp` in Tern, copying a structured Markdown prompt + escaped local context to the clipboard for any agent, or opening Terminal in the repository or workspace root with the prompt copied. Local utilities copy a Markdown context (name, path, branch, upstream, status, `AGENTS.md or CLAUDE.md` hygiene, no diff or secrets), pin, or open Editor/Finder/Terminal. A launch in progress is protected by a synchronous guard shared by mouse and `Enter`; feedback remains attached to the opening that launched it; launch errors stay in the palette; `Escape` closes only the palette. Focus returns to the real trigger (⚡, row, or inspector) or to search if that trigger was unmounted.
+Seven repository playbooks (with **Migrate master to main** first when the repository still uses `master`, plus **Create isolated worktree** and **Clean up stale branches**) and two workspace-scoped playbooks (**Align workspace** with bounded alignment signals, and **Initialize standardized repo** listing unversioned top-level folders) execute through the configured **playbook target**: launching `omp` in Tern, copying a structured Markdown prompt + escaped local context to the clipboard for any agent, or opening Terminal in the repository or workspace root with the prompt copied. Local utilities copy a Markdown context (name, path, branch, upstream, status, `AGENTS.md or CLAUDE.md` hygiene, no diff or secrets), pin, or open Editor/Finder/Terminal. A launch in progress is protected by a synchronous guard shared by mouse and `Enter`; feedback remains attached to the opening that launched it; launch errors stay in the palette; `Escape` closes only the palette. Focus returns to the real trigger (⚡, row, or inspector) or to search if that trigger was unmounted.
 
 ### Editor, Finder, and Terminal
 
@@ -247,7 +251,7 @@ Tern and omp are **external tools**, not application dependencies. Without a res
 - `focus_agent_session({ blockId })` focuses an existing Tern block (in a repository or unversioned top-level folder). An error is displayed in the UI without opening or closing the inspector.
 - `launch_agent_playbook({ repositoryId?, playbook, harness?: "omp", customPrompt? })` asks Tern to launch an omp playbook in the target repository (for repository-scoped playbooks) or the active workspace root (for workspace-scoped playbooks, injecting a bounded local summary).
 - The `observatory:agents-updated` event carries the same payload as `get_active_agents`. The subscription is installed **before** the initial read; a newer event is never overwritten by a late response.
-- Repository playbooks: `free_session`, `realign_branches`, `migrate_master_to_main`, `audit_changes`, `prepare_commit_mr`, `create_worktree`.
+- Repository playbooks: `free_session`, `realign_branches`, `migrate_master_to_main`, `audit_changes`, `prepare_commit_mr`, `create_worktree`, `clean_stale_branches`.
 - Workspace playbooks: `align_workspace`, `init_standardized_repo`.
 
 The application reads **no** session content, transcript, session file, or agent history. It inspects only the presence of live omp blocks through Tern and does not persist that state. Git actions actually executed in an omp session belong to that external tool and its own authorization model; Repo Observatory itself performs no Git write, no `fetch`, and no worktree creation.
@@ -328,8 +332,8 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted overview |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts and prioritized lists |
-| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, references, and bounded commit preview for a repository |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`), prioritized lists (including `staleBranches`), and unversioned folders |
+| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
 | `observatory_active_agents` | `root?` | omp sessions observed through Tern |
 
