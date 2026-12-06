@@ -11,6 +11,7 @@ import {
   AlertCircleIcon,
   CheckIcon,
   ClipboardCopyIcon,
+  Code2Icon,
   FolderOpenIcon,
   SearchIcon,
   SquareTerminalIcon,
@@ -43,7 +44,7 @@ import { repositoryMarkdownContext } from "@/lib/repository-context";
 import { errorMessage } from "@/lib/tauri-api";
 import { cn } from "@/lib/utils";
 
-type UtilityKind = "copy" | "pin" | "finder" | "terminal";
+type UtilityKind = "copy" | "pin" | "editor" | "finder" | "terminal";
 
 type PaletteItem =
   | { kind: "repository"; repository: RepositorySummary; key: string }
@@ -58,6 +59,7 @@ type Feedback = {
 const UTILITIES: readonly { kind: UtilityKind; label: string }[] = [
   { kind: "copy", label: "Copy Markdown context" },
   { kind: "pin", label: "Pin repository" },
+  { kind: "editor", label: "Open in Editor" },
   { kind: "finder", label: "Open in Finder" },
   { kind: "terminal", label: "Open in Terminal" },
 ];
@@ -65,6 +67,7 @@ const UTILITIES: readonly { kind: UtilityKind; label: string }[] = [
 const UTILITY_ICON: Record<UtilityKind, typeof ZapIcon> = {
   copy: ClipboardCopyIcon,
   pin: StarIcon,
+  editor: Code2Icon,
   finder: FolderOpenIcon,
   terminal: SquareTerminalIcon,
 };
@@ -106,6 +109,8 @@ export function CommandPalette({
   onTogglePin,
   onOpenFinder,
   onOpenTerminal,
+  onOpenEditor,
+  editorLabel,
   onLaunchPlaybook,
   onCloseAutoFocus,
 }: {
@@ -120,6 +125,8 @@ export function CommandPalette({
   onTogglePin: (id: string) => Promise<boolean>;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onOpenEditor: (path: string) => void;
+  editorLabel: string;
   onLaunchPlaybook: (request: LaunchPlaybookRequest) => Promise<void>;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
@@ -209,7 +216,9 @@ export function CommandPalette({
           ? pinned
             ? "Unpin repository"
             : "Pin repository"
-          : utility.label;
+          : utility.kind === "editor"
+            ? `Open in ${editorLabel}`
+            : utility.label;
       // Match the label actually displayed, with accents normalized.
       if (needle && !normalizeSearch(label).includes(needle)) {
         continue;
@@ -223,7 +232,7 @@ export function CommandPalette({
     }
 
     return [...playbookItems, ...utilityItems, ...repoItems];
-  }, [pinned, playbooks, query, repositories, target]);
+  }, [editorLabel, pinned, playbooks, query, repositories, target]);
 
   const activeItem = items[activeIndex] ?? null;
 
@@ -347,6 +356,10 @@ export function CommandPalette({
           }
           return;
         }
+        case "editor":
+          onOpenEditor(target.path);
+          closePalette();
+          return;
         case "finder":
           onOpenFinder(target.path);
           closePalette();
@@ -357,7 +370,15 @@ export function CommandPalette({
           return;
       }
     },
-    [closePalette, onOpenFinder, onOpenTerminal, onTogglePin, pinned, target],
+    [
+      closePalette,
+      onOpenEditor,
+      onOpenFinder,
+      onOpenTerminal,
+      onTogglePin,
+      pinned,
+      target,
+    ],
   );
 
   const activate = useCallback(

@@ -89,11 +89,15 @@ fn settings_and_watcher_status_match_frontend_contract() {
         theme: Theme::System,
         excluded_folders: vec!["node_modules".to_string()],
         pinned_repos: vec!["0123456789abcdef0123".to_string()],
+        ..Settings::default()
     };
     let value = serde_json::to_value(settings).unwrap();
     assert_eq!(value["activityThreshold"], json!("24h"));
     assert_eq!(value["showTrayIcon"], json!(true));
     assert_eq!(value["theme"], json!("system"));
+    assert_eq!(value["radarSort"], json!("priority"));
+    assert_eq!(value["preferredEditor"], json!("auto"));
+    assert_eq!(value["recentRoots"], json!([]));
     assert_eq!(value["root"], Value::Null);
     assert_eq!(value["excludedFolders"], json!(["node_modules"]));
     assert_eq!(value["pinnedRepos"], json!(["0123456789abcdef0123"]));

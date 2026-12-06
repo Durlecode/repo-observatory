@@ -817,3 +817,83 @@ async fn gitignored_large_dependency_trees_do_not_exhaust_status_preflight() {
     assert_eq!(inspection.summary.staged, 0);
     assert_eq!(inspection.summary.unstaged, 0);
 }
+
+#[test]
+fn commit_log_parser_sanitizes_controls_truncates_fields_and_skips_invalid_hashes() {
+    let valid_oid = "a".repeat(40);
+    let long_subject = "x".repeat(300);
+    let raw = format!(
+        "{valid_oid}\x1faaaaaaa\x1f{long_subject}\x1fAda\tLovelace\x1f2026-01-01T12:00:00Z\0\
+         not-an-oid\x1fshort\x1fignored\x1fBob\x1f2026-01-01T12:00:00Z\0"
+    );
+    let commits = git::parse_commit_log(&raw);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].hash, valid_oid);
+    assert_eq!(commits[0].short_hash, "aaaaaaa");
+    assert!(commits[0].subject.ends_with('…'));
+    assert!(commits[0].subject.chars().count() <= 241);
+    assert_eq!(commits[0].author, "Ada Lovelace");
+    assert_eq!(commits[0].authored_at, "2026-01-01T12:00:00Z");
+}
+
+#[tokio::test]
+async fn repository_detail_returns_bounded_recent_ahead_and_behind_commits_and_handles_unborn_head() {
+    let fixture = Fixture::new();
+
+    // Unborn repository (git init, zero commits) degrades cleanly with empty commit lists.
+    let empty_repo = init_repo(&fixture.root, "unborn");
+    let empty_meta = common::metadata_for(&fixture, &empty_repo);
+    let empty_detail = git::repository_detail(&empty_repo, &empty_meta)
+        .await
+        .unwrap();
+    assert!(empty_detail.commits.recent.is_empty());
+    assert!(empty_detail.commits.ahead.is_empty());
+    assert!(empty_detail.commits.behind.is_empty());
+
+    // Diverged repository with upstream: 17 commits ahead (truncated to 15) and 2 commits behind.
+    let repo = init_repo(&fixture.root, "diverged");
+    write(&repo.join("base.txt"), "base\n");
+    commit(&repo, "base commit");
+
+    let remotes = fixture.dir("remotes");
+    let bare = remotes.join("diverged.git");
+    git(&remotes, &["init", "--bare", "-q", path_string(&bare).as_str()]);
+    git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let bare_str = path_string(&bare);
+    git(&repo, &["remote", "add", "origin", &bare_str]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+    // Advance remote by 2 commits from a separate clone, then fetch locally.
+    let seed_parent = fixture.dir("seed");
+    let seed = seed_parent.join("diverged-seed");
+    git(&seed_parent, &["clone", "-q", &bare_str, path_string(&seed).as_str()]);
+    git(&seed, &["config", "user.name", "Remote User"]);
+    git(&seed, &["config", "user.email", "remote@example.com"]);
+    git(&seed, &["config", "commit.gpgSign", "false"]);
+    for index in 1..=2 {
+        write(&seed.join("remote.txt"), &format!("remote {index}\n"));
+        commit(&seed, &format!("remote commit {index}"));
+    }
+    git(&seed, &["push", "-q", "origin", "main"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+
+    // Add 17 local commits ahead.
+    for index in 1..=17 {
+        write(&repo.join("local.txt"), &format!("local {index}\n"));
+        commit(&repo, &format!("local commit {index}"));
+    }
+
+    let meta = common::metadata_for(&fixture, &repo);
+    let detail = git::repository_detail(&repo, &meta).await.unwrap();
+    assert_eq!(detail.repository.ahead, 17);
+    assert_eq!(detail.repository.behind, 2);
+    assert_eq!(detail.commits.recent.len(), 15);
+    assert_eq!(detail.commits.recent[0].subject, "local commit 17");
+    assert_eq!(detail.commits.ahead.len(), 15);
+    assert!(detail.commits.ahead_truncated);
+    assert_eq!(detail.commits.ahead[0].subject, "local commit 17");
+    assert_eq!(detail.commits.behind.len(), 2);
+    assert!(!detail.commits.behind_truncated);
+    assert_eq!(detail.commits.behind[0].subject, "remote commit 2");
+    assert_eq!(detail.commits.behind[1].subject, "remote commit 1");
+}

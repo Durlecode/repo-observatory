@@ -94,10 +94,32 @@ pub struct FileChange {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CommitInfo {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub authored_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryCommits {
+    pub recent: Vec<CommitInfo>,
+    pub ahead: Vec<CommitInfo>,
+    pub behind: Vec<CommitInfo>,
+    pub ahead_truncated: bool,
+    pub behind_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RepositoryDetail {
     pub repository: RepositorySummary,
     pub files: Vec<FileChange>,
     pub refs: Vec<String>,
+    #[serde(default)]
+    pub commits: RepositoryCommits,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,6 +196,44 @@ impl Default for Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RadarSort {
+    Priority,
+    Recent,
+    Name,
+}
+
+impl Default for RadarSort {
+    fn default() -> Self {
+        Self::Priority
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorPreference {
+    Auto,
+    Antigravity,
+    Cursor,
+    Zed,
+    Vscode,
+}
+
+impl Default for EditorPreference {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledEditor {
+    pub id: EditorPreference,
+    pub name: String,
+    pub installed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -181,6 +241,9 @@ pub struct Settings {
     pub show_tray_icon: bool,
     pub activity_threshold: ActivityThreshold,
     pub theme: Theme,
+    pub radar_sort: RadarSort,
+    pub preferred_editor: EditorPreference,
+    pub recent_roots: Vec<String>,
     pub excluded_folders: Vec<String>,
     pub pinned_repos: Vec<String>,
 }
@@ -192,6 +255,9 @@ impl Default for Settings {
             show_tray_icon: true,
             activity_threshold: ActivityThreshold::OneDay,
             theme: Theme::System,
+            radar_sort: RadarSort::Priority,
+            preferred_editor: EditorPreference::Auto,
+            recent_roots: Vec::new(),
             excluded_folders: Vec::new(),
             pinned_repos: Vec::new(),
         }
@@ -206,6 +272,8 @@ pub struct SettingsPatch {
     pub show_tray_icon: Option<bool>,
     pub activity_threshold: Option<ActivityThreshold>,
     pub theme: Option<Theme>,
+    pub radar_sort: Option<RadarSort>,
+    pub preferred_editor: Option<EditorPreference>,
     #[serde(default)]
     pub excluded_folders: Option<Vec<String>>,
     #[serde(default)]

@@ -4,6 +4,7 @@ import type {
   ActiveAgents,
   DiffMode,
   DiffResult,
+  InstalledEditor,
   LaunchPlaybookRequest,
   RepositoryDetail,
   RepositoryUpdateEvent,
@@ -23,12 +24,14 @@ import {
   errorMessage,
   focusAgentSession as focusAgentSessionRequest,
   getActiveAgents,
+  getAvailableEditors,
   getRepositoryDetail,
   getRepositoryDiff,
   getSettings,
   getWatcherStatus,
   getWorkspace,
   launchAgentPlaybook,
+  openInEditor,
   openInFinder,
   openInTerminal,
   refreshWorkspace,
@@ -94,6 +97,7 @@ export type ObservatoryController = {
   settingsLoading: boolean;
   settingsError: string | null;
   settingsBusy: boolean;
+  availableEditors: readonly InstalledEditor[];
   watcher: WatcherStatus;
   liveStatus: LiveStatus;
   agents: ActiveAgents | null;
@@ -113,6 +117,7 @@ export type ObservatoryController = {
   retryDiff: () => void;
   openFinder: (path: string) => Promise<void>;
   openTerminal: (path: string) => Promise<void>;
+  openEditor: (path: string) => Promise<void>;
   focusSession: (blockId: number) => Promise<boolean>;
   launchPlaybook: (request: LaunchPlaybookRequest) => Promise<void>;
   dismissActionError: () => void;
@@ -147,6 +152,9 @@ export function useObservatory(): ObservatoryController {
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [availableEditors, setAvailableEditors] = useState<InstalledEditor[]>(
+    [],
+  );
 
   const [watcher, setWatcher] = useState<WatcherStatus>(EMPTY_WATCHER);
   const [liveStatus, setLiveStatus] = useState<LiveStatus>("starting");
@@ -223,7 +231,14 @@ export function useObservatory(): ObservatoryController {
     if (!current || current.root === root) {
       return;
     }
-    const next = { ...current, root };
+    const recentRoots =
+      root !== null
+        ? [root, ...current.recentRoots.filter((entry) => entry !== root)].slice(
+            0,
+            5,
+          )
+        : current.recentRoots;
+    const next = { ...current, root, recentRoots };
     settingsAppliedRef.current += 1;
     settingsRef.current = next;
     setSettings(next);
@@ -631,6 +646,16 @@ export function useObservatory(): ObservatoryController {
           if (!disposed) {
             setSettingsLoading(false);
           }
+        });
+
+      void getAvailableEditors()
+        .then((editors) => {
+          if (!disposed) {
+            setAvailableEditors(editors);
+          }
+        })
+        .catch(() => {
+          // Optional native capability; keep empty list on failure.
         });
 
       void getWatcherStatus()
@@ -1100,6 +1125,15 @@ export function useObservatory(): ObservatoryController {
     }
   }, []);
 
+  const openEditor = useCallback(async (path: string) => {
+    setActionError(null);
+    try {
+      await openInEditor(path);
+    } catch (error) {
+      setActionError(errorMessage(error));
+    }
+  }, []);
+
   const focusSession = useCallback(async (blockId: number): Promise<boolean> => {
     setActionError(null);
     try {
@@ -1146,6 +1180,7 @@ export function useObservatory(): ObservatoryController {
     settingsLoading,
     settingsError,
     settingsBusy,
+    availableEditors,
     watcher,
     liveStatus,
     agents,
@@ -1165,6 +1200,7 @@ export function useObservatory(): ObservatoryController {
     retryDiff,
     openFinder,
     openTerminal,
+    openEditor,
     focusSession,
     launchPlaybook,
     dismissActionError,

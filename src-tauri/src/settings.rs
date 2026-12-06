@@ -12,15 +12,44 @@ use crate::metadata;
 const SETTINGS_FILE: &str = "settings.json";
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 const MAX_PINNED_REPOS: usize = 100;
+pub const MAX_RECENT_ROOTS: usize = 5;
 
 const DEFAULT_WARNING: &str = "Stored settings are unreadable; defaults were used";
 const INVALID_ROOT_WARNING: &str = "Stored workspace root is invalid; it was cleared";
+const INVALID_RECENT_ROOTS_WARNING: &str =
+    "Stored recent workspace roots were sanitized; invalid or duplicate entries were removed";
 const INVALID_EXCLUSIONS_WARNING: &str =
     "Stored excluded folders were sanitized; invalid or duplicate entries were removed";
 const INVALID_PINS_WARNING: &str =
     "Stored pinned repositories were sanitized; invalid or duplicate entries were removed";
 const PIN_LIMIT: &str = "Too many pinned repositories";
 const PIN_INVALID: &str = "Pinned repository ids are invalid";
+
+/// Inserts `root` at the front of the MRU list, removes duplicates, and caps the list at
+/// `MAX_RECENT_ROOTS`.
+pub fn record_recent_root(recent_roots: &mut Vec<String>, root: &str) {
+    recent_roots.retain(|existing| existing != root);
+    recent_roots.insert(0, root.to_string());
+    recent_roots.truncate(MAX_RECENT_ROOTS);
+}
+
+pub(crate) fn sanitize_recent_roots(values: &[String]) -> (Vec<String>, bool) {
+    let mut roots = Vec::with_capacity(values.len().min(MAX_RECENT_ROOTS));
+    let mut seen = HashSet::new();
+    for value in values {
+        if roots.len() >= MAX_RECENT_ROOTS {
+            break;
+        }
+        let Some(valid) = validate_stored_root(value) else {
+            continue;
+        };
+        if seen.insert(valid.clone()) {
+            roots.push(valid);
+        }
+    }
+    let changed = roots.as_slice() != values;
+    (roots, changed)
+}
 
 /// Validates a settings pin list. Pins are stable repository ids (20 lowercase hex characters),
 /// deduplicated in first-seen order before the limit is applied.
@@ -97,6 +126,16 @@ impl SettingsStore {
                 }
             }
         }
+        let (recent_roots, recent_changed) = sanitize_recent_roots(&settings.recent_roots);
+        if recent_changed {
+            settings.recent_roots = recent_roots;
+            warnings.push(INVALID_RECENT_ROOTS_WARNING.to_string());
+        }
+        if let Some(root) = settings.root.clone() {
+            if !settings.recent_roots.iter().any(|existing| existing == &root) {
+                record_recent_root(&mut settings.recent_roots, &root);
+            }
+        }
         let (excluded, exclusions_changed) =
             metadata::sanitize_excluded_folders(&settings.excluded_folders);
         if exclusions_changed {
@@ -121,6 +160,9 @@ impl SettingsStore {
 fn first_run_defaults() -> Settings {
     let mut settings = Settings::default();
     settings.root = default_root_from(std::env::var_os("HOME").as_deref());
+    if let Some(root) = settings.root.clone() {
+        record_recent_root(&mut settings.recent_roots, &root);
+    }
     settings
 }
 

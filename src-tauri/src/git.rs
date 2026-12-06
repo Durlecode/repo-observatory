@@ -8,8 +8,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::contracts::{
-    DiffMode, DiffResult, FileChange, RepositoryDetail, RepositoryHygiene, RepositorySummary,
-    WorktreeInfo,
+    CommitInfo, DiffMode, DiffResult, FileChange, RepositoryCommits, RepositoryDetail,
+    RepositoryHygiene, RepositorySummary, WorktreeInfo,
 };
 use crate::error::AppError;
 use crate::local_modification::{estimate_local_modification, is_safe_relative_path};
@@ -29,6 +29,10 @@ const UNTRACKED_READ_BYTES: usize = 256 * 1024;
 const MAX_UNTRACKED_READS: usize = 200;
 const MAX_UNTRACKED_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_REFS: usize = 200;
+const COMMIT_LOG_MAX_BYTES: usize = 128 * 1024;
+const MAX_PREVIEW_COMMITS: usize = 15;
+const MAX_COMMIT_SUBJECT_CHARS: usize = 240;
+const MAX_COMMIT_AUTHOR_CHARS: usize = 120;
 
 /// Fixed defensive configuration. Local repository configuration must never be able to spawn an
 /// implicit subprocess (hook, fsmonitor, external diff, textconv, shell filter) or reach a network
@@ -1744,6 +1748,184 @@ pub async fn repository_diff(
     diff_result_from(repo, metadata, &arg_refs, false).await
 }
 
+fn sanitize_commit_field(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut chars = trimmed.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+pub fn parse_commit_log(output: &str) -> Vec<CommitInfo> {
+    let mut commits = Vec::new();
+    for record in output.split('\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let mut fields = record.splitn(5, '\x1f');
+        let Some(hash) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let Some(short_hash) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let Some(subject) = fields.next() else {
+            continue;
+        };
+        let Some(author) = fields.next() else {
+            continue;
+        };
+        let Some(authored_at) = fields.next().map(str::trim) else {
+            continue;
+        };
+        if !is_oid(hash) || short_hash.is_empty() {
+            continue;
+        }
+        commits.push(CommitInfo {
+            hash: hash.to_string(),
+            short_hash: short_hash.to_string(),
+            subject: sanitize_commit_field(subject, MAX_COMMIT_SUBJECT_CHARS),
+            author: sanitize_commit_field(author, MAX_COMMIT_AUTHOR_CHARS),
+            authored_at: authored_at.to_string(),
+        });
+    }
+    commits
+}
+
+async fn read_commit_log(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    rev_range: &str,
+    limit: usize,
+) -> Result<(Vec<CommitInfo>, bool), AppError> {
+    let max_count = format!("--max-count={}", limit.saturating_add(1));
+    let output = run_git(
+        repo,
+        metadata,
+        &[
+            "log",
+            "--no-decorate",
+            &max_count,
+            "-z",
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
+            "--end-of-options",
+            rev_range,
+        ],
+        GIT_TIMEOUT,
+        COMMIT_LOG_MAX_BYTES,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.timed_out || output.overflow || output.code != Some(0) {
+        return Err(AppError::new(git_failure(&output)));
+    }
+    let mut commits = parse_commit_log(&output.stdout);
+    let truncated = commits.len() > limit;
+    if truncated {
+        commits.truncate(limit);
+    }
+    Ok((commits, truncated))
+}
+
+pub async fn repository_commits(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    upstream: Option<&str>,
+    ahead: i64,
+    behind: i64,
+) -> (RepositoryCommits, Vec<String>) {
+    let Ok(head_oid) = ensure_head_commit(repo, metadata).await else {
+        return (RepositoryCommits::default(), Vec::new());
+    };
+    let upstream_oid = if ahead > 0 || behind > 0 {
+        match upstream {
+            Some(reference) => resolve_commit_ref(repo, metadata, reference).await.ok(),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let ahead_range = (ahead > 0)
+        .then(|| upstream_oid.as_deref().map(|up| format!("{up}..{head_oid}")))
+        .flatten();
+    let behind_range = (behind > 0)
+        .then(|| upstream_oid.as_deref().map(|up| format!("{head_oid}..{up}")))
+        .flatten();
+
+    let (recent_res, ahead_res, behind_res) = tokio::join!(
+        read_commit_log(repo, metadata, &head_oid, MAX_PREVIEW_COMMITS),
+        async {
+            match ahead_range.as_deref() {
+                Some(range) => Some(read_commit_log(repo, metadata, range, MAX_PREVIEW_COMMITS).await),
+                None => None,
+            }
+        },
+        async {
+            match behind_range.as_deref() {
+                Some(range) => Some(read_commit_log(repo, metadata, range, MAX_PREVIEW_COMMITS).await),
+                None => None,
+            }
+        },
+    );
+
+    let mut warnings = Vec::new();
+    let mut warn_once = || {
+        let message = "Commit preview is unavailable or exceeded read limits".to_string();
+        if !warnings.contains(&message) {
+            warnings.push(message);
+        }
+    };
+
+    let recent = match recent_res {
+        Ok((commits, _)) => commits,
+        Err(_) => {
+            warn_once();
+            Vec::new()
+        }
+    };
+    let (ahead_commits, ahead_truncated) = match ahead_res {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => {
+            warn_once();
+            (Vec::new(), false)
+        }
+        None => (Vec::new(), false),
+    };
+    let (behind_commits, behind_truncated) = match behind_res {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => {
+            warn_once();
+            (Vec::new(), false)
+        }
+        None => (Vec::new(), false),
+    };
+
+    (
+        RepositoryCommits {
+            recent,
+            ahead: ahead_commits,
+            behind: behind_commits,
+            ahead_truncated,
+            behind_truncated,
+        },
+        warnings,
+    )
+}
+
 /// Shared read-only detail assembly from an already inspected repository. The GUI keeps its own
 /// observation and activity reinjection around it, while the headless query path never writes
 /// `activity.json`.
@@ -1752,17 +1934,31 @@ pub(crate) async fn assemble_repository_detail(
     repo: &Path,
     metadata: Option<&GitMetadata>,
 ) -> Result<RepositoryDetail, AppError> {
-    let (refs, truncated) = repository_refs(repo, metadata).await?;
     let mut summary = inspection.summary;
+    let upstream = summary.upstream.clone();
+    let ahead = summary.ahead;
+    let behind = summary.behind;
+
+    let (refs_result, (commits, commit_warnings)) = tokio::join!(
+        repository_refs(repo, metadata),
+        repository_commits(repo, metadata, upstream.as_deref(), ahead, behind),
+    );
+    let (refs, truncated) = refs_result?;
     if truncated {
         summary
             .warnings
             .push(format!("Refs are limited to the first {} entries", refs.len()));
     }
+    for warning in commit_warnings {
+        if !summary.warnings.contains(&warning) {
+            summary.warnings.push(warning);
+        }
+    }
     Ok(RepositoryDetail {
         repository: summary,
         files: inspection.files,
         refs,
+        commits,
     })
 }
 

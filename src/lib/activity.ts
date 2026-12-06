@@ -1,4 +1,4 @@
-import type { RepositorySummary } from "@/lib/contracts";
+import type { RadarSort, RepositorySummary } from "@/lib/contracts";
 
 /**
  * Activity combines two clearly distinct sources, never persisted together:
@@ -329,10 +329,35 @@ const DOT_STATUS_RANK: Record<RepositoryDotStatus, number> = {
   clean: 4,
 };
 
+export const RADAR_SORT_OPTIONS: readonly {
+  value: RadarSort;
+  label: string;
+}[] = [
+  { value: "priority", label: "Priority" },
+  { value: "recent", label: "Recent" },
+  { value: "name", label: "Name" },
+];
+
+export type { RadarSort };
+
+function compareByName(
+  left: RepositorySummary,
+  right: RepositorySummary,
+): number {
+  const insensitive = left.name.localeCompare(right.name, undefined, {
+    sensitivity: "base",
+  });
+  if (insensitive !== 0) return insensitive;
+  const exact = left.name.localeCompare(right.name);
+  if (exact !== 0) return exact;
+  return left.path.localeCompare(right.path);
+}
+
 /**
- * Agent-first radar ordering: live signals (< 2 min), then conflicts/errors,
- * dirty work, ahead/behind, and clean or idle repositories. Each tier keeps
- * the deterministic recency, baseline, then name ordering.
+ * Radar ordering with pinned repositories always kept first in operator order:
+ * - `priority`: live (< 2 min) → conflicts/errors → dirty → ahead/behind → clean, then recency.
+ * - `recent`: newest observed or estimated activity first regardless of severity.
+ * - `name`: alphabetical by repository name, then path.
  */
 export function filterAndSortRadarRepositories(
   repositories: readonly RepositorySummary[],
@@ -341,6 +366,7 @@ export function filterAndSortRadarRepositories(
   now: number,
   pinnedRepos: readonly string[] = EMPTY_PINS,
   liveAgentRepositoryIds: ReadonlySet<string> = EMPTY_REPOSITORY_IDS,
+  sort: RadarSort = "priority",
 ): RepositorySummary[] {
   const pinnedRank = new Map<string, number>();
   for (const [index, id] of pinnedRepos.entries()) {
@@ -367,6 +393,12 @@ export function filterAndSortRadarRepositories(
     const rightPin = pinnedRank.get(right.id) ?? PINNED_RANK_UNPINNED;
     if (leftPin !== rightPin) {
       return leftPin - rightPin;
+    }
+    if (sort === "name") {
+      return compareByName(left, right);
+    }
+    if (sort === "recent") {
+      return compareByActivity(left, right);
     }
     const rank =
       DOT_STATUS_RANK[repositoryDotStatus(left, now)] -

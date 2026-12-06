@@ -24,6 +24,7 @@
         "decorations": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
+        "acceptFirstMouse": true,
         "resizable": true,
         "visible": true
       }

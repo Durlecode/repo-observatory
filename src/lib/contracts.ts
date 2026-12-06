@@ -126,10 +126,27 @@ export type FileChange = {
   deletions: number;
 };
 
+export type CommitInfo = {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  authoredAt: string;
+};
+
+export type RepositoryCommits = {
+  recent: CommitInfo[];
+  ahead: CommitInfo[];
+  behind: CommitInfo[];
+  aheadTruncated: boolean;
+  behindTruncated: boolean;
+};
+
 export type RepositoryDetail = {
   repository: RepositorySummary;
   files: FileChange[];
   refs: string[];
+  commits: RepositoryCommits;
 };
 
 export type DiffResult = {
@@ -142,18 +159,37 @@ export type DiffMode = "unstaged" | "staged" | "untracked" | "compare";
 
 export type Theme = "system" | "dark" | "light";
 
+export type RadarSort = "priority" | "recent" | "name";
+
+export type EditorPreference =
+  | "auto"
+  | "antigravity"
+  | "cursor"
+  | "zed"
+  | "vscode";
+
+export type InstalledEditor = {
+  id: Exclude<EditorPreference, "auto">;
+  name: string;
+  installed: boolean;
+};
+
 export type Settings = {
   root: string | null;
   showTrayIcon: boolean;
   activityThreshold: "1h" | "24h" | "7d";
   theme: Theme;
+  radarSort: RadarSort;
+  preferredEditor: EditorPreference;
+  /** Most recently used valid workspace roots, capped at 5 by Rust. */
+  recentRoots: string[];
   /** Folder names matched anywhere, or relative paths under the root. */
   excludedFolders: string[];
   /** Stable repository ids (20 lowercase hex), at most 100, in priority order. */
   pinnedRepos: string[];
 };
 
-export type SettingsPatch = Partial<Settings>;
+export type SettingsPatch = Partial<Omit<Settings, "recentRoots">>;
 
 export type HarnessKind = "omp";
 
