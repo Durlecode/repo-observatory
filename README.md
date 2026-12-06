@@ -124,6 +124,18 @@ The script is for screenshots, the README report sample, and manual exploration.
 
 ## Install (macOS Apple Silicon)
 
+### Homebrew (recommended)
+
+```bash
+# Desktop app + repo-observatory-cli linked in PATH
+brew install --cask --no-quarantine durlecode/tap/repo-observatory
+
+# Or headless CLI & MCP server only
+brew install durlecode/tap/repo-observatory-cli
+```
+
+Upgrade later with `brew upgrade --cask --no-quarantine durlecode/tap/repo-observatory` (or `brew upgrade durlecode/tap/repo-observatory-cli`). See [Durlecode/homebrew-tap](https://github.com/Durlecode/homebrew-tap).
+
 ### Prebuilt GitHub Releases
 
 Download the latest release from [GitHub Releases](https://github.com/Durlecode/repo-observatory/releases):
