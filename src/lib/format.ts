@@ -1,0 +1,257 @@
+import type { DiffMode, FileChange, RepositorySummary } from "@/lib/contracts";
+
+const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+const exactDateTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  timeZoneName: "short",
+});
+
+const relativeFormatter = new Intl.RelativeTimeFormat("en-US", {
+  numeric: "auto",
+});
+
+const shortDateFormatter = new Intl.DateTimeFormat("en-US", {
+  day: "numeric",
+  month: "short",
+});
+
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return dateTimeFormatter.format(date);
+}
+
+/** Exact local date with seconds and time zone, for tooltips; raw ISO is shown beside it. */
+export function formatExactDateTime(value: string | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return exactDateTimeFormatter.format(date);
+}
+
+export function formatRelativeTime(
+  value: string | null | undefined,
+  now = Date.now(),
+): string {
+  if (!value) {
+    return "never";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  const delta = date.getTime() - now;
+  const sign = delta < 0 ? -1 : 1;
+  const absoluteSeconds = Math.floor(Math.abs(delta) / 1000);
+  if (absoluteSeconds < 60) {
+    return relativeFormatter.format(sign * absoluteSeconds, "second");
+  }
+  const absoluteMinutes = Math.floor(absoluteSeconds / 60);
+  if (absoluteMinutes < 60) {
+    return relativeFormatter.format(sign * absoluteMinutes, "minute");
+  }
+  const absoluteHours = Math.floor(absoluteMinutes / 60);
+  if (absoluteHours < 24) {
+    return relativeFormatter.format(sign * absoluteHours, "hour");
+  }
+  const absoluteDays = Math.floor(absoluteHours / 24);
+  if (absoluteDays < 30) {
+    return relativeFormatter.format(sign * absoluteDays, "day");
+  }
+  return formatDateTime(value);
+}
+
+/**
+ * Compact radar age: `now`, `3m`, `21h`, `3d`, then a short local date such as
+ * `Oct 29`. Future timestamps clamp to `now`; the label never depends on an
+ * ellipsis for width.
+ */
+export function formatActivityAge(
+  value: string | null | undefined,
+  now = Date.now(),
+): string {
+  if (!value) {
+    return "—";
+  }
+  const date = new Date(value);
+  const timestamp = date.getTime();
+  if (Number.isNaN(timestamp)) {
+    return value;
+  }
+  const elapsedMs = Math.max(0, now - timestamp);
+  const seconds = Math.floor(elapsedMs / 1_000);
+  if (seconds < 60) {
+    return "now";
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  if (days < 7) {
+    return `${days}d`;
+  }
+  return shortDateFormatter.format(date);
+}
+
+export type VisibleLineDelta = {
+  additions: number | null;
+  deletions: number | null;
+};
+
+/**
+ * Hides each zero line-count independently so a one-sided change never renders
+ * `+0` or `−0`, and a zero/zero diff renders no delta at all.
+ */
+export function visibleLineDelta(
+  additions: number,
+  deletions: number,
+): VisibleLineDelta {
+  return {
+    additions: additions > 0 ? additions : null,
+    deletions: deletions > 0 ? deletions : null,
+  };
+}
+
+export function pluralize(
+  count: number,
+  singular: string,
+  plural = `${singular}s`,
+): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export type FileStatusMeta = {
+  label: string;
+  short: string;
+  className: string;
+};
+
+const FILE_STATUSES: Record<string, FileStatusMeta> = {
+  A: {
+    label: "Added",
+    short: "A",
+    className: "border-success/40 bg-success/10 text-success",
+  },
+  M: {
+    label: "Modified",
+    short: "M",
+    className: "border-warning/40 bg-warning/10 text-warning",
+  },
+  D: {
+    label: "Deleted",
+    short: "D",
+    className: "border-danger/40 bg-danger/10 text-danger",
+  },
+  R: {
+    label: "Renamed",
+    short: "R",
+    className: "border-info/40 bg-info/10 text-info",
+  },
+  C: {
+    label: "Copied",
+    short: "C",
+    className: "border-info/40 bg-info/10 text-info",
+  },
+  T: {
+    label: "Type changed",
+    short: "T",
+    className: "border-info/40 bg-info/10 text-info",
+  },
+  U: {
+    label: "Conflicted",
+    short: "U",
+    className: "border-danger/50 bg-danger/15 text-danger",
+  },
+  "??": {
+    label: "Untracked",
+    short: "?",
+    className: "border-border bg-muted/50 text-muted-foreground",
+  },
+};
+
+export function fileStatusMeta(status: string): FileStatusMeta {
+  return (
+    FILE_STATUSES[status] ?? {
+      label: status,
+      short: status.slice(0, 2),
+      className: "border-border bg-muted/50 text-muted-foreground",
+    }
+  );
+}
+
+export function filesForMode(
+  files: FileChange[],
+  mode: DiffMode,
+): FileChange[] {
+  switch (mode) {
+    case "staged":
+      return files.filter((file) => file.staged);
+    case "unstaged":
+      // Conflicted entries are surfaced in the working-tree list. Their diff
+      // is the working copy versus our side (--ours), labelled in the panel.
+      return files.filter((file) => file.unstaged || file.conflicted);
+    case "untracked":
+      return files.filter((file) => file.untracked);
+    case "compare":
+      return files.filter((file) => !file.untracked);
+  }
+}
+
+export function defaultModeFor(repository: RepositorySummary): DiffMode {
+  if (repository.conflicts > 0 || repository.unstaged > 0) {
+    return "unstaged";
+  }
+  if (repository.staged > 0) {
+    return "staged";
+  }
+  if (repository.untracked > 0) {
+    return "untracked";
+  }
+  return "unstaged";
+}
+
+export function firstPathForMode(
+  files: FileChange[],
+  mode: DiffMode,
+): string | null {
+  if (mode === "compare") {
+    return null;
+  }
+  return filesForMode(files, mode)[0]?.path ?? null;
+}
+
+/**
+ * Backend `unstaged` includes conflicted entries. Where conflicts are shown
+ * separately, display this non-conflict remainder to avoid implying that one
+ * file is two distinct changes.
+ */
+export function unstagedWithoutConflicts(
+  repository: RepositorySummary,
+): number {
+  return Math.max(0, repository.unstaged - repository.conflicts);
+}
+
+

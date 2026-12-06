@@ -1,0 +1,183 @@
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::contracts::Settings;
+use crate::fs_util::{read_bounded_utf8, write_atomic, BoundedRead};
+use crate::git;
+use crate::metadata;
+
+const SETTINGS_FILE: &str = "settings.json";
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+const MAX_PINNED_REPOS: usize = 100;
+
+const DEFAULT_WARNING: &str = "Stored settings are unreadable; defaults were used";
+const INVALID_ROOT_WARNING: &str = "Stored workspace root is invalid; it was cleared";
+const INVALID_EXCLUSIONS_WARNING: &str =
+    "Stored excluded folders were sanitized; invalid or duplicate entries were removed";
+const INVALID_PINS_WARNING: &str =
+    "Stored pinned repositories were sanitized; invalid or duplicate entries were removed";
+const PIN_LIMIT: &str = "Too many pinned repositories";
+const PIN_INVALID: &str = "Pinned repository ids are invalid";
+
+/// Validates a settings pin list. Pins are stable repository ids (20 lowercase hex characters),
+/// deduplicated in first-seen order before the limit is applied.
+pub fn validate_pinned_repos(values: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut pins = Vec::with_capacity(values.len().min(MAX_PINNED_REPOS));
+    let mut seen = HashSet::new();
+    for value in values {
+        if !git::is_repository_id(value) {
+            return Err(PIN_INVALID);
+        }
+        if seen.insert(value.as_str()) {
+            if pins.len() >= MAX_PINNED_REPOS {
+                return Err(PIN_LIMIT);
+            }
+            pins.push(value.clone());
+        }
+    }
+    Ok(pins)
+}
+
+pub(crate) fn sanitize_pinned_repos(values: &[String]) -> (Vec<String>, bool) {
+    let mut pins = Vec::with_capacity(values.len().min(MAX_PINNED_REPOS));
+    let mut seen = HashSet::new();
+    for value in values {
+        if !git::is_repository_id(value) || pins.len() >= MAX_PINNED_REPOS {
+            continue;
+        }
+        if seen.insert(value.as_str()) {
+            pins.push(value.clone());
+        }
+    }
+    let changed = pins.as_slice() != values;
+    (pins, changed)
+}
+
+pub struct SettingsStore {
+    directory: PathBuf,
+    file: PathBuf,
+}
+
+impl SettingsStore {
+    pub fn new(directory: impl Into<PathBuf>) -> Self {
+        let directory = directory.into();
+        let file = directory.join(SETTINGS_FILE);
+        Self { directory, file }
+    }
+
+    /// A missing settings file is a normal first run and selects the conventional projects folder
+    /// when it exists. A present file is authoritative even when it explicitly clears the root.
+    pub fn load(&self) -> (Settings, Vec<String>) {
+        let mut warnings = Vec::new();
+        let text = match read_bounded_utf8(&self.file, MAX_SETTINGS_BYTES) {
+            BoundedRead::Missing => return (first_run_defaults(), warnings),
+            BoundedRead::Text(text) => text,
+            BoundedRead::NotRegular | BoundedRead::TooLarge | BoundedRead::Unreadable => {
+                warnings.push(DEFAULT_WARNING.to_string());
+                return (Settings::default(), warnings);
+            }
+        };
+        let mut settings = match serde_json::from_str::<Settings>(&text) {
+            Ok(settings) => settings,
+            Err(_) => {
+                warnings.push(DEFAULT_WARNING.to_string());
+                return (Settings::default(), warnings);
+            }
+        };
+
+        if let Some(root) = settings.root.as_deref() {
+            match validate_stored_root(root) {
+                Some(valid) => settings.root = Some(valid),
+                None => {
+                    settings.root = None;
+                    warnings.push(INVALID_ROOT_WARNING.to_string());
+                }
+            }
+        }
+        let (excluded, exclusions_changed) =
+            metadata::sanitize_excluded_folders(&settings.excluded_folders);
+        if exclusions_changed {
+            settings.excluded_folders = excluded;
+            warnings.push(INVALID_EXCLUSIONS_WARNING.to_string());
+        }
+        let (pins, pins_changed) = sanitize_pinned_repos(&settings.pinned_repos);
+        if pins_changed {
+            settings.pinned_repos = pins;
+            warnings.push(INVALID_PINS_WARNING.to_string());
+        }
+        (settings, warnings)
+    }
+
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        let mut payload = serde_json::to_string(settings).map_err(io::Error::other)?;
+        payload.push('\n');
+        write_atomic(&self.directory, &self.file, payload.as_bytes())
+    }
+}
+
+fn first_run_defaults() -> Settings {
+    let mut settings = Settings::default();
+    settings.root = default_root_from(std::env::var_os("HOME").as_deref());
+    settings
+}
+
+/// The conventional `~/Projects` folder is only a first-run default; an explicit stored root,
+/// including an explicitly empty one, always wins over it.
+fn default_root_from(home: Option<&OsStr>) -> Option<String> {
+    let home = home.filter(|value| !value.is_empty())?;
+    let candidate = PathBuf::from(home).join("Projects");
+    if !candidate.is_dir() {
+        return None;
+    }
+    fs::canonicalize(candidate)
+        .ok()
+        .filter(|path| path.is_dir())
+        .and_then(|path| path.to_str().map(ToString::to_string))
+}
+
+fn validate_stored_root(root: &str) -> Option<String> {
+    if root.is_empty()
+        || root.len() > 4_096
+        || root.contains('\0')
+        || !Path::new(root).is_absolute()
+    {
+        return None;
+    }
+    let canonical = fs::canonicalize(root).ok()?;
+    if !canonical.is_dir() {
+        return None;
+    }
+    canonical.to_str().map(ToString::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_run_root_uses_existing_home_projects() {
+        let home = tempfile::TempDir::new().unwrap();
+        let projects = home.path().join("Projects");
+        fs::create_dir_all(&projects).unwrap();
+        let expected = fs::canonicalize(projects).unwrap();
+        assert_eq!(
+            default_root_from(Some(home.path().as_os_str())),
+            Some(expected.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn first_run_root_is_none_when_home_projects_is_missing() {
+        let home = tempfile::TempDir::new().unwrap();
+        assert_eq!(default_root_from(Some(home.path().as_os_str())), None);
+    }
+
+    #[test]
+    fn first_run_root_is_none_when_home_is_unset_or_empty() {
+        assert_eq!(default_root_from(None), None);
+        assert_eq!(default_root_from(Some(OsStr::new(""))), None);
+    }
+}

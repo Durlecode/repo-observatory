@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+src-tauri/target/
+.next/
+out/
+*.tsbuildinfo
+
+# Local runtime state (never commit selected paths or tokens)
+.local/
+.repo-observatory/
+*.local.json
+
+# Logs and OS noise
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+
+# Server-only environment files may hold legacy credentials; never commit them
+.env
+.env.*
+!.env.example

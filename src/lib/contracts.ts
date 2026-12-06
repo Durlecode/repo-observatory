@@ -1,0 +1,208 @@
+/**
+ * Shared contract between the native Rust engine and the Vite frontend.
+ * Rust serializes these structures with `#[serde(rename_all = "camelCase")]`.
+ * IPC rejections are user-safe strings, never raw Git output.
+ */
+
+export type WorkspaceSnapshot = {
+  /**
+   * Strictly increasing revision assigned by the native engine to every
+   * committed full scan, clear or affected-repository update. The frontend
+   * accepts only strictly newer revisions, so delayed replies and events
+   * cannot roll the workspace back.
+   */
+  revision: number;
+  root: string | null;
+  repositories: RepositorySummary[];
+  warnings: string[];
+  scannedAt: string | null;
+};
+
+/**
+ * Locally observed Git state for a repository. Every timestamp is the instant
+ * this application observed the state, never a commit, author or file date.
+ */
+export type RepositoryActivity = {
+  /** First completed inspection that established this repository's baseline. */
+  firstObservedAt: string;
+  /**
+   * Last completed inspection of this repository (initial scan, root rescan,
+   * detail request, or a detected-change refresh). Fingerprint probes that
+   * confirm an unchanged state do not update it, so it is not a heartbeat.
+   */
+  lastObservedAt: string;
+  /** Observation that first saw a different Git state; null until a change is observed. */
+  lastChangedAt: string | null;
+};
+
+/**
+ * Best-effort estimate of when the files currently in the Git diff were last
+ * modified. Only Git-reported paths are examined; file contents and history
+ * are never verified.
+ */
+export type LocalModificationEstimate = {
+  /** Newest acceptable working-tree mtime among currently changed files, as UTC ISO. */
+  at: string;
+  /** True when some paths were skipped, future-dated or beyond the inspection budget. */
+  partial: boolean;
+};
+
+/** One entry of `git worktree list --porcelain`. */
+export type WorktreeInfo = {
+  path: string;
+  /** Checked-out branch, or null for a detached worktree. */
+  branch: string | null;
+  /** Full commit id reported for the worktree. */
+  head: string;
+  isMain: boolean;
+  isBare: boolean;
+  isDetached: boolean;
+};
+
+export type RepositoryHygiene = {
+  /** The repository's default branch is still `master`. */
+  usesLegacyMaster: boolean;
+  /** The checked-out branch is behind its configured upstream. */
+  behindUpstream: boolean;
+  /** The main worktree is on a detached HEAD. */
+  hasDetachedHead: boolean;
+  /** Local status suggests a fast-forward is possible; never a merge authorization. */
+  canFastForward: boolean;
+  /** An AGENTS.md file exists at the repository root. */
+  hasAgentsDoc: boolean;
+};
+
+export type RepositorySummary = {
+  id: string;
+  name: string;
+  path: string;
+  /** Checked-out branch, or the detached label (`HEAD`). */
+  branch: string;
+  isAgentBranch: boolean;
+  isWorktree: boolean;
+  worktrees: WorktreeInfo[];
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicts: number;
+  additions: number;
+  deletions: number;
+  lastFetch: string | null;
+  error?: string;
+  /**
+   * Observed Git activity, or null when the repository has no reliable
+   * observation (inspection failure, unreachable repository, pending first
+   * observation).
+   */
+  activity: RepositoryActivity | null;
+  /**
+   * Estimated local modification date of the files currently in the diff, or
+   * null when the repository is clean, failed to inspect, or only reports
+   * deleted paths.
+   */
+  localModificationEstimate: LocalModificationEstimate | null;
+  /** Explicit non-fatal limits: approximate untracked counts, capped refs, etc. */
+  warnings?: string[];
+  /** Local hygiene flags observed with the same status pass. */
+  hygiene: RepositoryHygiene;
+};
+
+export type FileChange = {
+  path: string;
+  previousPath?: string;
+  /**
+   * Single Git status letter: A added, M modified, D deleted, R renamed,
+   * C copied, T type changed, U conflicted, `??` untracked.
+   */
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+  additions: number;
+  deletions: number;
+};
+
+export type RepositoryDetail = {
+  repository: RepositorySummary;
+  files: FileChange[];
+  refs: string[];
+};
+
+export type DiffResult = {
+  patch: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export type DiffMode = "unstaged" | "staged" | "untracked" | "compare";
+
+export type Theme = "system" | "dark" | "light";
+
+export type Settings = {
+  root: string | null;
+  showTrayIcon: boolean;
+  activityThreshold: "1h" | "24h" | "7d";
+  theme: Theme;
+  /** Folder names matched anywhere, or relative paths under the root. */
+  excludedFolders: string[];
+  /** Stable repository ids (20 lowercase hex), at most 100, in priority order. */
+  pinnedRepos: string[];
+};
+
+export type SettingsPatch = Partial<Settings>;
+
+export type HarnessKind = "omp";
+
+export type PlaybookId =
+  | "free_session"
+  | "realign_branches"
+  | "migrate_master_to_main"
+  | "audit_changes"
+  | "prepare_commit_mr";
+
+export type AgentState = "working" | "idle" | "unknown";
+
+export type ActiveAgentSession = {
+  repositoryId: string;
+  harness: HarnessKind;
+  blockId: number;
+  tabName: string;
+  title: string;
+  state: AgentState;
+};
+
+/** Payload of `observatory:agents-updated`. */
+export type ActiveAgents = {
+  ternAvailable: boolean;
+  sessions: ActiveAgentSession[];
+};
+
+export type LaunchPlaybookRequest = {
+  repositoryId: string;
+  playbook: PlaybookId;
+  harness?: HarnessKind;
+  customPrompt?: string;
+};
+
+/** Payload of `observatory:watcher-status`. */
+export type WatcherStatus = {
+  active: boolean;
+  watchingRoot: string | null;
+  lastEventAt: string | null;
+  error: string | null;
+};
+
+/** Payload of `observatory:repo-updated`. */
+export type RepositoryUpdateEvent = {
+  repository: RepositorySummary;
+  reason: "fsevents";
+};
+
+/** Payload of `observatory:select-repo` emitted by the tray menu. */
+export type SelectRepositoryEvent = {
+  id: string;
+};

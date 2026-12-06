@@ -1,0 +1,1001 @@
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+pub const MAX_SCAN_DEPTH: usize = 12;
+pub const MAX_VISITED_DIRECTORIES: usize = 800;
+pub const MAX_ENTRIES_PER_DIRECTORY: usize = 500;
+pub const MAX_REPOSITORIES: usize = 100;
+const MAX_EXCLUDED_FOLDERS: usize = 50;
+const MAX_EXCLUDED_FOLDER_LEN: usize = 256;
+
+const EXCLUDED_FOLDER_INVALID: &str =
+    "Excluded folders must be relative paths without empty, '.' or '..' components";
+const EXCLUDED_FOLDER_LIMIT: &str = "Too many excluded folders";
+
+/// Validates a settings exclusion list. Duplicates collapse to their first occurrence, and the
+/// limit applies after deduplication.
+pub fn validate_excluded_folders(values: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut folders = Vec::with_capacity(values.len().min(MAX_EXCLUDED_FOLDERS));
+    let mut seen = HashSet::new();
+    for value in values {
+        if !valid_excluded_folder(value) {
+            return Err(EXCLUDED_FOLDER_INVALID);
+        }
+        if seen.insert(value.as_str()) {
+            folders.push(value.clone());
+        }
+    }
+    if folders.len() > MAX_EXCLUDED_FOLDERS {
+        return Err(EXCLUDED_FOLDER_LIMIT);
+    }
+    Ok(folders)
+}
+
+fn valid_excluded_folder(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= MAX_EXCLUDED_FOLDER_LEN
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+        && value
+            .split('/')
+            .all(|component| !component.is_empty() && component != "." && component != "..")
+}
+
+/// Drops invalid or redundant stored entries while preserving every valid one.
+pub(crate) fn sanitize_excluded_folders(values: &[String]) -> (Vec<String>, bool) {
+    let mut folders = Vec::with_capacity(values.len().min(MAX_EXCLUDED_FOLDERS));
+    let mut seen = HashSet::new();
+    for value in values {
+        if !valid_excluded_folder(value) || folders.len() >= MAX_EXCLUDED_FOLDERS {
+            continue;
+        }
+        if seen.insert(value.as_str()) {
+            folders.push(value.clone());
+        }
+    }
+    let changed = folders.as_slice() != values;
+    (folders, changed)
+}
+
+/// A settings exclusion set. A single-component entry matches every directory with that name
+/// below the root (never the root itself); a multi-component entry matches that path relative to
+/// the root and every path below it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExcludedFolders {
+    names: HashSet<String>,
+    paths: Vec<Vec<String>>,
+}
+
+impl ExcludedFolders {
+    pub fn from_values(values: &[String]) -> Self {
+        let (values, _) = sanitize_excluded_folders(values);
+        let mut names = HashSet::new();
+        let mut paths = Vec::new();
+        for value in values {
+            if value.contains('/') {
+                paths.push(value.split('/').map(ToString::to_string).collect());
+            } else {
+                names.insert(value);
+            }
+        }
+        Self { names, paths }
+    }
+
+    pub fn matches_path(&self, root: &Path, path: &Path) -> bool {
+        if self.names.is_empty() && self.paths.is_empty() {
+            return false;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            return false;
+        };
+        let Some(components) = relative_components(relative) else {
+            return false;
+        };
+        if components.is_empty() {
+            return false;
+        }
+        self.matches_components(&components)
+    }
+
+    /// Watcher event paths are not known directories: a matching ancestor is a folder by
+    /// construction, but a matching leaf is excluded only when it is currently a directory. A
+    /// file with the same name, or a deleted entry whose type is unknown, stays routable.
+    pub fn matches_event_path(&self, root: &Path, path: &Path) -> bool {
+        if self.names.is_empty() && self.paths.is_empty() {
+            return false;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            return false;
+        };
+        let Some(components) = relative_components(relative) else {
+            return false;
+        };
+        let Some((_, ancestors)) = components.split_last() else {
+            return false;
+        };
+        if self.matches_components(ancestors) {
+            return true;
+        }
+        if !self.matches_components(&components) {
+            return false;
+        }
+        fs::symlink_metadata(path)
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false)
+    }
+
+    fn matches_components(&self, components: &[&OsStr]) -> bool {
+        if components
+            .iter()
+            .any(|name| name.to_str().is_some_and(|name| self.names.contains(name)))
+        {
+            return true;
+        }
+        self.paths.iter().any(|rule| {
+            components.len() >= rule.len()
+                && rule
+                    .iter()
+                    .zip(components)
+                    .all(|(segment, component)| *component == OsStr::new(segment))
+        })
+    }
+}
+
+fn relative_components(relative: &Path) -> Option<Vec<&OsStr>> {
+    let mut components: Vec<&OsStr> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => components.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(components)
+}
+
+/// Normalizes a path without touching the filesystem so a lexical exclusion still applies when a
+/// worktree registration path contains `..` or reaches its target through a symlink.
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => normalized.push(name),
+        }
+    }
+    Some(normalized)
+}
+
+const MAX_GIT_MARKER_BYTES: u64 = 8 * 1024;
+const MAX_ALTERNATES_DEPTH: usize = 4;
+const MAX_OBJECT_SCAN_ENTRIES: usize = 32_768;
+const MAX_REF_SCAN_ENTRIES: usize = 4_096;
+const MAX_METADATA_SCAN_DEPTH: usize = 8;
+const MAX_SPLIT_INDEX_ENTRIES: usize = 1_024;
+const MAX_STATUS_DIRECTORIES: usize = 8_192;
+const MAX_STATUS_ENTRIES: usize = 65_536;
+const MAX_STATUS_NESTED_REPOSITORIES: usize = 100;
+const MAX_STATUS_DEPTH: usize = 64;
+
+const STATUS_SCAN_ERROR: &str = "Git status unavailable: could not validate the working tree";
+const STATUS_SCAN_LIMIT: &str = "Git status unavailable: nested repository preflight limit reached";
+const STATUS_UNSAFE_MARKER: &str = "Git status unavailable: unsafe nested Git metadata";
+
+const SKIPPED_DIRECTORIES: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".next",
+    ".turbo",
+    ".cache",
+    "dist",
+    "build",
+    "out",
+    "target",
+    "vendor",
+    "coverage",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pnpm-store",
+    ".local",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitMetadata {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    /// True when `.git` is a file (or a symlink to a file) pointing into a linked worktree gitdir.
+    pub is_worktree: bool,
+    pub(crate) workspace_root: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct Discovery {
+    pub paths: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+    pub metadata: BTreeMap<PathBuf, GitMetadata>,
+}
+
+pub fn is_contained(root: &Path, target: &Path) -> bool {
+    target == root || target.starts_with(root)
+}
+
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+enum MarkerRead {
+    Absent,
+    Unsafe,
+    Text(String),
+}
+
+/// Reads a small metadata file only when its canonical target is inside the scanned root.
+fn read_contained_marker(file: &Path, root: &Path) -> MarkerRead {
+    let info = match fs::symlink_metadata(file) {
+        Ok(info) => info,
+        Err(error) if is_missing(&error) => return MarkerRead::Absent,
+        Err(_) => return MarkerRead::Unsafe,
+    };
+    if !info.is_file() && !info.file_type().is_symlink() {
+        return MarkerRead::Unsafe;
+    }
+    let target = match fs::canonicalize(file) {
+        Ok(target) => target,
+        Err(_) => return MarkerRead::Unsafe,
+    };
+    if !is_contained(root, &target) {
+        return MarkerRead::Unsafe;
+    }
+    let metadata = match fs::metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(_) => return MarkerRead::Unsafe,
+    };
+    if !metadata.is_file() || metadata.len() > MAX_GIT_MARKER_BYTES {
+        return MarkerRead::Unsafe;
+    }
+    match fs::read_to_string(&target) {
+        Ok(text) => MarkerRead::Text(text),
+        Err(_) => MarkerRead::Unsafe,
+    }
+}
+
+fn resolve_metadata_directory(base: &Path, raw: &str, root: &Path) -> Option<PathBuf> {
+    // Git strips trailing CR/LF, not spaces, when reading either kind of marker.
+    let raw = raw.trim_end_matches(['\r', '\n']);
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let target = fs::canonicalize(base.join(raw)).ok()?;
+    (is_contained(root, &target) && target.is_dir()).then_some(target)
+}
+
+fn resolve_common_directory(git_dir: &Path, root: &Path) -> Option<PathBuf> {
+    match read_contained_marker(&git_dir.join("commondir"), root) {
+        MarkerRead::Absent => Some(git_dir.to_path_buf()),
+        MarkerRead::Unsafe => None,
+        MarkerRead::Text(text) => resolve_metadata_directory(git_dir, &text, root),
+    }
+}
+
+/// Walks a metadata tree, counting entries before memory can grow, and rejects any symlink that
+/// resolves outside the expected Git boundary. Depth and total entries are bounded.
+fn validate_contained_tree(
+    path: &Path,
+    boundary: &Path,
+    budget: &mut usize,
+    depth: usize,
+    visited: &mut HashSet<PathBuf>,
+) -> bool {
+    if depth > MAX_METADATA_SCAN_DEPTH {
+        return false;
+    }
+    let info = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(error) if is_missing(&error) => return true,
+        Err(_) => return false,
+    };
+    let current = if info.file_type().is_symlink() {
+        let target = match fs::canonicalize(path) {
+            Ok(target) => target,
+            Err(_) => return false,
+        };
+        if !is_contained(boundary, &target) {
+            return false;
+        }
+        target
+    } else {
+        if !is_contained(boundary, path) {
+            return false;
+        }
+        path.to_path_buf()
+    };
+    let info = match fs::metadata(&current) {
+        Ok(info) => info,
+        Err(_) => return false,
+    };
+    if !info.is_dir() {
+        return true;
+    }
+    if !visited.insert(current.clone()) {
+        return true;
+    }
+    let entries = match fs::read_dir(&current) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    for entry in entries {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => return false,
+        };
+        if !validate_contained_tree(&entry.path(), boundary, budget, depth + 1, visited) {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_contained_metadata_path(path: &Path, boundary: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => match fs::canonicalize(path) {
+            Ok(target) => is_contained(boundary, &target),
+            Err(_) => false,
+        },
+        Err(error) if is_missing(&error) => true,
+        Err(_) => false,
+    }
+}
+
+/// Split-index layouts make Git rewrite/freshen the shared index even during read-only
+/// inspection, so they are rejected from the marker instead of after Git reads the index.
+fn has_split_index(git_dir: &Path, common_dir: &Path) -> bool {
+    let mut directories = vec![git_dir.to_path_buf()];
+    if common_dir != git_dir {
+        directories.push(common_dir.to_path_buf());
+    }
+    for directory in directories {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if is_missing(&error) => continue,
+            Err(_) => return true,
+        };
+        let mut count = 0_usize;
+        for entry in entries {
+            if count >= MAX_SPLIT_INDEX_ENTRIES {
+                return true;
+            }
+            count += 1;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => return true,
+            };
+            let name = entry.file_name();
+            let prefix = b"sharedindex.";
+            if name
+                .as_encoded_bytes()
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_object_directory(
+    objects_dir: &Path,
+    root: &Path,
+    visited: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_ALTERNATES_DEPTH {
+        return false;
+    }
+    let real = match fs::canonicalize(objects_dir) {
+        Ok(real) => real,
+        Err(_) => return false,
+    };
+    if !is_contained(root, &real) {
+        return false;
+    }
+    match fs::metadata(&real) {
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return false,
+    }
+    if !visited.insert(real.clone()) {
+        return true;
+    }
+
+    let mut budget = MAX_OBJECT_SCAN_ENTRIES;
+    let mut tree_visited = HashSet::new();
+    if !validate_contained_tree(&real, root, &mut budget, 0, &mut tree_visited) {
+        return false;
+    }
+
+    match read_contained_marker(&real.join("info/alternates"), root) {
+        MarkerRead::Unsafe => return false,
+        MarkerRead::Absent => {}
+        MarkerRead::Text(text) => {
+            for line in text.lines() {
+                let value = line.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                let target_path = if Path::new(value).is_absolute() {
+                    PathBuf::from(value)
+                } else {
+                    real.join(value)
+                };
+                let target = match fs::canonicalize(target_path) {
+                    Ok(target) => target,
+                    Err(_) => return false,
+                };
+                if !is_contained(root, &target) {
+                    return false;
+                }
+                if !validate_object_directory(&target, root, visited, depth + 1) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool)> {
+    let marker = directory.join(".git");
+    let marker_info = fs::symlink_metadata(&marker).ok()?;
+
+    let mut marker_path = marker;
+    let mut marker_info = marker_info;
+    if marker_info.file_type().is_symlink() {
+        marker_path = fs::canonicalize(&marker_path).ok()?;
+        if !is_contained(root, &marker_path) {
+            return None;
+        }
+        marker_info = fs::metadata(&marker_path).ok()?;
+    }
+
+    if marker_info.is_dir() {
+        let git_dir = fs::canonicalize(marker_path).ok()?;
+        is_contained(root, &git_dir).then_some((git_dir, false))
+    } else if marker_info.is_file() {
+        let MarkerRead::Text(text) = read_contained_marker(&marker_path, root) else {
+            return None;
+        };
+        let raw = text.strip_prefix("gitdir: ")?;
+        resolve_metadata_directory(directory, raw, root).map(|path| (path, true))
+    } else {
+        None
+    }
+}
+
+/// Validates the `.git` marker, worktree gitdir, commondir, object directory, object symlinks and
+/// alternates against the selected root. Any unsafe metadata fails closed.
+pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<GitMetadata> {
+    let directory = fs::canonicalize(directory).ok()?;
+    if !is_contained(root, &directory) {
+        return None;
+    }
+    let (git_dir, marker_is_file) = resolve_git_directory(&directory, root)?;
+
+    let common_dir = resolve_common_directory(&git_dir, root)?;
+    // A linked worktree's gitdir is distinct from its commondir. A submodule or a plain gitdir
+    // file has no commondir redirection and must not be labelled as a worktree.
+    let is_worktree = marker_is_file && common_dir != git_dir;
+
+    if has_split_index(&git_dir, &common_dir) {
+        return None;
+    }
+
+    let key_files = [
+        (git_dir.join("HEAD"), git_dir.as_path()),
+        (git_dir.join("index"), git_dir.as_path()),
+        (git_dir.join("config.worktree"), git_dir.as_path()),
+        (common_dir.join("config"), common_dir.as_path()),
+        (common_dir.join("packed-refs"), common_dir.as_path()),
+        (common_dir.join("FETCH_HEAD"), common_dir.as_path()),
+        (
+            common_dir.join("info").join("attributes"),
+            common_dir.as_path(),
+        ),
+        (
+            common_dir.join("info").join("exclude"),
+            common_dir.as_path(),
+        ),
+    ];
+    if key_files
+        .iter()
+        .any(|(path, boundary)| !validate_contained_metadata_path(path, boundary))
+    {
+        return None;
+    }
+    for (tree, boundary, budget) in [
+        (
+            common_dir.join("refs"),
+            common_dir.as_path(),
+            MAX_REF_SCAN_ENTRIES,
+        ),
+        (
+            common_dir.join("logs"),
+            common_dir.as_path(),
+            MAX_REF_SCAN_ENTRIES,
+        ),
+        (
+            common_dir.join("worktrees"),
+            common_dir.as_path(),
+            MAX_REF_SCAN_ENTRIES,
+        ),
+    ] {
+        let mut remaining = budget;
+        let mut tree_visited = HashSet::new();
+        if !validate_contained_tree(&tree, boundary, &mut remaining, 0, &mut tree_visited) {
+            return None;
+        }
+    }
+
+    let mut visited = HashSet::new();
+    if !validate_object_directory(&common_dir.join("objects"), root, &mut visited, 0) {
+        return None;
+    }
+    if common_dir != git_dir && fs::symlink_metadata(git_dir.join("objects")).is_ok() {
+        if !validate_object_directory(&git_dir.join("objects"), root, &mut visited, 0) {
+            return None;
+        }
+    }
+
+    Some(GitMetadata {
+        git_dir,
+        common_dir,
+        is_worktree,
+        workspace_root: root.to_path_buf(),
+    })
+}
+
+const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;
+
+#[derive(Default)]
+struct SimpleGitIgnore {
+    root_dirs: HashSet<String>,
+    any_dirs: HashSet<String>,
+}
+
+impl SimpleGitIgnore {
+    /// Parses simple, non-negated directory ignore rules from `.gitignore` (and `.git/info/exclude`
+    /// when local). Any wildcard negation disables skipping to stay fail-closed.
+    fn load(repo: &Path, root: &Path) -> Self {
+        let mut texts = Vec::new();
+        for candidate in [
+            repo.join(".gitignore"),
+            repo.join(".git").join("info").join("exclude"),
+        ] {
+            if let Some(text) = read_small_contained_file(&candidate, root, MAX_GITIGNORE_BYTES) {
+                texts.push(text);
+            }
+        }
+        let mut root_dirs = HashSet::new();
+        let mut any_dirs = HashSet::new();
+        let mut negated_names = HashSet::new();
+
+        for text in &texts {
+            for raw_line in text.lines() {
+                let line = raw_line.trim_end_matches('\r');
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some(negated) = line.strip_prefix('!') {
+                    if negated.contains('*') || negated.contains('?') || negated.contains('[') {
+                        return Self::default();
+                    }
+                    let trimmed = negated.trim().trim_start_matches('/').trim_end_matches('/');
+                    if let Some(first) = trimmed.split('/').next() {
+                        if !first.is_empty() {
+                            negated_names.insert(first.to_string());
+                        }
+                    }
+                    continue;
+                }
+                if line.contains('*')
+                    || line.contains('?')
+                    || line.contains('[')
+                    || line.contains('\\')
+                {
+                    continue;
+                }
+                let trimmed = line.trim();
+                let (root_only, rest) = match trimmed.strip_prefix('/') {
+                    Some(rest) => (true, rest),
+                    None => (false, trimmed),
+                };
+                let name = rest.trim_end_matches('/');
+                if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                    continue;
+                }
+                if root_only {
+                    root_dirs.insert(name.to_string());
+                } else {
+                    any_dirs.insert(name.to_string());
+                }
+            }
+        }
+
+        for name in &negated_names {
+            root_dirs.remove(name);
+            any_dirs.remove(name);
+        }
+
+        Self {
+            root_dirs,
+            any_dirs,
+        }
+    }
+
+    fn is_ignored_dir(&self, name: &str, depth: usize) -> bool {
+        self.any_dirs.contains(name) || (depth == 0 && self.root_dirs.contains(name))
+    }
+}
+
+fn read_small_contained_file(path: &Path, root: &Path, max_bytes: u64) -> Option<String> {
+    let info = fs::symlink_metadata(path).ok()?;
+    if !info.file_type().is_file() && !info.file_type().is_symlink() {
+        return None;
+    }
+    let canonical = fs::canonicalize(path).ok()?;
+    if !is_contained(root, &canonical) {
+        return None;
+    }
+    let target = fs::metadata(&canonical).ok()?;
+    if !target.is_file() || target.len() > max_bytes {
+        return None;
+    }
+    fs::read_to_string(&canonical).ok()
+}
+
+/// Unlike discovery, Git status can consider hidden and ignored-by-Observatory folders. It checks
+/// nested gitfiles and their HEAD, objects and refs before deciding how to report a directory.
+/// Directories ignored by simple non-negated `.gitignore` rules are skipped because `git status`
+/// without `--ignored` never descends into them for untracked files.
+pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'static str> {
+    let repo = fs::canonicalize(repo).map_err(|_| STATUS_SCAN_ERROR)?;
+    if !is_contained(root, &repo) {
+        return Err(STATUS_SCAN_ERROR);
+    }
+
+    let gitignore = SimpleGitIgnore::load(&repo, root);
+    let mut pending = vec![(repo, 0)];
+    let mut directories = 1;
+    let mut entries = 0;
+    let mut markers = 0;
+    while let Some((directory, depth)) = pending.pop() {
+        if depth != 0 {
+            match fs::symlink_metadata(directory.join(".git")) {
+                Ok(_) => {
+                    if markers == MAX_STATUS_NESTED_REPOSITORIES {
+                        return Err(STATUS_SCAN_LIMIT);
+                    }
+                    markers += 1;
+                    let (git_dir, _) =
+                        resolve_git_directory(&directory, root).ok_or(STATUS_UNSAFE_MARKER)?;
+                    let common_dir =
+                        resolve_common_directory(&git_dir, root).ok_or(STATUS_UNSAFE_MARKER)?;
+                    if !validate_contained_metadata_path(&git_dir.join("HEAD"), &git_dir)
+                        || !validate_contained_metadata_path(&common_dir.join("objects"), root)
+                        || !validate_contained_metadata_path(&common_dir.join("refs"), &common_dir)
+                    {
+                        return Err(STATUS_UNSAFE_MARKER);
+                    }
+                    let mut tree_budget = MAX_REF_SCAN_ENTRIES;
+                    let mut tree_visited = HashSet::new();
+                    if !validate_contained_tree(
+                        &common_dir.join("refs"),
+                        &common_dir,
+                        &mut tree_budget,
+                        0,
+                        &mut tree_visited,
+                    ) {
+                        return Err(STATUS_UNSAFE_MARKER);
+                    }
+                    let mut object_visited = HashSet::new();
+                    if !validate_object_directory(
+                        &common_dir.join("objects"),
+                        root,
+                        &mut object_visited,
+                        0,
+                    ) {
+                        return Err(STATUS_UNSAFE_MARKER);
+                    }
+                }
+                Err(error) if is_missing(&error) => {}
+                Err(_) => return Err(STATUS_SCAN_ERROR),
+            }
+        }
+
+        for entry in fs::read_dir(&directory).map_err(|_| STATUS_SCAN_ERROR)? {
+            if entries == MAX_STATUS_ENTRIES {
+                return Err(STATUS_SCAN_LIMIT);
+            }
+            entries += 1;
+            let entry = entry.map_err(|_| STATUS_SCAN_ERROR)?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // DirEntry::file_type does not follow directory symlinks.
+            if name == ".git"
+                || !entry.file_type().map_err(|_| STATUS_SCAN_ERROR)?.is_dir()
+                || gitignore.is_ignored_dir(&name, depth)
+            {
+                continue;
+            }
+            if depth == MAX_STATUS_DEPTH || directories == MAX_STATUS_DIRECTORIES {
+                return Err(STATUS_SCAN_LIMIT);
+            }
+            directories += 1;
+            pending.push((entry.path(), depth + 1));
+        }
+    }
+    Ok(())
+}
+
+fn is_git_repository(directory: &Path) -> bool {
+    fs::symlink_metadata(directory.join(".git")).is_ok()
+}
+
+struct Builder<'a> {
+    root: &'a Path,
+    excluded: &'a ExcludedFolders,
+    found: BTreeMap<PathBuf, GitMetadata>,
+    warnings: Vec<String>,
+    visited: usize,
+    repository_limit_warned: bool,
+    directory_limit_warned: bool,
+    entry_limit_warned: bool,
+    depth_limit_warned: bool,
+}
+
+impl Builder<'_> {
+    fn add_repository(&mut self, candidate: &Path) -> Option<GitMetadata> {
+        // A registration path can reach its target through a symlink. Apply the exclusion to the
+        // lexical candidate first so a visible target cannot hide an excluded registration path.
+        let lexical = normalize_lexical(candidate).unwrap_or_else(|| candidate.to_path_buf());
+        if self.excluded.matches_path(self.root, &lexical) {
+            return None;
+        }
+        let canonical = match fs::canonicalize(candidate) {
+            Ok(canonical) => canonical,
+            Err(_) => {
+                self.warnings.push(format!(
+                    "Could not resolve {}; skipped",
+                    candidate.display()
+                ));
+                return None;
+            }
+        };
+        if let Some(existing) = self.found.get(&canonical) {
+            return Some(existing.clone());
+        }
+        if self.found.len() >= MAX_REPOSITORIES {
+            if !self.repository_limit_warned {
+                self.warnings.push(format!(
+                    "Repository limit reached ({MAX_REPOSITORIES}); some repositories were skipped"
+                ));
+                self.repository_limit_warned = true;
+            }
+            return None;
+        }
+        if !is_contained(self.root, &canonical) {
+            self.warnings.push(format!(
+                "Skipped {}: it resolves outside the selected folder",
+                display_name(candidate)
+            ));
+            return None;
+        }
+        if self.excluded.matches_path(self.root, &canonical) {
+            return None;
+        }
+        if canonical.to_str().is_none() {
+            self.warnings.push(format!(
+                "Skipped {}: path is not valid UTF-8",
+                display_name(candidate)
+            ));
+            return None;
+        }
+        let metadata = match validate_repository_metadata(&canonical, self.root) {
+            Some(metadata) => metadata,
+            None => {
+                self.warnings.push(format!(
+                    "Skipped {}: Git metadata resolves outside the selected folder",
+                    display_name(candidate)
+                ));
+                return None;
+            }
+        };
+        self.found.insert(canonical, metadata.clone());
+        Some(metadata)
+    }
+
+    /// Discovers linked worktrees registered in `<common_dir>/worktrees/*/gitdir` without
+    /// traversing source trees inside an already-discovered repository.
+    fn add_linked_worktrees(&mut self, common_dir: &Path) {
+        let worktrees_dir = common_dir.join("worktrees");
+        let Ok(entries) = fs::read_dir(&worktrees_dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for (enumerated, entry) in entries.enumerate() {
+            if enumerated >= MAX_ENTRIES_PER_DIRECTORY {
+                break;
+            }
+            if let Ok(entry) = entry {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+
+        for entry_path in paths {
+            let MarkerRead::Text(raw) =
+                read_contained_marker(&entry_path.join("gitdir"), self.root)
+            else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let marker = if Path::new(trimmed).is_absolute() {
+                PathBuf::from(trimmed)
+            } else {
+                entry_path.join(trimmed)
+            };
+            let Some(worktree_dir) = marker.parent() else {
+                continue;
+            };
+            if is_git_repository(worktree_dir) {
+                self.add_repository(worktree_dir);
+            }
+        }
+    }
+
+    fn walk(&mut self, root: &Path) {
+        let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+        queue.push_back((root.to_path_buf(), 0));
+
+        while let Some((directory, depth)) = queue.pop_front() {
+            if self.visited >= MAX_VISITED_DIRECTORIES {
+                if !self.directory_limit_warned {
+                    self.warnings.push(format!(
+                        "Directory limit reached ({MAX_VISITED_DIRECTORIES}); some folders were skipped"
+                    ));
+                    self.directory_limit_warned = true;
+                }
+                break;
+            }
+            self.visited += 1;
+
+            if is_git_repository(&directory) {
+                if let Some(metadata) = self.add_repository(&directory) {
+                    self.add_linked_worktrees(&metadata.common_dir);
+                }
+                // Stop descending into a repository's source tree so large repositories never
+                // exhaust the directory budget before sibling repositories are discovered.
+                continue;
+            }
+            if depth >= MAX_SCAN_DEPTH {
+                if !self.depth_limit_warned {
+                    self.warnings.push(format!(
+                        "Discovery depth limit reached ({MAX_SCAN_DEPTH}); deeper folders were not searched"
+                    ));
+                    self.depth_limit_warned = true;
+                }
+                continue;
+            }
+
+            let directory_entries = match fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(_) => {
+                    self.warnings.push(format!(
+                        "Could not read {}; skipped",
+                        if display_name(&directory).is_empty() {
+                            directory.display().to_string()
+                        } else {
+                            display_name(&directory)
+                        }
+                    ));
+                    continue;
+                }
+            };
+            let mut entries: Vec<fs::DirEntry> = Vec::new();
+            let mut enumerated = 0_usize;
+            for entry in directory_entries {
+                enumerated += 1;
+                if enumerated > MAX_ENTRIES_PER_DIRECTORY {
+                    if !self.entry_limit_warned {
+                        self.warnings.push(format!(
+                            "Folder entry limit reached ({MAX_ENTRIES_PER_DIRECTORY}); some folders were skipped"
+                        ));
+                        self.entry_limit_warned = true;
+                    }
+                    break;
+                }
+                if let Ok(entry) = entry {
+                    entries.push(entry);
+                }
+            }
+            entries.sort_by_key(|entry| entry.file_name());
+
+            for entry in entries {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if SKIPPED_DIRECTORIES.contains(&name.as_ref())
+                    || self
+                        .excluded
+                        .matches_path(root, &entry.path())
+                {
+                    continue;
+                }
+                let hidden = name.starts_with('.');
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(_) => continue,
+                };
+                // Never follow a symlinked directory. Hidden directories are only entered when they
+                // themselves contain a repository marker, so no broad hidden tree is scanned.
+                if !file_type.is_dir() || file_type.is_symlink() {
+                    continue;
+                }
+                if hidden && fs::symlink_metadata(entry.path().join(".git")).is_err() {
+                    continue;
+                }
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+pub fn discover_repositories(root: &Path) -> Discovery {
+    discover_repositories_filtered(root, &ExcludedFolders::default())
+}
+
+pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -> Discovery {
+    let mut builder = Builder {
+        root,
+        excluded,
+        found: BTreeMap::new(),
+        warnings: Vec::new(),
+        visited: 0,
+        repository_limit_warned: false,
+        directory_limit_warned: false,
+        entry_limit_warned: false,
+        depth_limit_warned: false,
+    };
+    builder.walk(root);
+    Discovery {
+        paths: builder.found.keys().cloned().collect(),
+        warnings: builder.warnings,
+        metadata: builder.found,
+    }
+}

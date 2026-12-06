@@ -1,0 +1,137 @@
+# Repo Observatory
+
+**A native, read-only radar for the Git repositories inside one bounded project root.**
+
+![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black)
+![Tauri v2 + Rust](https://img.shields.io/badge/Tauri%20v2%20%2B%20Rust-24C8DB)
+![Read-Only & Offline](https://img.shields.io/badge/Read--Only%20%26%20Offline-2f855a)
+![MCP Ready](https://img.shields.io/badge/MCP-Ready-6b46c1)
+![MIT License](https://img.shields.io/badge/MIT-License-blue)
+
+![Repo Observatory radar view showing conflicts, agent branches, linked worktrees, and ahead/behind metrics](docs/assets/hero-radar-dark.png)
+
+## Why Repo Observatory
+
+- **Multi-repo and AI-agent drift are hard to see.** One root can contain dozens of repositories, `agent/*` branches, linked worktrees, stale `master` branches, missing `AGENTS.md` files, and work that is behind its upstream. Repo Observatory puts those signals in one ordered radar instead of making you open each repository.
+- **Read-only and offline by construction.** The runtime performs no network requests, opens no HTTP port, and issues no Git write command. It never runs `fetch`, `pull`, `checkout`, `commit`, `push`, or creates a worktree.
+- **One shared Rust engine.** The desktop app, `repo-observatory-cli`, and the MCP stdio server use the same bounded discovery, Git inspection, hygiene, and diff code. The radar and an AI coding agent see the same read-only snapshot.
+
+## Highlights
+
+- **Live FSEvents Radar** — a stable four-column grid with state dots, branch, counters, compact dates, pins, keyboard navigation, and targeted refreshes when repositories change on disk.
+- **Git Hygiene Signals** — legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md` presence, agent branches, linked worktrees, and active omp sessions.
+- **Diff Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with a unified or side-by-side viewer and real Git line numbers.
+- **⌘K and optional Tern/omp** — a command palette for repositories, pins, Finder/Terminal, Markdown context, and omp playbooks. Tern and omp are optional external tools; without them the radar still works and the app says so.
+- **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
+
+| Diff inspector (Light mode) | Command palette `⌘K` (Dark mode) |
+| --- | --- |
+| ![Conflict diff inspector in Light mode](docs/assets/inspector-diff-light.png) | ![Command palette with context-aware playbooks and local actions](docs/assets/command-palette-dark.png) |
+
+## CLI & MCP
+
+The headless binary is the same read-only engine without Tauri or AppKit:
+
+```bash
+./bin/repo-observatory-cli report --root /private/tmp/repo-observatory-demo --no-agents
+```
+
+A realistic excerpt from the seeded demo workspace (10 entries: nine repositories plus one linked worktree). The report highlights findings; use `overview` to list all 10 entries. Counts overlap, so they do not sum to 10:
+
+```text
+# Alignment report
+
+- Root: /private/tmp/repo-observatory-demo
+- Scanned: 2026-12-06T10:42:18.412Z
+- Repositories: 10
+- Active agents: not queried
+
+## Counts
+
+- Conflicts or errors: 1
+- Legacy master: 1
+- Behind upstream: 1
+- Local fast-forward possible: 1
+- Detached HEAD: 1
+- Agent branches: 2
+- Linked worktrees: 1
+- Modified repositories: 4
+- Missing AGENTS.md: 8
+- Active omp sessions: 0
+```
+
+Register the stdio server with an absolute path and `mcp` as the only argument:
+
+```json
+{
+  "mcpServers": {
+    "repo-observatory": {
+      "command": "/path/to/repo-observatory/bin/repo-observatory-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, Cursor (`.cursor/mcp.json`), and Codex (`~/.codex/config.toml`) all support stdio MCP servers. File locations, scopes, and field names vary by client and version; use the same absolute command and `mcp` argument shown above.
+
+| Tool | Parameters | Result |
+| --- | --- | --- |
+| `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted workspace overview |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts and prioritized alignment/hygiene lists |
+| `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, and references |
+| `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
+| `observatory_active_agents` | `root?` | omp sessions observed through Tern |
+
+Every tool is read-only, reloads settings and activity only for a call, and returns a fresh snapshot. stdout carries one JSON-RPC 2.0 response per line; diagnostics go to stderr. No HTTP transport, no network, and no Git writes.
+
+### Example prompts for your coding agent
+
+Once connected, you can query your entire local workspace directly from chat without switching directories:
+
+- **Workspace hygiene audit:** *"Run an alignment report across all my repos and prioritize what needs attention (conflicts, legacy `master`, behind upstream, detached HEAD, missing `AGENTS.md`)."*
+- **Active work & agent branches:** *"Which repositories currently have uncommitted changes, open `agent/*` branches, or linked worktrees?"*
+- **Cross-repo diff review:** *"Inspect the unstaged diff in `pulse-web` (or compare `ledger-core` against `origin/main`) and flag anything risky before I commit."*
+- **Safe realignment plan:** *"List every repo still on `master` or behind `origin/main`, and propose a step-by-step cleanup plan without modifying anything until I approve."*
+
+## Demo workspace
+
+Create a disposable workspace at `/private/tmp/repo-observatory-demo`, with local remotes in the sibling `/private/tmp/repo-observatory-demo-remotes`:
+
+```bash
+scripts/create-demo-workspace.sh
+```
+
+The script is for screenshots, the README report sample, and manual exploration. It is isolated from real project folders by default. The target's parent must already exist. Both the target and its sibling remotes directory are guarded: `--force` only regenerates a non-empty directory that the script recognizes as its own generated demo workspace; it refuses an unrelated non-empty directory. Keep personal paths out of screenshots and prefer the demo root when recording the UI.
+
+## Build From Source & Trust
+
+### Prerequisites
+
+- macOS 13.3 or later, tested on Apple Silicon;
+- Xcode Command Line Tools;
+- Rust stable (`rustc`, `cargo`);
+- Node.js `^22.12.0` or `>=24`, and pnpm 10;
+- Git available in `PATH`.
+
+### Build
+
+```bash
+pnpm install
+pnpm build:cli
+pnpm tauri build
+```
+
+`pnpm build:cli` produces `src-tauri/target/release/repo-observatory-cli`. The POSIX wrapper `bin/repo-observatory-cli` executes an executable `REPO_OBSERVATORY_CLI_BIN` when set (a value without a slash is treated as a file relative to the current directory, not a `PATH` lookup), then falls back to the release binary in this repository; if neither exists it prints an English error on stderr. `pnpm tauri build` produces the native macOS app bundle; `pnpm dev` runs `tauri dev --no-dev-server` and still opens no local HTTP port.
+
+The build is **not Apple-notarized or signed with a Developer ID**. macOS may show a Gatekeeper warning on first launch. Build from source if you want to inspect what you run.
+
+### Trust boundary
+
+The Rust backend is the security boundary and is intentionally readable. Before building or trusting a binary, ask your own coding agent to audit every Git and filesystem call in `src-tauri/` independently, starting with `git.rs`, `process.rs`, `app.rs`, `watcher.rs`, `query.rs`, and `mcp.rs`. Do not treat this README as proof.
+
+The runtime is zero-network and read-only: no HTTP server, no telemetry, no `fetch`, no Git write commands, and no worktree creation. Git operations remain external Terminal actions under your own authorization. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full threat model and bounds.
+
+## License
+
+[MIT](LICENSE). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md), and [scripts/create-demo-workspace.sh](scripts/create-demo-workspace.sh).

@@ -1,0 +1,814 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Columns2Icon,
+  CopyIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  GitForkIcon,
+  LayersIcon,
+  RefreshCwIcon,
+  Rows3Icon,
+  SquareTerminalIcon,
+  StarIcon,
+  TriangleAlertIcon,
+  ZapIcon,
+} from "lucide-react";
+
+import { AgentSessionBadge } from "@/components/agent-session-badge";
+import { StatusDot } from "@/components/status-dot";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { ChangeList } from "@/components/change-list";
+import { DiffViewer } from "@/components/diff-viewer";
+import { useNow } from "@/hooks/use-now";
+import {
+  LOCAL_ESTIMATE_PARTIAL_NOTE,
+  LOCAL_ESTIMATE_SOURCE_NOTE,
+  repositoryDotStatus,
+} from "@/lib/activity";
+import { copyText } from "@/lib/clipboard";
+import type {
+  ActiveAgentSession,
+  DiffMode,
+  DiffResult,
+  RepositoryDetail,
+} from "@/lib/contracts";
+import { summarizeDiffFiles, type DiffView } from "@/lib/diff";
+import {
+  filesForMode,
+  formatDateTime,
+  formatRelativeTime,
+  pluralize,
+  unstagedWithoutConflicts,
+  visibleLineDelta,
+} from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const MODES: readonly { value: DiffMode; label: string }[] = [
+  { value: "unstaged", label: "Unstaged" },
+  { value: "staged", label: "Staged" },
+  { value: "untracked", label: "Untracked" },
+  { value: "compare", label: "Compare" },
+];
+
+function isDiffMode(value: string): value is DiffMode {
+  return MODES.some((mode) => mode.value === value);
+}
+
+function modeDescription(mode: DiffMode, ref: string | null): string {
+  switch (mode) {
+    case "staged":
+      return "Git index contents";
+    case "untracked":
+      return "Untracked files";
+    case "compare":
+      return ref
+        ? `Local changes since the merge base with ${ref}`
+        : "Choose a comparison ref";
+    default:
+      return "Work in progress, including conflicts";
+  }
+}
+
+function InspectorMeta({
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  label: string;
+  value: string;
+  hint: string;
+  tone?: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          className="inline-flex items-baseline gap-1 rounded outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
+        >
+          <span className="text-[9px] tracking-[0.12em] text-muted-foreground/70 uppercase">
+            {label}
+          </span>
+          <span className={cn("font-mono text-[10px] tabular", tone)}>
+            {value}
+          </span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        className="max-w-80 text-[11px] leading-relaxed"
+      >
+        {hint}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function HygieneBadge({
+  label,
+  hint,
+  tone,
+}: {
+  label: string;
+  hint: string;
+  tone?: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge
+          variant="outline"
+          tabIndex={0}
+          className={cn(
+            "h-5 shrink-0 rounded px-1.5 font-mono text-[9.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            tone,
+          )}
+        >
+          {label}
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="max-w-80 text-[11px] leading-relaxed">
+        {hint}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function RepositoryView({
+  detail,
+  detailLoading,
+  detailError,
+  mode,
+  diffPath,
+  compareRef,
+  branchDiff,
+  branchLoading,
+  branchError,
+  diff,
+  diffLoading,
+  diffError,
+  view,
+  onModeChange,
+  onSelectFile,
+  onCompareRefChange,
+  onViewChange,
+  onRetry,
+  onClose,
+  onRefresh,
+  onOpenFinder,
+  onOpenTerminal,
+  agentSessions,
+  pinned,
+  pinDisabled = false,
+  onTogglePin,
+  onOpenPalette,
+  onFocusAgentSession,
+}: {
+  detail: RepositoryDetail;
+  detailLoading: boolean;
+  detailError: string | null;
+  mode: DiffMode;
+  diffPath: string | null;
+  compareRef: string | null;
+  branchDiff: DiffResult | null;
+  branchLoading: boolean;
+  branchError: string | null;
+  diff: DiffResult | null;
+  diffLoading: boolean;
+  diffError: string | null;
+  view: DiffView;
+  onModeChange: (mode: DiffMode) => void;
+  onSelectFile: (path: string | null) => void;
+  onCompareRefChange: (ref: string) => void;
+  onViewChange: (view: DiffView) => void;
+  onRetry: () => void;
+  onClose: () => void;
+  onRefresh: () => void;
+  onOpenFinder: (path: string) => void;
+  onOpenTerminal: (path: string) => void;
+  agentSessions: readonly ActiveAgentSession[];
+  pinned: boolean;
+  pinDisabled?: boolean;
+  onTogglePin: (id: string) => Promise<boolean>;
+  onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
+  onFocusAgentSession: (blockId: number) => void;
+}) {
+  const now = useNow();
+  const repository = detail.repository;
+  const worktrees = repository.worktrees ?? [];
+  const modeFiles = filesForMode(detail.files, mode);
+  const compareFiles = useMemo(
+    () => (branchDiff ? summarizeDiffFiles(branchDiff.patch) : []),
+    [branchDiff],
+  );
+
+  const [worktreesOpen, setWorktreesOpen] = useState(true);
+  const [copied, setCopied] = useState<"path" | "branch" | null>(null);
+  useEffect(() => {
+    if (copied === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => setCopied(null), 1_400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const branchView = mode === "compare" && diffPath === null;
+  const activeDiff = branchView ? branchDiff : diff;
+  const activeLoading = branchView ? branchLoading : diffLoading;
+  const activeError = branchView ? branchError : diffError;
+  const noCompareRef = mode === "compare" && compareRef === null;
+  const noWorktreeFile = mode !== "compare" && diffPath === null;
+  const selectedFile =
+    diffPath === null
+      ? null
+      : (detail.files.find((file) => file.path === diffPath) ?? null);
+  const conflictDiff =
+    mode === "unstaged" && selectedFile?.conflicted === true;
+  const showWorktrees = repository.isWorktree || worktrees.length > 1;
+  const dotStatus = repositoryDotStatus(repository, now);
+
+  const activity = repository.activity;
+  const estimate = repository.error
+    ? null
+    : repository.localModificationEstimate;
+  const observedValue = activity
+    ? activity.lastChangedAt
+      ? formatRelativeTime(activity.lastChangedAt, now)
+      : "no changes"
+    : "unknown";
+  const observedHint = activity
+    ? `Last inspection: ${formatDateTime(activity.lastObservedAt)}. Observed change: ${activity.lastChangedAt ? formatDateTime(activity.lastChangedAt) : "none since the first inspection"}. This is not a commit date.`
+    : "No reliable inspection of this repository.";
+  const estimateTitle = estimate
+    ? `${LOCAL_ESTIMATE_SOURCE_NOTE} Date: ${formatDateTime(estimate.at)}.${estimate.partial ? ` ${LOCAL_ESTIMATE_PARTIAL_NOTE}` : ""}`
+    : "";
+
+  const copyValue = (kind: "path" | "branch", value: string) => {
+    void copyText(value).then((copiedOk) => {
+      if (copiedOk) {
+        setCopied(kind);
+      }
+    });
+  };
+
+  const modified = unstagedWithoutConflicts(repository);
+  const lineDelta = visibleLineDelta(
+    repository.additions,
+    repository.deletions,
+  );
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 border-b border-border/60 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onClose}
+            className="-ml-1 gap-1 px-1.5 text-[11px] text-muted-foreground"
+          >
+            <ChevronLeftIcon data-icon="inline-start" />
+            Repositories
+          </Button>
+          <kbd className="rounded border border-border/60 bg-muted/40 px-1 font-mono text-[9px] text-muted-foreground">
+            Esc
+          </kbd>
+          <span aria-hidden className="mx-1 h-3.5 w-px bg-border/60" />
+          <StatusDot status={dotStatus} />
+          <h2
+            className="max-w-64 truncate text-[15px] font-semibold tracking-tight"
+            title={repository.path}
+          >
+            {repository.name}
+          </h2>
+          <Badge
+            variant="outline"
+            className="h-5 max-w-48 gap-1 rounded px-1.5 font-mono text-[10px]"
+          >
+            <GitBranchIcon data-icon="inline-start" />
+            <span className="truncate">{repository.branch || "no branch"}</span>
+          </Badge>
+          {repository.isAgentBranch ? (
+            <Badge
+              variant="outline"
+              className="h-5 rounded border-agent/30 bg-agent/10 px-1.5 font-mono text-[10px] text-agent"
+            >
+              agent
+            </Badge>
+          ) : null}
+          {agentSessions.map((session) => (
+            <AgentSessionBadge
+              key={session.blockId}
+              session={session}
+              compact={false}
+              onFocus={onFocusAgentSession}
+            />
+          ))}
+          {repository.hygiene.usesLegacyMaster &&
+          repository.branch !== "master" ? (
+            <HygieneBadge
+              label="master"
+              hint="The observed local branch name is still master: a local historical signal, with no conclusion about the remote default branch. The Align filter flags it; the app runs no migration."
+            />
+          ) : null}
+          {repository.hygiene.hasDetachedHead &&
+          repository.branch !== "HEAD" ? (
+            <HygieneBadge
+              label="detached"
+              hint="Detached HEAD: no branch name is tracked for this worktree."
+              tone="text-info"
+            />
+          ) : null}
+          {repository.hygiene.behindUpstream ? (
+            <HygieneBadge
+              label="behind"
+              hint={`The branch is behind its upstream${repository.behind > 0 ? ` by ${repository.behind} commit(s)` : ""}. The app never runs fetch.`}
+              tone="text-warning"
+            />
+          ) : null}
+          {repository.hygiene.canFastForward ? (
+            <HygieneBadge
+              label="fast-forward"
+              hint="Local hint that a fast-forward may be possible from Git status. This is not merge authorization, and the palette never runs a merge."
+            />
+          ) : null}
+          {repository.hygiene.hasAgentsDoc ? (
+            <HygieneBadge
+              label="AGENTS.md"
+              hint="An AGENTS.md or CLAUDE.md file exists at the repository root; its contents are not read here."
+            />
+          ) : null}
+          {repository.isWorktree ? (
+            <Badge
+              variant="outline"
+              className="h-5 gap-1 rounded px-1.5 font-mono text-[10px] text-muted-foreground"
+            >
+              <GitForkIcon data-icon="inline-start" />
+              worktree
+            </Badge>
+          ) : null}
+          <Badge
+            variant="outline"
+            className="h-5 rounded px-1.5 font-mono text-[10px] text-muted-foreground"
+            title={repository.upstream ?? "No local upstream"}
+          >
+            {repository.upstream ?? "no upstream"}
+            {repository.ahead > 0 ? ` ↑${repository.ahead}` : ""}
+            {repository.behind > 0 ? ` ↓${repository.behind}` : ""}
+          </Badge>
+
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={(event) => onOpenPalette(repository.id, event.currentTarget)}
+            >
+              <ZapIcon data-icon="inline-start" />
+              Actions
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={pinned ? "Unpin repository" : "Pin repository"}
+              aria-pressed={pinned}
+              title={pinned ? "Unpin" : "Pin"}
+              disabled={pinDisabled}
+              onClick={() => {
+                void onTogglePin(repository.id);
+              }}
+            >
+              <StarIcon className={pinned ? "fill-current text-warning" : undefined} />
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onRefresh}
+              disabled={detailLoading}
+            >
+              {detailLoading ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <RefreshCwIcon data-icon="inline-start" />
+              )}
+              Refresh
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onOpenFinder(repository.path)}
+            >
+              <FolderOpenIcon data-icon="inline-start" />
+              Finder
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onOpenTerminal(repository.path)}
+            >
+              <SquareTerminalIcon data-icon="inline-start" />
+              Terminal
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => copyValue("path", repository.path)}
+            >
+              {copied === "path" ? (
+                <CheckIcon className="text-success" data-icon="inline-start" />
+              ) : (
+                <CopyIcon data-icon="inline-start" />
+              )}
+              {copied === "path" ? "Copied" : "Copy path"}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={!repository.branch}
+              onClick={() => copyValue("branch", repository.branch)}
+            >
+              {copied === "branch" ? (
+                <CheckIcon className="text-success" data-icon="inline-start" />
+              ) : (
+                <CopyIcon data-icon="inline-start" />
+              )}
+              {copied === "branch" ? "Copied" : "Copy branch"}
+            </Button>
+          </div>
+        </div>
+
+        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5">
+          <span className="font-mono text-[10px] text-muted-foreground tabular">
+            idx{" "}
+            <span className="text-foreground/80">{repository.staged}</span>
+          </span>
+          <span
+            className="font-mono text-[10px] text-muted-foreground tabular"
+            title="Unstaged files excluding conflicts"
+          >
+            mod{" "}
+            <span className={modified > 0 ? "text-warning" : "text-foreground/80"}>
+              {modified}
+            </span>
+          </span>
+          <span
+            className="font-mono text-[10px] text-muted-foreground tabular"
+            title="Untracked files"
+          >
+            ?{" "}
+            <span className="text-foreground/80">{repository.untracked}</span>
+          </span>
+          <span
+            className="font-mono text-[10px] text-muted-foreground tabular"
+            title={pluralize(repository.conflicts, "conflict", "conflicts")}
+          >
+            U{" "}
+            <span
+              className={
+                repository.conflicts > 0 ? "text-danger" : "text-foreground/80"
+              }
+            >
+              {repository.conflicts}
+            </span>
+          </span>
+          {lineDelta.additions !== null || lineDelta.deletions !== null ? (
+            <span className="inline-flex items-baseline gap-1 font-mono text-[10px] tabular">
+              {lineDelta.additions !== null ? (
+                <span className="text-success">+{lineDelta.additions}</span>
+              ) : null}
+              {lineDelta.deletions !== null ? (
+                <span className="text-danger">−{lineDelta.deletions}</span>
+              ) : null}
+            </span>
+          ) : null}
+          <InspectorMeta
+            label="observed git"
+            value={observedValue}
+            hint={observedHint}
+            tone={activity ? undefined : "text-warning"}
+          />
+          {estimate ? (
+            <InspectorMeta
+              label="estimated mtime"
+              value={`~${formatRelativeTime(estimate.at, now)}${estimate.partial ? " · partial" : ""}`}
+              hint={estimateTitle}
+              tone="text-warning"
+            />
+          ) : null}
+        </div>
+      </div>
+
+      {showWorktrees ? (
+        <div className="mx-4 mt-2 shrink-0 overflow-hidden rounded-md border border-border/60 bg-card/30">
+          <button
+            type="button"
+            onClick={() => setWorktreesOpen((open) => !open)}
+            aria-expanded={worktreesOpen}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/30"
+          >
+            {worktreesOpen ? (
+              <ChevronDownIcon aria-hidden className="size-3 text-muted-foreground" />
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-3 text-muted-foreground" />
+            )}
+            <LayersIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            <span className="font-mono text-[10px] tracking-[0.14em] text-muted-foreground uppercase">
+              Worktrees
+            </span>
+            <span className="ml-auto font-mono text-[10px] text-muted-foreground tabular">
+              {pluralize(worktrees.length, "worktree")}
+            </span>
+          </button>
+          {worktreesOpen ? (
+            <ul className="border-t border-border/40">
+              {worktrees.map((worktree) => (
+                <li
+                  key={worktree.path}
+                  className="flex min-w-0 items-center gap-2 border-b border-border/30 px-2.5 py-1 last:border-b-0"
+                >
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-[10.5px]"
+                    title={worktree.path}
+                  >
+                    {worktree.path}
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    {worktree.branch ?? "Detached HEAD"}
+                  </span>
+                  <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground/70">
+                    {worktree.head.slice(0, 7)}
+                  </span>
+                  {worktree.isMain ? (
+                    <Badge
+                      variant="outline"
+                      className="h-4 rounded px-1 font-mono text-[9px]"
+                    >
+                      main
+                    </Badge>
+                  ) : null}
+                  {worktree.isBare ? (
+                    <Badge
+                      variant="outline"
+                      className="h-4 rounded px-1 font-mono text-[9px] text-warning"
+                    >
+                      bare
+                    </Badge>
+                  ) : null}
+                  {worktree.isDetached ? (
+                    <Badge
+                      variant="outline"
+                      className="h-4 rounded px-1 font-mono text-[9px] text-info"
+                    >
+                      detached
+                    </Badge>
+                  ) : null}
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Open worktree in Finder"
+                      onClick={() => onOpenFinder(worktree.path)}
+                    >
+                      <FolderOpenIcon />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Open worktree in Terminal"
+                      onClick={() => onOpenTerminal(worktree.path)}
+                    >
+                      <SquareTerminalIcon />
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {repository.error ? (
+        <Alert variant="destructive" className="mx-3 mt-2 shrink-0 py-2">
+          <AlertCircleIcon />
+          <AlertTitle>Incomplete inspection</AlertTitle>
+          <AlertDescription>{repository.error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {detailError ? (
+        <Alert className="mx-3 mt-2 shrink-0 border-warning/40 bg-warning/5 py-2">
+          <AlertCircleIcon className="text-warning" />
+          <AlertTitle>Refresh failed</AlertTitle>
+          <AlertDescription>
+            {detailError} Displayed data may be stale.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {repository.warnings && repository.warnings.length > 0 ? (
+        <Alert className="mx-3 mt-2 shrink-0 border-warning/30 bg-warning/5 py-2">
+          <TriangleAlertIcon className="text-warning" />
+          <AlertTitle>Read limits</AlertTitle>
+          <AlertDescription>{repository.warnings.join(" · ")}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1 flex-col pt-2 sm:flex-row">
+        <div className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-y border-border/70 sm:max-h-none sm:w-[240px] sm:border-r sm:border-y-0 md:w-[320px]">
+          <div className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-2.5 py-2">
+            <ToggleGroup
+              type="single"
+              value={mode}
+              onValueChange={(value) => {
+                if (value && isDiffMode(value)) {
+                  onModeChange(value);
+                }
+              }}
+              variant="outline"
+              size="sm"
+              className="w-full flex-wrap gap-1"
+            >
+              {MODES.map((option) => (
+                <ToggleGroupItem
+                  key={option.value}
+                  value={option.value}
+                  className="flex-1 basis-[calc(50%_-_0.25rem)] px-1.5 text-[10.5px]"
+                >
+                  {option.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <p className="text-[10px] leading-snug text-muted-foreground">
+              {modeDescription(mode, compareRef)}
+            </p>
+
+            {mode === "compare" ? (
+              <Select
+                value={compareRef ?? undefined}
+                onValueChange={onCompareRefChange}
+                disabled={detail.refs.length === 0}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full text-xs"
+                  aria-label="Comparison ref"
+                >
+                  <SelectValue placeholder="Choose a ref" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {detail.refs.map((ref) => (
+                      <SelectItem key={ref} value={ref}>
+                        {ref}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            ) : null}
+          </div>
+
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)]">
+            <ChangeList
+              files={modeFiles}
+              mode={mode}
+              selectedPath={diffPath}
+              onSelect={onSelectFile}
+              compareRef={compareRef}
+              compareFiles={compareFiles}
+              compareLoading={branchLoading}
+              compareError={branchError}
+              compareTruncated={branchDiff?.truncated ?? false}
+              onRetryCompare={onRetry}
+            />
+          </div>
+        </div>
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
+            <div className="min-w-0">
+              <p className="truncate font-mono text-[10.5px]">
+                {mode === "compare"
+                  ? (diffPath ?? "Branch changes")
+                  : (diffPath ?? "No file selected")}
+              </p>
+              <p
+                className={
+                  conflictDiff
+                    ? "font-mono text-[9.5px] text-danger"
+                    : "font-mono text-[9.5px] text-muted-foreground"
+                }
+              >
+                {conflictDiff
+                  ? "Conflict: working copy vs. ours (--ours)"
+                  : mode === "compare" && compareRef
+                    ? `${compareRef} → HEAD`
+                    : modeDescription(mode, compareRef)}
+              </p>
+            </div>
+            <ToggleGroup
+              type="single"
+              value={view}
+              onValueChange={(value) => {
+                if (value === "unified" || value === "split") {
+                  onViewChange(value);
+                }
+              }}
+              variant="outline"
+              size="sm"
+            >
+              <ToggleGroupItem value="unified" aria-label="Unified view">
+                <Rows3Icon />
+              </ToggleGroupItem>
+              <ToggleGroupItem value="split" aria-label="Side-by-side view">
+                <Columns2Icon />
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col">
+            {noCompareRef ? (
+              <Empty className="m-auto max-w-md border-0">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <GitBranchIcon />
+                  </EmptyMedia>
+                  <EmptyTitle className="text-sm">
+                    No ref selected
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    Choose a ref to compare the branch&apos;s local changes.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : noWorktreeFile ? (
+              <Empty className="m-auto max-w-md border-0">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <GitBranchIcon />
+                  </EmptyMedia>
+                  <EmptyTitle className="text-sm">
+                    No file selected
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    {modeFiles.length === 0
+                      ? "No files in this state."
+                      : "Select a file from the list."}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <DiffViewer
+                diff={activeDiff}
+                loading={activeLoading}
+                error={activeError}
+                view={view}
+                showFileHeaders={branchView}
+                onRetry={onRetry}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

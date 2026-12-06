@@ -1,0 +1,711 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  ClipboardCopyIcon,
+  FolderOpenIcon,
+  SearchIcon,
+  SquareTerminalIcon,
+  StarIcon,
+  ZapIcon,
+} from "lucide-react";
+
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  PLAYBOOKS,
+  preferredPlaybookOrder,
+  type PlaybookDefinition,
+} from "@/lib/agents";
+import { copyText } from "@/lib/clipboard";
+import type {
+  ActiveAgents,
+  LaunchPlaybookRequest,
+  PlaybookId,
+  RepositorySummary,
+} from "@/lib/contracts";
+import { repositoryMarkdownContext } from "@/lib/repository-context";
+import { errorMessage } from "@/lib/tauri-api";
+import { cn } from "@/lib/utils";
+
+type UtilityKind = "copy" | "pin" | "finder" | "terminal";
+
+type PaletteItem =
+  | { kind: "repository"; repository: RepositorySummary; key: string }
+  | { kind: "playbook"; playbook: PlaybookDefinition; key: string }
+  | { kind: "utility"; utility: UtilityKind; label: string; key: string };
+
+type Feedback = {
+  tone: "success" | "error" | "info";
+  text: string;
+};
+
+const UTILITIES: readonly { kind: UtilityKind; label: string }[] = [
+  { kind: "copy", label: "Copy Markdown context" },
+  { kind: "pin", label: "Pin repository" },
+  { kind: "finder", label: "Open in Finder" },
+  { kind: "terminal", label: "Open in Terminal" },
+];
+
+const UTILITY_ICON: Record<UtilityKind, typeof ZapIcon> = {
+  copy: ClipboardCopyIcon,
+  pin: StarIcon,
+  finder: FolderOpenIcon,
+  terminal: SquareTerminalIcon,
+};
+
+/** Case- and accent-insensitive match shared by repository and action labels. */
+function normalizeSearch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function matchRepository(
+  repository: RepositorySummary,
+  normalizedNeedle: string,
+): boolean {
+  if (!normalizedNeedle) {
+    return true;
+  }
+  return (
+    normalizeSearch(repository.name).includes(normalizedNeedle) ||
+    normalizeSearch(repository.branch).includes(normalizedNeedle)
+  );
+}
+
+function playbookLabel(playbook: PlaybookId): string {
+  return PLAYBOOKS.find((candidate) => candidate.id === playbook)?.label ?? playbook;
+}
+
+export function CommandPalette({
+  open,
+  onOpenChange,
+  repositories,
+  initialRepositoryId,
+  pinnedRepos,
+  agents,
+  agentsError,
+  onSelectRepository,
+  onTogglePin,
+  onOpenFinder,
+  onOpenTerminal,
+  onLaunchPlaybook,
+  onCloseAutoFocus,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  repositories: readonly RepositorySummary[];
+  initialRepositoryId: string | null;
+  pinnedRepos: readonly string[];
+  agents: ActiveAgents | null;
+  agentsError: string | null;
+  onSelectRepository: (id: string) => void;
+  onTogglePin: (id: string) => Promise<boolean>;
+  onOpenFinder: (path: string) => void;
+  onOpenTerminal: (path: string) => void;
+  onLaunchPlaybook: (request: LaunchPlaybookRequest) => Promise<void>;
+  onCloseAutoFocus?: (event: Event) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
+  const openingRef = useRef(0);
+  const busyRef = useRef<string | null>(null);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  const repositoryById = useMemo(() => {
+    const map = new Map<string, RepositorySummary>();
+    for (const repository of repositories) {
+      map.set(repository.id, repository);
+    }
+    return map;
+  }, [repositories]);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const nextTarget =
+        (initialRepositoryId && repositoryById.has(initialRepositoryId)
+          ? initialRepositoryId
+          : null) ?? repositories[0]?.id ?? null;
+      openingRef.current += 1;
+      setQuery("");
+      setTargetId(nextTarget);
+      setActiveIndex(0);
+      // A launch can outlive the dialog. Keep its busy state across close/reopen;
+      // only its matching opening may publish feedback or unlock the next action.
+      setFeedback(null);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    }
+    wasOpenRef.current = open;
+  }, [initialRepositoryId, open, repositories, repositoryById]);
+
+  const target = targetId ? (repositoryById.get(targetId) ?? null) : null;
+  const pinned = target ? pinnedRepos.includes(target.id) : false;
+  const playbooks = useMemo(
+    () => preferredPlaybookOrder(target?.hygiene.usesLegacyMaster ?? false),
+    [target?.hygiene.usesLegacyMaster],
+  );
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const needle = normalizeSearch(query.trim());
+    const repoItems: PaletteItem[] = repositories
+      .filter((repository) => matchRepository(repository, needle))
+      .map((repository) => ({
+        kind: "repository",
+        repository,
+        key: `repo:${repository.id}`,
+      }));
+
+    if (!target) {
+      return repoItems;
+    }
+
+    // A non-empty query that names repositories must not offer actions for an
+    // older target. Actions stay available for an empty query or when no
+    // repository matches, so the operator can still act on the current target.
+    if (needle !== "" && repoItems.length > 0) {
+      return repoItems;
+    }
+
+    const playbookItems: PaletteItem[] = playbooks
+      .filter(
+        (playbook) =>
+          !needle ||
+          normalizeSearch(playbook.label).includes(needle) ||
+          normalizeSearch(playbook.description).includes(needle) ||
+          playbook.id.includes(needle),
+      )
+      .map((playbook) => ({
+        kind: "playbook",
+        playbook,
+        key: `playbook:${playbook.id}`,
+      }));
+
+    const utilityItems: PaletteItem[] = [];
+    for (const utility of UTILITIES) {
+      const label =
+        utility.kind === "pin"
+          ? pinned
+            ? "Unpin repository"
+            : "Pin repository"
+          : utility.label;
+      // Match the label actually displayed, with accents normalized.
+      if (needle && !normalizeSearch(label).includes(needle)) {
+        continue;
+      }
+      utilityItems.push({
+        kind: "utility",
+        utility: utility.kind,
+        label,
+        key: `utility:${utility.kind}`,
+      });
+    }
+
+    return [...playbookItems, ...utilityItems, ...repoItems];
+  }, [pinned, playbooks, query, repositories, target]);
+
+  const activeItem = items[activeIndex] ?? null;
+
+  useEffect(() => {
+    setActiveIndex((current) => {
+      if (items.length === 0) {
+        return 0;
+      }
+      return Math.min(current, items.length - 1);
+    });
+  }, [items.length]);
+
+  useEffect(() => {
+    if (!open || !activeItem) {
+      return;
+    }
+    itemRefs.current
+      .get(activeItem.key)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeItem, open]);
+
+  const setItemRef = useCallback(
+    (key: string, node: HTMLButtonElement | null) => {
+      if (node) {
+        itemRefs.current.set(key, node);
+      } else {
+        itemRefs.current.delete(key);
+      }
+    },
+    [],
+  );
+
+  const closePalette = useCallback(() => {
+    onOpenChange(false);
+  }, [onOpenChange]);
+
+  const runPlaybook = useCallback(
+    async (playbook: PlaybookDefinition) => {
+      // Same synchronous guard for mouse and Enter: state updates are too late
+      // to stop a held key or a rapid double activation.
+      if (!target || busyRef.current !== null) {
+        return;
+      }
+      const opening = openingRef.current;
+      const key = `playbook:${playbook.id}`;
+      busyRef.current = key;
+      setBusyKey(key);
+      setFeedback(null);
+      try {
+        await onLaunchPlaybook({
+          repositoryId: target.id,
+          playbook: playbook.id,
+          harness: "omp",
+        });
+        if (openingRef.current === opening) {
+          setFeedback({
+            tone: "success",
+            text: `Request "${playbook.label}" sent to omp.`,
+          });
+        }
+      } catch (error) {
+        if (openingRef.current === opening) {
+          setFeedback({
+            tone: "error",
+            text: `Launch failed: ${errorMessage(error)}`,
+          });
+        }
+      } finally {
+        busyRef.current = null;
+        setBusyKey(null);
+      }
+    },
+    [onLaunchPlaybook, target],
+  );
+
+  const runUtility = useCallback(
+    async (utility: UtilityKind) => {
+      if (!target || busyRef.current !== null) {
+        return;
+      }
+      switch (utility) {
+        case "copy": {
+          const copied = await copyText(repositoryMarkdownContext(target));
+          setFeedback(
+            copied
+              ? {
+                  tone: "success",
+                  text: "Local Markdown context copied (no diff or secrets).",
+                }
+              : {
+                  tone: "error",
+                  text: "Copy failed in this context.",
+                },
+          );
+          return;
+        }
+        case "pin": {
+          const opening = openingRef.current;
+          busyRef.current = "utility:pin";
+          setBusyKey("utility:pin");
+          let changed = false;
+          try {
+            changed = await onTogglePin(target.id);
+          } finally {
+            busyRef.current = null;
+            setBusyKey(null);
+          }
+          if (openingRef.current !== opening) {
+            return;
+          }
+          if (changed) {
+            setFeedback({
+              tone: "success",
+              text: pinned ? "Repository unpinned." : "Repository pinned.",
+            });
+          } else {
+            setFeedback({
+              tone: "error",
+              text: "Pin change not saved. Check settings and the 100-repo limit.",
+            });
+          }
+          return;
+        }
+        case "finder":
+          onOpenFinder(target.path);
+          closePalette();
+          return;
+        case "terminal":
+          onOpenTerminal(target.path);
+          closePalette();
+          return;
+      }
+    },
+    [closePalette, onOpenFinder, onOpenTerminal, onTogglePin, pinned, target],
+  );
+
+  const activate = useCallback(
+    (item: PaletteItem | null) => {
+      if (!item) {
+        return;
+      }
+      if (item.kind === "repository") {
+        onSelectRepository(item.repository.id);
+        closePalette();
+        return;
+      }
+      if (item.kind === "playbook") {
+        void runPlaybook(item.playbook);
+        return;
+      }
+      void runUtility(item.utility);
+    },
+    [closePalette, onSelectRepository, runPlaybook, runUtility],
+  );
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      // Never intercept an IME composition or a modified key that belongs to
+      // text editing (selection, word jumps, etc.).
+      if (event.nativeEvent.isComposing) {
+        return;
+      }
+      const commandModifier = event.metaKey || event.ctrlKey;
+      if (commandModifier && event.key === "Enter") {
+        if (activeItem?.kind === "repository") {
+          event.preventDefault();
+          setTargetId(activeItem.repository.id);
+          setActiveIndex(0);
+          setFeedback({
+            tone: "info",
+            text: `Target: ${activeItem.repository.name}.`,
+          });
+        }
+        return;
+      }
+      if (commandModifier || event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (items.length > 0) {
+          setActiveIndex((current) => (current + 1) % items.length);
+        }
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (items.length > 0) {
+          setActiveIndex((current) =>
+            current <= 0 ? items.length - 1 : current - 1,
+          );
+        }
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        activate(activeItem);
+      }
+    },
+    [activate, activeItem, items.length],
+  );
+
+  const ternLabel = agents
+    ? agents.ternAvailable
+      ? "Tern active"
+      : "Tern unavailable"
+    : agentsError
+      ? "Tern: error"
+      : "Tern: unknown";
+  const sessionCount =
+    agents?.sessions.filter((session) =>
+      repositoryById.has(session.repositoryId),
+    ).length ?? 0;
+  const activeItemKey = activeItem ? `command-item-${activeItem.key}` : undefined;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="top-[14%] max-h-[72vh] w-full translate-y-0 grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-xl"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          inputRef.current?.focus();
+        }}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
+        <DialogHeader className="border-b border-border/60 px-4 py-3 text-left">
+          <div className="flex items-center gap-2">
+            <ZapIcon aria-hidden className="size-3.5 text-agent" />
+            <DialogTitle className="text-[12px] font-medium tracking-[0.12em] text-muted-foreground uppercase">
+              Command palette
+            </DialogTitle>
+            <span
+              className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground"
+              title={agentsError ?? undefined}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  agents?.ternAvailable
+                    ? "bg-agent"
+                    : agents
+                      ? "bg-muted-foreground/50"
+                      : "bg-muted-foreground/30",
+                )}
+              />
+              {ternLabel}
+              {sessionCount > 0 ? ` · ${sessionCount} session${sessionCount > 1 ? "s" : ""}` : ""}
+            </span>
+          </div>
+          <DialogDescription className="sr-only">
+            Search for a repository, then launch an omp playbook or a local action.
+          </DialogDescription>
+          <div className="relative mt-1">
+            <SearchIcon
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              ref={inputRef}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActiveIndex(0);
+              }}
+              onKeyDown={handleKeyDown}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="command-palette-results"
+              aria-activedescendant={activeItemKey}
+              aria-autocomplete="list"
+              placeholder="Search commands or repositories…"
+              autoComplete="off"
+              spellCheck={false}
+              className="h-8 pl-7 text-[12px]"
+            />
+          </div>
+        </DialogHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {target ? (
+            <div className="flex shrink-0 items-center gap-2 border-b border-border/50 bg-muted/20 px-4 py-2">
+              <span className="font-mono text-[9px] tracking-[0.12em] text-muted-foreground uppercase">
+                Target
+              </span>
+              <span className="min-w-0 truncate text-[12px] font-medium">
+                {target.name}
+              </span>
+              <span
+                className="min-w-0 truncate font-mono text-[10px] text-muted-foreground"
+                title={target.branch}
+              >
+                {target.branch || "no branch"}
+              </span>
+              {pinned ? (
+                <StarIcon
+                  aria-label="Pinned repository"
+                  className="size-3 shrink-0 fill-current text-warning"
+                />
+              ) : null}
+            </div>
+          ) : null}
+
+          <div
+            id="command-palette-results"
+            role="listbox"
+            aria-label="Commands and repositories"
+            className="scroll-thin min-h-0 flex-1 overflow-y-auto py-1"
+          >
+            {items.length === 0 ? (
+              <p className="px-4 py-8 text-center text-[11.5px] text-muted-foreground">
+                No repositories or commands match.
+              </p>
+            ) : null}
+            {items.map((item, index) => {
+              const active = index === activeIndex;
+              const itemId = `command-item-${item.key}`;
+              const showSectionHeader =
+                index === 0 || items[index - 1]?.kind !== item.kind;
+              const sectionLabel =
+                item.kind === "playbook"
+                  ? "Playbooks"
+                  : item.kind === "utility"
+                    ? "Actions"
+                    : "Repositories";
+              const sectionHeader = showSectionHeader ? (
+                <div
+                  role="presentation"
+                  className={cn(
+                    "px-4 pt-2 pb-1 font-mono text-[9px] tracking-[0.12em] text-muted-foreground/80 uppercase",
+                    index > 0 && "mt-1 border-t border-border/40",
+                  )}
+                >
+                  {sectionLabel}
+                </div>
+              ) : null;
+
+              if (item.kind === "repository") {
+                const repositoryPinned = pinnedRepos.includes(item.repository.id);
+                const branch = item.repository.branch.startsWith("agent/")
+                  ? item.repository.branch.slice("agent/".length)
+                  : item.repository.branch;
+                return (
+                  <Fragment key={item.key}>
+                    {sectionHeader}
+                    <button
+                      id={itemId}
+                      ref={(node) => setItemRef(item.key, node)}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onClick={() => activate(item)}
+                      className={cn(
+                        "flex w-full min-w-0 items-center gap-2 px-4 py-1.5 text-left outline-none",
+                        active ? "bg-accent/80" : "hover:bg-accent/40",
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 truncate text-[12px]">
+                        {item.repository.name}
+                      </span>
+                      {repositoryPinned ? (
+                        <StarIcon
+                          aria-hidden
+                          className="size-2.5 shrink-0 fill-current text-warning/80"
+                        />
+                      ) : null}
+                      <span
+                        className="max-w-40 min-w-0 shrink-0 truncate font-mono text-[10px] text-muted-foreground"
+                        title={item.repository.branch}
+                      >
+                        {branch || "no branch"}
+                      </span>
+                    </button>
+                  </Fragment>
+                );
+              }
+
+              if (item.kind === "playbook") {
+                return (
+                  <Fragment key={item.key}>
+                    {sectionHeader}
+                    <button
+                      id={itemId}
+                      ref={(node) => setItemRef(item.key, node)}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      disabled={busyKey !== null}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onClick={() => activate(item)}
+                      className={cn(
+                        "flex w-full min-w-0 items-start gap-2 px-4 py-1.5 text-left outline-none disabled:opacity-60",
+                        active ? "bg-accent/80" : "hover:bg-accent/40",
+                      )}
+                    >
+                      <span className="mt-0.5 flex h-4 shrink-0 items-center justify-center rounded border border-agent/30 bg-agent/10 px-1 font-mono text-[8.5px] leading-none text-agent">
+                        omp
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-[12px]">{item.playbook.label}</span>
+                          {busyKey === item.key ? (
+                            <Spinner className="size-2.5 shrink-0" />
+                          ) : null}
+                        </span>
+                        <span className="block truncate text-[10px] text-muted-foreground">
+                          {item.playbook.description}
+                        </span>
+                      </span>
+                    </button>
+                  </Fragment>
+                );
+              }
+
+              const Icon = UTILITY_ICON[item.utility];
+              return (
+                <Fragment key={item.key}>
+                  {sectionHeader}
+                  <button
+                    id={itemId}
+                    ref={(node) => setItemRef(item.key, node)}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    tabIndex={-1}
+                    disabled={busyKey !== null}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => activate(item)}
+                    className={cn(
+                      "flex w-full min-w-0 items-center gap-2 px-4 py-1.5 text-left text-[11.5px] outline-none disabled:opacity-60",
+                      active ? "bg-accent/80" : "hover:bg-accent/40",
+                    )}
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {busyKey === item.key ? (
+                      <Spinner className="size-2.5 shrink-0" />
+                    ) : null}
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+
+          {feedback ? (
+            <div
+              role={feedback.tone === "error" ? "alert" : "status"}
+              className={cn(
+                "flex shrink-0 items-start gap-1.5 border-t border-border/60 px-4 py-1.5 text-[10.5px] leading-relaxed",
+                feedback.tone === "error"
+                  ? "bg-danger/5 text-danger"
+                  : feedback.tone === "success"
+                    ? "bg-success/5 text-success"
+                    : "text-muted-foreground",
+              )}
+            >
+              {feedback.tone === "error" ? (
+                <AlertCircleIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+              ) : feedback.tone === "success" ? (
+                <CheckIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+              ) : null}
+              <p className="min-w-0">{feedback.text}</p>
+            </div>
+          ) : null}
+
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-4 py-1.5 font-mono text-[9.5px] text-muted-foreground">
+            <span>↑↓ navigate</span>
+            <span>Enter open / run</span>
+            <span>⌘↵ target repository</span>
+            <span>Esc close</span>
+            <span className="ml-auto">
+              {target
+                ? `5 playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
+                : "Select a repository"}
+            </span>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

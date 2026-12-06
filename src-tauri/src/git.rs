@@ -1,0 +1,1779 @@
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use crate::contracts::{
+    DiffMode, DiffResult, FileChange, RepositoryDetail, RepositoryHygiene, RepositorySummary,
+    WorktreeInfo,
+};
+use crate::error::AppError;
+use crate::local_modification::{estimate_local_modification, is_safe_relative_path};
+use crate::metadata::{self, GitMetadata};
+use crate::process::{run_command, CommandOutput, CommandSpec};
+use crate::time_util::{iso_from_system_time, system_time_millis};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
+const STATUS_MAX_BYTES: usize = 2 * 1024 * 1024;
+const NUMSTAT_MAX_BYTES: usize = 1024 * 1024;
+const DIFF_MAX_BYTES: usize = 512 * 1024;
+const CONFIG_MAX_BYTES: usize = 256 * 1024;
+const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
+const STDERR_MAX_BYTES: usize = 32 * 1024;
+const UNTRACKED_READ_BYTES: usize = 256 * 1024;
+const MAX_UNTRACKED_READS: usize = 200;
+const MAX_UNTRACKED_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_REFS: usize = 200;
+
+/// Fixed defensive configuration. Local repository configuration must never be able to spawn an
+/// implicit subprocess (hook, fsmonitor, external diff, textconv, shell filter) or reach a network
+/// transport. Every diff invocation additionally passes `--no-ext-diff --no-textconv`, and the
+/// repository configuration is rejected when it defines an executable filter.
+const BASE_ARGS: &[&str] = &[
+    "--no-pager",
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.logAllRefUpdates=false",
+    "-c",
+    "core.sshCommand=/usr/bin/false",
+    "-c",
+    "color.ui=false",
+    "-c",
+    "advice.detachedHead=false",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "fetch.recurseSubmodules=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.file.allow=never",
+    "-c",
+    "protocol.git.allow=never",
+    "-c",
+    "protocol.ssh.allow=never",
+    "-c",
+    "protocol.https.allow=never",
+    "-c",
+    "protocol.http.allow=never",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+    "-c",
+    "protocol.ftp.allow=never",
+    "-c",
+    "protocol.ftps.allow=never",
+    "-c",
+    "protocol.rsync.allow=never",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "diff.external=/usr/bin/false",
+    "-c",
+    "diff.trustExitCode=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.orderFile=/dev/null",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+];
+
+static GIT_BINARY: LazyLock<String> = LazyLock::new(|| {
+    for candidate in [
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/usr/bin/git",
+    ] {
+        if Path::new(candidate).is_file() {
+            return candidate.to_string();
+        }
+    }
+    "git".to_string()
+});
+
+pub fn git_binary() -> &'static str {
+    GIT_BINARY.as_str()
+}
+
+fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, String)> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    let mut environment = vec![
+        (
+            "PATH".to_string(),
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+        ),
+        ("HOME".to_string(), home),
+        ("LC_ALL".to_string(), "C".to_string()),
+        ("LANG".to_string(), "C".to_string()),
+        ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        ("GIT_PAGER".to_string(), "cat".to_string()),
+        ("PAGER".to_string(), "cat".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+        ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_ALLOW_PROTOCOL".to_string(), String::new()),
+        ("GIT_PROTOCOL_FROM_USER".to_string(), "0".to_string()),
+        ("GIT_NO_LAZY_FETCH".to_string(), "1".to_string()),
+        ("GIT_SSH_COMMAND".to_string(), "/usr/bin/false".to_string()),
+        ("GIT_SSH".to_string(), "/usr/bin/false".to_string()),
+        ("GIT_ASKPASS".to_string(), "/usr/bin/false".to_string()),
+        ("SSH_ASKPASS".to_string(), "/usr/bin/false".to_string()),
+        ("GIT_EDITOR".to_string(), "/usr/bin/false".to_string()),
+        (
+            "GIT_SEQUENCE_EDITOR".to_string(),
+            "/usr/bin/false".to_string(),
+        ),
+        ("GIT_MERGE_AUTOEDIT".to_string(), "no".to_string()),
+        (
+            "GIT_WORK_TREE".to_string(),
+            repo.to_string_lossy().into_owned(),
+        ),
+        (
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM".to_string(),
+            "0".to_string(),
+        ),
+    ];
+    if let Some(parent) = repo.parent() {
+        environment.push((
+            "GIT_CEILING_DIRECTORIES".to_string(),
+            parent.to_string_lossy().into_owned(),
+        ));
+    }
+    if let Some(metadata) = metadata {
+        // Bind every command to the gitdir validated by the containment checks instead of
+        // rediscovering `.git`, which could have been swapped after validation.
+        environment.push((
+            "GIT_DIR".to_string(),
+            metadata.git_dir.to_string_lossy().into_owned(),
+        ));
+        environment.push((
+            "GIT_COMMON_DIR".to_string(),
+            metadata.common_dir.to_string_lossy().into_owned(),
+        ));
+    }
+    if let Ok(tmpdir) = std::env::var("TMPDIR") {
+        environment.push(("TMPDIR".to_string(), tmpdir));
+    }
+    environment
+}
+
+fn config_environment() -> Vec<(String, String)> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    let mut environment = vec![
+        (
+            "PATH".to_string(),
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+        ),
+        ("HOME".to_string(), home),
+        ("LC_ALL".to_string(), "C".to_string()),
+        ("LANG".to_string(), "C".to_string()),
+        ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        ("GIT_PAGER".to_string(), "cat".to_string()),
+        ("PAGER".to_string(), "cat".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+        ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_CEILING_DIRECTORIES".to_string(), "/".to_string()),
+        ("GIT_NO_LAZY_FETCH".to_string(), "1".to_string()),
+    ];
+    if let Ok(tmpdir) = std::env::var("TMPDIR") {
+        environment.push(("TMPDIR".to_string(), tmpdir));
+    }
+    environment
+}
+
+async fn run_git(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout: usize,
+) -> std::io::Result<CommandOutput> {
+    let mut spec = CommandSpec::new(git_binary(), repo.to_path_buf());
+    spec.args = BASE_ARGS
+        .iter()
+        .chain(args.iter())
+        .map(|value| (*value).to_string())
+        .collect();
+    spec.env = git_environment(repo, metadata);
+    spec.timeout = timeout;
+    spec.max_stdout = max_stdout;
+    spec.max_stderr = STDERR_MAX_BYTES;
+    run_command(spec).await
+}
+
+/// Reads one explicitly validated config file from a neutral non-repository cwd. Git parses the
+/// keys without following includes; the returned keys are then screened before repository use.
+async fn run_config_file(file: &Path) -> std::io::Result<CommandOutput> {
+    let mut spec = CommandSpec::new(git_binary(), PathBuf::from("/"));
+    spec.args = vec![
+        "config".to_string(),
+        "--file".to_string(),
+        file.to_string_lossy().into_owned(),
+        "--no-includes".to_string(),
+        "--null".to_string(),
+        "--list".to_string(),
+    ];
+    spec.env = config_environment();
+    spec.timeout = GIT_TIMEOUT;
+    spec.max_stdout = CONFIG_MAX_BYTES;
+    spec.max_stderr = STDERR_MAX_BYTES;
+    run_command(spec).await
+}
+
+/// Public failure summary. Raw Git stderr can echo repository paths or remote URLs, so only the
+/// timeout and size-cap nature is preserved alongside a fixed reason.
+fn git_failure(output: &CommandOutput) -> &'static str {
+    if output.timed_out {
+        "Git command timed out"
+    } else if output.overflow {
+        "Git output exceeded the size limit"
+    } else {
+        "Git command failed"
+    }
+}
+
+async fn git_or_throw(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<String, AppError> {
+    let output = run_git(repo, metadata, args, timeout, max_stdout)
+        .await
+        .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.code != Some(0) {
+        return Err(AppError::new(git_failure(&output)));
+    }
+    Ok(output.stdout)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut value = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut value, "{byte:02x}");
+    }
+    value
+}
+
+pub fn repository_id(canonical_path: &Path) -> String {
+    let digest = Sha256::digest(canonical_path.to_string_lossy().as_bytes());
+    hex(&digest)[..20].to_string()
+}
+
+/// Stable repository ids are the first 20 hex characters of the SHA-256 of the canonical path.
+pub(crate) fn is_repository_id(value: &str) -> bool {
+    value.len() == 20
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusKind {
+    Tracked,
+    Untracked,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub x: char,
+    pub y: char,
+    pub kind: StatusKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawStatus {
+    pub entries: Vec<StatusEntry>,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: i64,
+    pub behind: i64,
+}
+
+fn split_fields(line: &str, count: usize) -> Option<(Vec<&str>, &str)> {
+    let mut fields = Vec::with_capacity(count);
+    let mut index = 0_usize;
+    for _ in 0..count {
+        let space = line.get(index..)?.find(' ')? + index;
+        fields.push(line.get(index..space)?);
+        index = space + 1;
+    }
+    Some((fields, line.get(index..)?))
+}
+
+fn valid_xy(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(x) = chars.next() else {
+        return false;
+    };
+    let Some(y) = chars.next() else {
+        return false;
+    };
+    if chars.next().is_some() {
+        return false;
+    }
+    const ALLOWED: &str = ".MTADRCU";
+    ALLOWED.contains(x) && ALLOWED.contains(y)
+}
+
+pub fn parse_status(output: &str) -> RawStatus {
+    let tokens: Vec<&str> = output.split('\0').collect();
+    let mut entries = Vec::new();
+    let mut branch = "HEAD".to_string();
+    let mut upstream = None;
+    let mut ahead = 0_i64;
+    let mut behind = 0_i64;
+
+    let mut index = 0_usize;
+    while index < tokens.len() {
+        let raw_token = tokens[index];
+        if raw_token.is_empty() {
+            index += 1;
+            continue;
+        }
+        let line = raw_token;
+
+        if let Some(value) = line.strip_prefix("# branch.head ") {
+            let value = value.trim();
+            if !value.is_empty() && value != "(detached)" {
+                branch = value.to_string();
+            }
+            index += 1;
+            continue;
+        }
+        if line.starts_with("# branch.oid ") {
+            index += 1;
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("# branch.upstream ") {
+            let value = value.trim();
+            upstream = if value.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            };
+            index += 1;
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("# branch.ab ") {
+            if let Some((left, right)) = value.trim().split_once(" -") {
+                if let Some(left) = left.strip_prefix('+') {
+                    if let (Ok(left), Ok(right)) = (left.parse::<i64>(), right.parse::<i64>()) {
+                        ahead = left;
+                        behind = right;
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if line.starts_with("# ") {
+            index += 1;
+            continue;
+        }
+
+        let Some(kind) = line.chars().next() else {
+            index += 1;
+            continue;
+        };
+        if kind == '?' {
+            let path = line.get(2..).unwrap_or("");
+            if !path.is_empty() {
+                entries.push(StatusEntry {
+                    path: path.to_string(),
+                    previous_path: None,
+                    x: '?',
+                    y: '?',
+                    kind: StatusKind::Untracked,
+                });
+            }
+            index += 1;
+            continue;
+        }
+        if kind == '!' {
+            index += 1;
+            continue;
+        }
+        if kind == '1' {
+            if let Some((fields, rest)) = split_fields(line, 8) {
+                if let Some(xy) = fields.get(1).copied() {
+                    if valid_xy(xy) && !rest.is_empty() {
+                        let mut chars = xy.chars();
+                        entries.push(StatusEntry {
+                            path: rest.to_string(),
+                            previous_path: None,
+                            x: chars.next().unwrap_or('.'),
+                            y: chars.next().unwrap_or('.'),
+                            kind: StatusKind::Tracked,
+                        });
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if kind == '2' {
+            if let Some((fields, rest)) = split_fields(line, 9) {
+                if let Some(xy) = fields.get(1).copied() {
+                    if valid_xy(xy) && !rest.is_empty() {
+                        let previous = tokens.get(index + 1).copied().unwrap_or("");
+                        if !previous.is_empty() {
+                            index += 1;
+                        }
+                        let mut chars = xy.chars();
+                        entries.push(StatusEntry {
+                            path: rest.to_string(),
+                            previous_path: if previous.is_empty() {
+                                None
+                            } else {
+                                Some(previous.to_string())
+                            },
+                            x: chars.next().unwrap_or('.'),
+                            y: chars.next().unwrap_or('.'),
+                            kind: StatusKind::Tracked,
+                        });
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if kind == 'u' {
+            if let Some((fields, rest)) = split_fields(line, 10) {
+                if let Some(xy) = fields.get(1).copied() {
+                    if valid_xy(xy) && !rest.is_empty() {
+                        let mut chars = xy.chars();
+                        entries.push(StatusEntry {
+                            path: rest.to_string(),
+                            previous_path: None,
+                            x: chars.next().unwrap_or('U'),
+                            y: chars.next().unwrap_or('U'),
+                            kind: StatusKind::Conflict,
+                        });
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        index += 1;
+    }
+
+    RawStatus {
+        entries,
+        branch,
+        upstream,
+        ahead,
+        behind,
+    }
+}
+
+async fn status_output(repo: &Path, metadata: Option<&GitMetadata>) -> Result<String, AppError> {
+    let path = repo.to_path_buf();
+    let root = metadata.map(|metadata| metadata.workspace_root.clone());
+    tokio::task::spawn_blocking(move || {
+        let fallback;
+        let root = match root.as_deref() {
+            Some(root) => root,
+            None => {
+                fallback = fs::canonicalize(&path)
+                    .map_err(|_| AppError::new("Could not resolve repository working tree"))?;
+                &fallback
+            }
+        };
+        metadata::validate_status_tree(&path, root).map_err(AppError::new)
+    })
+    .await
+    .map_err(|_| AppError::new("Could not validate repository working tree"))??;
+
+    let output = run_git(
+        repo,
+        metadata,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
+        GIT_TIMEOUT,
+        STATUS_MAX_BYTES,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.timed_out {
+        return Err(AppError::new("Git status timed out"));
+    }
+    if output.overflow {
+        return Err(AppError::new(
+            "Git status output exceeds the inspection limit",
+        ));
+    }
+    if output.code != Some(0) {
+        return Err(AppError::new("Could not read Git status"));
+    }
+    Ok(output.stdout)
+}
+
+async fn read_status(repo: &Path, metadata: Option<&GitMetadata>) -> Result<RawStatus, AppError> {
+    Ok(parse_status(&status_output(repo, metadata).await?))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineStat {
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+pub fn parse_numstat(output: &str) -> HashMap<String, LineStat> {
+    let tokens: Vec<&str> = output.split('\0').collect();
+    let mut stats = HashMap::new();
+    let mut index = 0_usize;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if token.is_empty() {
+            index += 1;
+            continue;
+        }
+        let Some(first_tab) = token.find('\t') else {
+            index += 1;
+            continue;
+        };
+        let Some(second_offset) = token.get(first_tab + 1..).and_then(|rest| rest.find('\t'))
+        else {
+            index += 1;
+            continue;
+        };
+        let second_tab = first_tab + 1 + second_offset;
+        let add_raw = &token[..first_tab];
+        let delete_raw = &token[first_tab + 1..second_tab];
+        let mut file_path = token.get(second_tab + 1..).unwrap_or("");
+
+        if file_path.is_empty() {
+            let Some(next) = tokens.get(index + 2).copied() else {
+                index += 1;
+                continue;
+            };
+            index += 2;
+            file_path = next;
+        }
+        if file_path.is_empty() {
+            index += 1;
+            continue;
+        }
+        let additions = if add_raw == "-" {
+            0
+        } else {
+            add_raw.parse::<u64>().unwrap_or(0)
+        };
+        let deletions = if delete_raw == "-" {
+            0
+        } else {
+            delete_raw.parse::<u64>().unwrap_or(0)
+        };
+        stats.insert(
+            file_path.to_string(),
+            LineStat {
+                additions,
+                deletions,
+            },
+        );
+        index += 1;
+    }
+    stats
+}
+
+async fn read_numstat(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    cached: bool,
+) -> Result<HashMap<String, LineStat>, AppError> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--numstat",
+        "-z",
+        "--ignore-submodules=all",
+    ];
+    if cached {
+        args.push("--cached");
+    }
+    let output = run_git(repo, metadata, &args, GIT_TIMEOUT, NUMSTAT_MAX_BYTES)
+        .await
+        .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.timed_out {
+        return Err(AppError::new("Git diff stats timed out"));
+    }
+    if output.overflow {
+        return Err(AppError::new("Git diff stats exceed the inspection limit"));
+    }
+    if output.code != Some(0) {
+        return Err(AppError::new("Could not read Git diff stats"));
+    }
+    Ok(parse_numstat(&output.stdout))
+}
+
+struct UntrackedCount {
+    lines: u64,
+    bytes_read: u64,
+    truncated: bool,
+}
+
+fn count_untracked_lines(repo: &Path, relative: &str, max_bytes: u64) -> UntrackedCount {
+    if !is_safe_relative_path(relative) {
+        return UntrackedCount {
+            lines: 0,
+            bytes_read: 0,
+            truncated: false,
+        };
+    }
+    let absolute = repo.join(relative);
+    let info = match fs::symlink_metadata(&absolute) {
+        Ok(info) => info,
+        Err(_) => {
+            return UntrackedCount {
+                lines: 0,
+                bytes_read: 0,
+                truncated: false,
+            };
+        }
+    };
+    if !info.is_file() || info.len() == 0 || max_bytes == 0 {
+        return UntrackedCount {
+            lines: 0,
+            bytes_read: 0,
+            truncated: false,
+        };
+    }
+
+    use std::io::Read;
+    let mut handle = match fs::File::open(&absolute) {
+        Ok(handle) => handle,
+        Err(_) => {
+            return UntrackedCount {
+                lines: 0,
+                bytes_read: 0,
+                truncated: true,
+            };
+        }
+    };
+    let size = usize::try_from(info.len()).unwrap_or(UNTRACKED_READ_BYTES);
+    let budget = usize::try_from(max_bytes).unwrap_or(UNTRACKED_READ_BYTES);
+    let length = UNTRACKED_READ_BYTES.min(size).min(budget);
+    let mut buffer = vec![0_u8; length];
+    let bytes_read = match handle.read(&mut buffer) {
+        Ok(bytes_read) => bytes_read,
+        Err(_) => {
+            return UntrackedCount {
+                lines: 0,
+                bytes_read: 0,
+                truncated: true,
+            };
+        }
+    };
+    if bytes_read == 0 {
+        return UntrackedCount {
+            lines: 0,
+            bytes_read: 0,
+            truncated: info.len() > 0,
+        };
+    }
+    let chunk = &buffer[..bytes_read];
+    if chunk.contains(&0) {
+        return UntrackedCount {
+            lines: 0,
+            bytes_read: bytes_read as u64,
+            truncated: false,
+        };
+    }
+    let newlines = chunk.iter().filter(|byte| **byte == b'\n').count() as u64;
+    let lines = if chunk.last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines + 1
+    };
+    UntrackedCount {
+        lines,
+        bytes_read: bytes_read as u64,
+        truncated: info.len() > bytes_read as u64,
+    }
+}
+
+async fn read_last_fetch(repo: &Path, metadata: Option<&GitMetadata>) -> Option<String> {
+    let common = git_or_throw(
+        repo,
+        metadata,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        GIT_TIMEOUT,
+        CONFIG_MAX_BYTES,
+    )
+    .await
+    .ok()?;
+    let common = common.trim();
+    if common.is_empty() {
+        return None;
+    }
+    let metadata = fs::metadata(Path::new(common).join("FETCH_HEAD")).ok()?;
+    metadata.modified().ok().and_then(iso_from_system_time)
+}
+
+pub async fn worktree_list(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<Vec<WorktreeInfo>, AppError> {
+    let output = git_or_throw(
+        repo,
+        metadata,
+        &["worktree", "list", "--porcelain", "-z"],
+        GIT_TIMEOUT,
+        1024 * 1024,
+    )
+    .await?;
+    Ok(parse_worktrees(&output))
+}
+
+pub fn parse_worktrees(output: &str) -> Vec<WorktreeInfo> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current = Vec::new();
+    let tokens: Vec<&str> = if output.contains('\0') {
+        output.split('\0').collect()
+    } else {
+        output.lines().collect()
+    };
+    for line in tokens {
+        if line.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(line);
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+
+    let mut worktrees = Vec::with_capacity(blocks.len());
+    for (index, block) in blocks.iter().enumerate() {
+        let mut path = None;
+        let mut head = String::new();
+        let mut branch: Option<String> = None;
+        let mut is_bare = false;
+        let mut detached = false;
+        for line in block {
+            if let Some(value) = line.strip_prefix("worktree ") {
+                path = Some(value.to_string());
+            } else if let Some(value) = line.strip_prefix("HEAD ") {
+                head = value.to_string();
+            } else if let Some(value) = line.strip_prefix("branch ") {
+                branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_string(),
+                );
+            } else if *line == "bare" {
+                is_bare = true;
+            } else if *line == "detached" {
+                detached = true;
+            }
+        }
+        let Some(path) = path else {
+            continue;
+        };
+        let is_detached = detached || (branch.is_none() && !is_bare);
+        worktrees.push(WorktreeInfo {
+            path,
+            branch: if is_detached { None } else { branch },
+            head,
+            is_main: index == 0,
+            is_bare,
+            is_detached,
+        });
+    }
+    worktrees
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct BranchRefs {
+    master: bool,
+    main: bool,
+}
+
+/// Reads the two local branch refs through `for-each-ref`, so packed refs count without any
+/// network access. A failure degrades the hygiene flag instead of failing the inspection.
+async fn read_branch_refs(repo: &Path, metadata: Option<&GitMetadata>) -> BranchRefs {
+    let output = match run_git(
+        repo,
+        metadata,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/master",
+            "refs/heads/main",
+        ],
+        GIT_TIMEOUT,
+        64 * 1024,
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(_) => return BranchRefs::default(),
+    };
+    if output.code != Some(0) || output.overflow || output.timed_out {
+        return BranchRefs::default();
+    }
+    let mut refs = BranchRefs::default();
+    for line in output.stdout.lines() {
+        match line.trim() {
+            "refs/heads/master" => refs.master = true,
+            "refs/heads/main" => refs.main = true,
+            _ => {}
+        }
+    }
+    refs
+}
+
+fn has_agents_doc(repo: &Path) -> bool {
+    ["AGENTS.md", "CLAUDE.md"].iter().any(|name| {
+        fs::symlink_metadata(repo.join(name))
+            .map(|metadata| metadata.is_file())
+            .unwrap_or(false)
+    })
+}
+
+#[derive(Debug)]
+pub struct Inspection {
+    pub summary: RepositorySummary,
+    pub files: Vec<FileChange>,
+}
+
+struct FileComputation {
+    files: Vec<FileChange>,
+    staged: u64,
+    unstaged: u64,
+    untracked: u64,
+    conflicts: u64,
+    additions: u64,
+    deletions: u64,
+    local_modification_estimate: Option<crate::contracts::LocalModificationEstimate>,
+    warnings: Vec<String>,
+}
+
+fn compute_files(
+    repo: PathBuf,
+    entries: Vec<StatusEntry>,
+    staged_stats: HashMap<String, LineStat>,
+    unstaged_stats: HashMap<String, LineStat>,
+) -> FileComputation {
+    let mut warnings = Vec::new();
+    let mut estimate = None;
+    if !entries.is_empty() {
+        let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let estimated = estimate_local_modification(&repo, &paths);
+        estimate = estimated.estimate;
+        warnings.extend(estimated.warnings);
+    }
+
+    let mut files = Vec::with_capacity(entries.len());
+    let mut staged = 0_u64;
+    let mut unstaged = 0_u64;
+    let mut untracked = 0_u64;
+    let mut conflicts = 0_u64;
+    let mut additions = 0_u64;
+    let mut deletions = 0_u64;
+    let mut untracked_reads = 0_usize;
+    let mut untracked_budget = MAX_UNTRACKED_BYTES;
+    let mut untracked_approximate = false;
+    let mut untracked_skipped = 0_u64;
+
+    for entry in entries {
+        let staged_stat = staged_stats.get(&entry.path);
+        let unstaged_stat = unstaged_stats.get(&entry.path);
+        let mut file_additions = staged_stat.map_or(0, |stat| stat.additions)
+            + unstaged_stat.map_or(0, |stat| stat.additions);
+        let file_deletions = staged_stat.map_or(0, |stat| stat.deletions)
+            + unstaged_stat.map_or(0, |stat| stat.deletions);
+
+        match entry.kind {
+            StatusKind::Untracked => {
+                untracked += 1;
+                if !is_safe_relative_path(&entry.path) {
+                    untracked_skipped += 1;
+                } else if untracked_reads < MAX_UNTRACKED_READS && untracked_budget > 0 {
+                    let counted = count_untracked_lines(&repo, &entry.path, untracked_budget);
+                    file_additions = counted.lines;
+                    untracked_budget = untracked_budget.saturating_sub(counted.bytes_read);
+                    untracked_reads += 1;
+                    if counted.truncated {
+                        untracked_approximate = true;
+                    }
+                } else {
+                    untracked_skipped += 1;
+                }
+            }
+            StatusKind::Conflict => {
+                conflicts += 1;
+                unstaged += 1;
+            }
+            StatusKind::Tracked => {
+                if entry.x != '.' {
+                    staged += 1;
+                }
+                if entry.y != '.' {
+                    unstaged += 1;
+                }
+            }
+        }
+
+        additions += file_additions;
+        deletions += file_deletions;
+
+        let status = match entry.kind {
+            StatusKind::Untracked => "??".to_string(),
+            StatusKind::Conflict => "U".to_string(),
+            StatusKind::Tracked => {
+                if entry.x != '.' {
+                    entry.x.to_string()
+                } else {
+                    entry.y.to_string()
+                }
+            }
+        };
+
+        files.push(FileChange {
+            path: entry.path,
+            previous_path: entry.previous_path,
+            status,
+            staged: entry.kind == StatusKind::Tracked && entry.x != '.',
+            unstaged: entry.kind == StatusKind::Conflict
+                || (entry.kind == StatusKind::Tracked && entry.y != '.'),
+            untracked: entry.kind == StatusKind::Untracked,
+            conflicted: entry.kind == StatusKind::Conflict,
+            additions: file_additions,
+            deletions: file_deletions,
+        });
+    }
+
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    if untracked_approximate {
+        warnings
+            .push("Untracked additions are approximate (per-file read cap reached)".to_string());
+    }
+    if untracked_skipped > 0 {
+        warnings.push(format!(
+            "{untracked_skipped} untracked file(s) were not counted (inspection budget)"
+        ));
+    }
+
+    FileComputation {
+        files,
+        staged,
+        unstaged,
+        untracked,
+        conflicts,
+        additions,
+        deletions,
+        local_modification_estimate: estimate,
+        warnings,
+    }
+}
+
+pub async fn inspect_repository(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<Inspection, AppError> {
+    let status = read_status(repo, metadata).await?;
+    inspect_observed_repository(repo, metadata, status).await
+}
+
+pub(crate) async fn inspect_observed_repository(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    status: RawStatus,
+) -> Result<Inspection, AppError> {
+    let (staged_stats, unstaged_stats, last_fetch, worktrees, branch_refs) = tokio::join!(
+        read_numstat(repo, metadata, true),
+        read_numstat(repo, metadata, false),
+        read_last_fetch(repo, metadata),
+        worktree_list(repo, metadata),
+        read_branch_refs(repo, metadata),
+    );
+    let staged_stats = staged_stats?;
+    let unstaged_stats = unstaged_stats?;
+
+    let mut warnings = Vec::new();
+    let worktrees = match worktrees {
+        Ok(worktrees) => worktrees,
+        Err(_) => {
+            warnings.push("Worktree list is unavailable".to_string());
+            Vec::new()
+        }
+    };
+
+    let repo_owned = repo.to_path_buf();
+    let entries = status.entries;
+    let computation = tokio::task::spawn_blocking(move || {
+        compute_files(repo_owned, entries, staged_stats, unstaged_stats)
+    })
+    .await
+    .map_err(|_| AppError::new("Could not inspect repository"))?;
+
+    warnings.extend(computation.warnings);
+    let name = repo
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| repo.to_string_lossy().into_owned());
+    let path_string = repo.to_string_lossy().into_owned();
+    let is_agent_branch = status.branch.starts_with("agent/");
+    let is_worktree = metadata.map_or(false, |metadata| metadata.is_worktree);
+    let hygiene = RepositoryHygiene {
+        uses_legacy_master: status.branch == "master"
+            || (branch_refs.master && !branch_refs.main),
+        behind_upstream: status.behind > 0,
+        has_detached_head: status.branch == "HEAD",
+        can_fast_forward: status.upstream.is_some()
+            && status.behind > 0
+            && status.ahead == 0
+            && computation.staged == 0
+            && computation.unstaged == 0
+            && computation.untracked == 0
+            && computation.conflicts == 0,
+        has_agents_doc: has_agents_doc(repo),
+    };
+
+    let summary = RepositorySummary {
+        id: repository_id(repo),
+        name,
+        path: path_string,
+        branch: status.branch,
+        upstream: status.upstream,
+        ahead: status.ahead,
+        behind: status.behind,
+        staged: computation.staged,
+        unstaged: computation.unstaged,
+        untracked: computation.untracked,
+        conflicts: computation.conflicts,
+        additions: computation.additions,
+        deletions: computation.deletions,
+        last_fetch,
+        error: None,
+        activity: None,
+        local_modification_estimate: computation.local_modification_estimate,
+        warnings,
+        is_agent_branch,
+        is_worktree,
+        worktrees,
+        hygiene,
+    };
+    Ok(Inspection {
+        summary,
+        files: computation.files,
+    })
+}
+
+pub fn failed_summary(
+    repo: &Path,
+    message: impl Into<String>,
+    is_worktree: bool,
+) -> RepositorySummary {
+    RepositorySummary {
+        id: repository_id(repo),
+        name: repo
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| repo.to_string_lossy().into_owned()),
+        path: repo.to_string_lossy().into_owned(),
+        branch: "unknown".to_string(),
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicts: 0,
+        additions: 0,
+        deletions: 0,
+        last_fetch: None,
+        error: Some(message.into()),
+        activity: None,
+        local_modification_estimate: None,
+        warnings: Vec::new(),
+        is_agent_branch: false,
+        is_worktree,
+        worktrees: Vec::new(),
+        hygiene: RepositoryHygiene::default(),
+    }
+}
+
+pub async fn repository_fingerprint(repo: &Path, metadata: Option<&GitMetadata>) -> String {
+    match observe_status(repo, metadata).await {
+        Ok(observation) => observation.fingerprint,
+        Err(error) => format!("unavailable:{}", error.message()),
+    }
+}
+
+pub(crate) struct StatusObservation {
+    pub status: RawStatus,
+    /// Freshness fingerprint: local worktree state plus branch refs and agent docs.
+    pub fingerprint: String,
+    /// Activity fingerprint: local worktree state only, so metadata changes never rewrite
+    /// real local activity timestamps.
+    pub activity_fingerprint: String,
+}
+
+fn push_fingerprint_stat(parts: &mut Vec<String>, label: &str, path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(info) => {
+            let mtime = info
+                .modified()
+                .ok()
+                .and_then(system_time_millis)
+                .unwrap_or(0);
+            parts.push(format!(
+                "{label}:{}:{mtime}:{}",
+                info.file_type().is_file(),
+                info.len()
+            ));
+        }
+        Err(_) => parts.push(format!("{label}:missing")),
+    }
+}
+
+/// One preflight and one Git status read serve the activity fingerprint, the freshness
+/// fingerprint and the inspection.
+pub(crate) async fn observe_status(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<StatusObservation, AppError> {
+    let output = status_output(repo, metadata).await?;
+    let status = parse_status(&output);
+    let mut parts = vec![output];
+    for entry in &status.entries {
+        if !is_safe_relative_path(&entry.path) {
+            parts.push(format!("{}:missing", entry.path));
+            continue;
+        }
+        match fs::symlink_metadata(repo.join(&entry.path)) {
+            Ok(metadata) => {
+                let mtime = metadata
+                    .modified()
+                    .ok()
+                    .and_then(system_time_millis)
+                    .unwrap_or(0);
+                parts.push(format!("{}:{}:{}", entry.path, mtime, metadata.len()));
+            }
+            Err(_) => parts.push(format!("{}:missing", entry.path)),
+        }
+    }
+
+    let discovered_common;
+    let common_dir = if let Some(metadata) = metadata {
+        Some(metadata.common_dir.as_path())
+    } else {
+        discovered_common = git_or_throw(
+            repo,
+            metadata,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            GIT_TIMEOUT,
+            CONFIG_MAX_BYTES,
+        )
+        .await
+        .ok();
+        discovered_common
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(Path::new)
+    };
+    if let Some(common_dir) = common_dir {
+        for name in ["FETCH_HEAD", "index"] {
+            match fs::metadata(common_dir.join(name)) {
+                    Ok(metadata) => {
+                        let mtime = metadata
+                            .modified()
+                            .ok()
+                            .and_then(system_time_millis)
+                            .unwrap_or(0);
+                        parts.push(format!("{name}:{mtime}:{}", metadata.len()));
+                    }
+                    Err(_) => parts.push(format!("{name}:missing")),
+                }
+        }
+    }
+
+    let activity_fingerprint = hex(&Sha256::digest(parts.join("\n").as_bytes()));
+    if let Some(common_dir) = common_dir {
+        for relative in ["refs/heads/main", "refs/heads/master", "packed-refs"] {
+            push_fingerprint_stat(&mut parts, relative, &common_dir.join(relative));
+        }
+    }
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        push_fingerprint_stat(&mut parts, name, &repo.join(name));
+    }
+    let fingerprint = hex(&Sha256::digest(parts.join("\n").as_bytes()));
+    Ok(StatusObservation {
+        status,
+        fingerprint,
+        activity_fingerprint,
+    })
+}
+
+pub async fn resolve_repository_path(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    relative_path: &str,
+) -> Result<String, AppError> {
+    if relative_path.is_empty() || relative_path.len() > 4_096 {
+        return Err(AppError::new("Diff path is invalid"));
+    }
+    if relative_path
+        .chars()
+        .any(|value| value == '\0' || value == '\r' || value == '\n')
+    {
+        return Err(AppError::new("Diff path contains forbidden characters"));
+    }
+    if relative_path.starts_with(':') {
+        return Err(AppError::new(
+            "Paths containing pathspec magic are not allowed",
+        ));
+    }
+    let bytes = relative_path.as_bytes();
+    if Path::new(relative_path).is_absolute()
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
+        return Err(AppError::new(
+            "Diff path must be relative to the repository",
+        ));
+    }
+
+    let mut segments = Vec::new();
+    for segment in relative_path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(AppError::new("Diff path escapes the repository"));
+        }
+        if segment.eq_ignore_ascii_case(".git") {
+            return Err(AppError::new("Diff path may not reference Git metadata"));
+        }
+        if segment.chars().any(char::is_control) {
+            return Err(AppError::new("Diff path contains control characters"));
+        }
+        segments.push(segment);
+    }
+    let normalized = segments.join("/");
+
+    let mut current = repo.to_path_buf();
+    for segment in &segments {
+        current.push(segment);
+        let info = match fs::symlink_metadata(&current) {
+            Ok(info) => info,
+            Err(_) => return Ok(normalized),
+        };
+        if !info.file_type().is_symlink() {
+            continue;
+        }
+        let target = match fs::canonicalize(&current) {
+            Ok(target) => target,
+            Err(_) => return Ok(normalized),
+        };
+        if target != repo && !crate::metadata::is_contained(repo, &target) {
+            return Err(AppError::new("Diff path resolves outside the repository"));
+        }
+        if metadata.is_some_and(|metadata| {
+            [&metadata.git_dir, &metadata.common_dir]
+                .into_iter()
+                .any(|directory| {
+                    target == directory.as_path() || target.starts_with(directory.as_path())
+                })
+        }) {
+            return Err(AppError::new("Diff path resolves into Git metadata"));
+        }
+        current = target;
+    }
+    Ok(normalized)
+}
+
+fn valid_ref_char(value: char) -> bool {
+    !value.is_whitespace()
+        && !value.is_control()
+        && !matches!(value, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+}
+
+pub fn validate_ref_syntax(reference: &str) -> Result<(), AppError> {
+    if reference.is_empty() || reference.len() > 255 {
+        return Err(AppError::new("Git ref is invalid"));
+    }
+    if reference != reference.trim()
+        || reference.starts_with('-')
+        || reference == "@"
+        || reference.contains("..")
+        || reference.contains("@{")
+        || reference.contains("//")
+        || reference.starts_with('/')
+        || reference.ends_with('/')
+        || reference.ends_with('.')
+        || reference.ends_with(".lock")
+        || !reference.chars().all(valid_ref_char)
+    {
+        return Err(AppError::new("Git ref is invalid"));
+    }
+    if reference.split('/').any(|segment| {
+        segment.is_empty()
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.ends_with(".lock")
+            || segment == "@"
+    }) {
+        return Err(AppError::new("Git ref is invalid"));
+    }
+    Ok(())
+}
+
+fn is_oid(value: &str) -> bool {
+    (40..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+pub async fn resolve_commit_ref(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    reference: &str,
+) -> Result<String, AppError> {
+    validate_ref_syntax(reference)?;
+    let resolved = run_git(
+        repo,
+        metadata,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            reference,
+        ],
+        GIT_TIMEOUT,
+        64 * 1024,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    let oid = resolved.stdout.trim();
+    if resolved.code != Some(0) || !is_oid(oid) {
+        return Err(AppError::new("Unknown Git ref"));
+    }
+
+    let commit_ref = format!("{oid}^{{commit}}");
+    let commit = run_git(
+        repo,
+        metadata,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit_ref,
+        ],
+        GIT_TIMEOUT,
+        64 * 1024,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    let commit_oid = commit.stdout.trim();
+    if commit.code != Some(0) || !is_oid(commit_oid) {
+        return Err(AppError::new("Git ref does not point to a commit"));
+    }
+    Ok(commit_oid.to_string())
+}
+
+async fn ensure_head_commit(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<String, AppError> {
+    let result = run_git(
+        repo,
+        metadata,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            "HEAD^{commit}",
+        ],
+        GIT_TIMEOUT,
+        64 * 1024,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    let oid = result.stdout.trim();
+    if result.code != Some(0) || !is_oid(oid) {
+        return Err(AppError::new("Repository has no commits yet"));
+    }
+    Ok(oid.to_string())
+}
+
+pub async fn repository_refs(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<(Vec<String>, bool), AppError> {
+    let output = git_or_throw(
+        repo,
+        metadata,
+        &[
+            "for-each-ref",
+            "--count=201",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        GIT_TIMEOUT,
+        CONFIG_MAX_BYTES,
+    )
+    .await?;
+    let mut refs: Vec<String> = output
+        .lines()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    refs.sort();
+    refs.dedup();
+    let truncated = refs.len() > MAX_REFS;
+    if truncated {
+        refs.truncate(MAX_REFS);
+    }
+    Ok((refs, truncated))
+}
+
+fn config_records_are_safe(output: &str) -> bool {
+    for record in output.split('\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let (key, value) = match record.split_once('\n') {
+            Some((key, value)) => (key, value.trim()),
+            None => (record, ""),
+        };
+        let key = key.to_ascii_lowercase();
+        if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
+            return false;
+        }
+        if value.is_empty() {
+            continue;
+        }
+        let executable_filter = key.starts_with("filter.")
+            && (key.ends_with(".clean") || key.ends_with(".smudge") || key.ends_with(".process"));
+        let external_diff = (key.starts_with("diff.")
+            && (key.ends_with(".command") || key.ends_with(".textconv")))
+            || key == "diff.external";
+        if executable_filter || external_diff {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates the explicit file's containment and size before Git parses it with includes disabled.
+fn validate_config_file(path: &Path, boundary: &Path) -> Result<Option<PathBuf>, AppError> {
+    let info = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(AppError::new("Could not read repository configuration")),
+    };
+    if !info.is_file() && !info.file_type().is_symlink() {
+        return Err(AppError::new(
+            "Repository configuration is not a regular file",
+        ));
+    }
+    let canonical = fs::canonicalize(path)
+        .map_err(|_| AppError::new("Could not read repository configuration"))?;
+    if !crate::metadata::is_contained(boundary, &canonical) {
+        return Err(AppError::new(
+            "Repository configuration resolves outside the Git directory",
+        ));
+    }
+    let metadata = fs::metadata(&canonical)
+        .map_err(|_| AppError::new("Could not read repository configuration"))?;
+    if !metadata.is_file() || metadata.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(AppError::new(
+            "Repository configuration exceeds the inspection limit",
+        ));
+    }
+    Ok(Some(canonical))
+}
+
+pub async fn repository_config_is_safe(metadata: &GitMetadata) -> Result<bool, AppError> {
+    let local_path = metadata.common_dir.join("config");
+    if let Some(file) = validate_config_file(&local_path, &metadata.common_dir)? {
+        let output = run_config_file(&file)
+            .await
+            .map_err(|_| AppError::new("Git command could not be started"))?;
+        if output.timed_out {
+            return Err(AppError::new(
+                "Repository configuration read timed out",
+            ));
+        }
+        if output.overflow {
+            return Err(AppError::new(
+                "Repository configuration exceeds the inspection limit",
+            ));
+        }
+        if output.code != Some(0) {
+            return Err(AppError::new("Could not read repository configuration"));
+        }
+        if !config_records_are_safe(&output.stdout) {
+            return Ok(false);
+        }
+    }
+
+    // Worktree config only counts when present; a read/parse/command failure is fail-closed.
+    let worktree_path = metadata.git_dir.join("config.worktree");
+    if let Some(file) = validate_config_file(&worktree_path, &metadata.git_dir)? {
+        let output = run_config_file(&file)
+            .await
+            .map_err(|_| AppError::new("Git command could not be started"))?;
+        if output.timed_out {
+            return Err(AppError::new("Worktree configuration read timed out"));
+        }
+        if output.overflow {
+            return Err(AppError::new(
+                "Repository configuration exceeds the inspection limit",
+            ));
+        }
+        if output.code != Some(0) {
+            return Err(AppError::new("Could not read worktree configuration"));
+        }
+        if !config_records_are_safe(&output.stdout) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Guards every Git read of a repository: a missing binding or a configuration that enables
+/// includes or external commands fails closed before any command runs.
+pub(crate) async fn ensure_config_safe(metadata: Option<&GitMetadata>) -> Result<(), AppError> {
+    let metadata = metadata.ok_or_else(|| AppError::new("Repository metadata is unavailable"))?;
+    match repository_config_is_safe(metadata).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(AppError::new(
+            "Repository Git configuration contains includes or enables external commands",
+        )),
+        Err(_) => Err(AppError::new("Could not read repository configuration")),
+    }
+}
+
+pub struct DiffRequest {
+    pub mode: DiffMode,
+    pub path: Option<String>,
+    pub reference: Option<String>,
+}
+
+fn is_binary_patch(patch: &str) -> bool {
+    patch.contains("GIT binary patch")
+        || patch
+            .lines()
+            .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ"))
+}
+
+async fn diff_result_from(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    args: &[&str],
+    allow_exit_one: bool,
+) -> Result<DiffResult, AppError> {
+    let output = run_git(repo, metadata, args, DIFF_TIMEOUT, DIFF_MAX_BYTES)
+        .await
+        .map_err(|_| AppError::new("Git command could not be started"))?;
+    let interrupted = output.overflow || output.timed_out;
+    let allowed = if allow_exit_one {
+        output.code == Some(0) || output.code == Some(1)
+    } else {
+        output.code == Some(0)
+    };
+    if !allowed && !interrupted {
+        return Err(AppError::new("Could not read Git diff"));
+    }
+    Ok(DiffResult {
+        binary: is_binary_patch(&output.stdout),
+        patch: output.stdout,
+        truncated: interrupted,
+    })
+}
+
+pub async fn repository_diff(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    request: DiffRequest,
+) -> Result<DiffResult, AppError> {
+    let relative_path = match request.path.as_deref() {
+        Some(value) => Some(resolve_repository_path(repo, metadata, value).await?),
+        None => None,
+    };
+
+    if request.mode == DiffMode::Untracked {
+        let Some(relative) = relative_path.as_deref() else {
+            return Err(AppError::new("Untracked diff requires a path"));
+        };
+        let status = read_status(repo, metadata).await?;
+        let is_untracked = status
+            .entries
+            .iter()
+            .any(|entry| entry.kind == StatusKind::Untracked && entry.path == relative);
+        if !is_untracked {
+            return Err(AppError::new(
+                "Path is not an untracked file in this repository",
+            ));
+        }
+        let file_metadata = match fs::symlink_metadata(repo.join(relative)) {
+            Ok(metadata) => metadata,
+            Err(_) => return Err(AppError::new("Untracked file no longer exists")),
+        };
+        if !file_metadata.is_file() && !file_metadata.file_type().is_symlink() {
+            return Err(AppError::new("Untracked path is not a regular file"));
+        }
+        let path_arg = format!("./{relative}");
+        return diff_result_from(
+            repo,
+            metadata,
+            &[
+                "diff",
+                "--no-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "/dev/null",
+                &path_arg,
+            ],
+            true,
+        )
+        .await;
+    }
+
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--patch",
+        "--ignore-submodules=all",
+    ];
+    if request.mode == DiffMode::Staged {
+        args.push("--cached");
+    }
+
+    if request.mode == DiffMode::Unstaged {
+        let status = read_status(repo, metadata).await?;
+        let conflicted = match relative_path.as_deref() {
+            Some(relative) => status
+                .entries
+                .iter()
+                .any(|entry| entry.kind == StatusKind::Conflict && entry.path == relative),
+            None => status
+                .entries
+                .iter()
+                .any(|entry| entry.kind == StatusKind::Conflict),
+        };
+        if conflicted {
+            // A two-way diff against our side instead of an unparsable combined diff.
+            args.push("--ours");
+        }
+    }
+
+    let compare_target = if request.mode == DiffMode::Compare {
+        let reference = request
+            .reference
+            .as_deref()
+            .ok_or_else(|| AppError::new("Compare diff requires a ref"))?;
+        let target = resolve_commit_ref(repo, metadata, reference).await?;
+        ensure_head_commit(repo, metadata).await?;
+        Some(target)
+    } else {
+        None
+    };
+
+    let compare_arg = compare_target.map(|target| format!("{target}...HEAD"));
+    let mut owned_args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
+    if let Some(compare_arg) = compare_arg.as_deref() {
+        owned_args.push(compare_arg.to_string());
+    }
+    if let Some(relative) = relative_path.as_deref() {
+        owned_args.push("--".to_string());
+        owned_args.push(relative.to_string());
+    }
+    let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+    diff_result_from(repo, metadata, &arg_refs, false).await
+}
+
+/// Shared read-only detail assembly from an already inspected repository. The GUI keeps its own
+/// observation and activity reinjection around it, while the headless query path never writes
+/// `activity.json`.
+pub(crate) async fn assemble_repository_detail(
+    inspection: Inspection,
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> Result<RepositoryDetail, AppError> {
+    let (refs, truncated) = repository_refs(repo, metadata).await?;
+    let mut summary = inspection.summary;
+    if truncated {
+        summary
+            .warnings
+            .push(format!("Refs are limited to the first {} entries", refs.len()));
+    }
+    Ok(RepositoryDetail {
+        repository: summary,
+        files: inspection.files,
+        refs,
+    })
+}
+
+/// Headless detail read. The binding is mandatory so this entry point can never skip the
+/// configuration preflight; `inspect_repository` reads status once without computing the two
+/// freshness fingerprints the GUI needs.
+pub async fn repository_detail(
+    repo: &Path,
+    metadata: &GitMetadata,
+) -> Result<RepositoryDetail, AppError> {
+    ensure_config_safe(Some(metadata)).await?;
+    let inspection = inspect_repository(repo, Some(metadata)).await?;
+    assemble_repository_detail(inspection, repo, Some(metadata)).await
+}

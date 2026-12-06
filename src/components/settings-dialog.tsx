@@ -1,0 +1,390 @@
+import { useEffect, useId, useMemo, useState } from "react";
+import {
+  AlertCircleIcon,
+  FolderOpenIcon,
+  LayersIcon,
+  MonitorIcon,
+  MoonIcon,
+  SaveIcon,
+  StarIcon,
+  SunIcon,
+  Trash2Icon,
+} from "lucide-react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  ACTIVITY_THRESHOLD_OPTIONS,
+  type ActivityThreshold,
+} from "@/lib/activity";
+import type { Settings, SettingsPatch, Theme } from "@/lib/contracts";
+import { pluralize } from "@/lib/format";
+
+const THEME_OPTIONS: readonly {
+  value: Theme;
+  label: string;
+  icon: typeof MonitorIcon;
+}[] = [
+  { value: "system", label: "System", icon: MonitorIcon },
+  { value: "light", label: "Light", icon: SunIcon },
+  { value: "dark", label: "Dark", icon: MoonIcon },
+];
+
+function isActivityThreshold(value: string): value is ActivityThreshold {
+  return ACTIVITY_THRESHOLD_OPTIONS.some((option) => option.value === value);
+}
+
+function isTheme(value: string): value is Theme {
+  return THEME_OPTIONS.some((option) => option.value === value);
+}
+
+/** One folder per line, trimmed, empty lines ignored; Unicode is preserved. */
+function parseExcludedFolders(draft: string): string[] {
+  return draft
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export function SettingsDialog({
+  open,
+  onOpenChange,
+  settings,
+  loading,
+  error,
+  busy,
+  onUpdate,
+  onChooseRoot,
+  onClearRoot,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  settings: Settings | null;
+  loading: boolean;
+  error: string | null;
+  busy: boolean;
+  onUpdate: (patch: SettingsPatch) => Promise<boolean>;
+  onChooseRoot: () => Promise<boolean>;
+  onClearRoot: () => Promise<boolean>;
+}) {
+  const trayId = useId();
+  const exclusionsId = useId();
+  const savedExclusions = settings?.excludedFolders ?? [];
+  const savedExclusionsKey = savedExclusions.join("\n");
+  const [excludedDraft, setExcludedDraft] = useState(savedExclusionsKey);
+  const [excludedDirty, setExcludedDirty] = useState(false);
+  const [excludedSaving, setExcludedSaving] = useState(false);
+  const [excludedSaved, setExcludedSaved] = useState(false);
+  const [excludedError, setExcludedError] = useState(false);
+
+  useEffect(() => {
+    if (!excludedDirty && !excludedSaving) {
+      setExcludedDraft(savedExclusionsKey);
+    }
+  }, [excludedDirty, excludedSaving, savedExclusionsKey]);
+
+  const excludedFolders = useMemo(
+    () => parseExcludedFolders(excludedDraft),
+    [excludedDraft],
+  );
+  const exclusionsChanged =
+    excludedFolders.length !== savedExclusions.length ||
+    excludedFolders.some(
+      (folder, index) => folder !== savedExclusions[index],
+    );
+
+  const saveExclusions = async () => {
+    setExcludedSaving(true);
+    setExcludedSaved(false);
+    setExcludedError(false);
+    let saved = false;
+    try {
+      saved = await onUpdate({ excludedFolders });
+    } catch {
+      saved = false;
+    } finally {
+      setExcludedSaving(false);
+    }
+    if (saved) {
+      setExcludedDirty(false);
+      setExcludedSaved(true);
+    } else {
+      setExcludedError(true);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100vh_-_2rem)] overflow-y-auto supports-[height:100dvh]:max-h-[calc(100dvh_-_2rem)] sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-base">Settings</DialogTitle>
+          <DialogDescription className="text-[11.5px] leading-relaxed">
+            Native preferences persisted locally on this Mac. No data is sent
+            over the network.
+          </DialogDescription>
+        </DialogHeader>
+
+        {error ? (
+          <Alert variant="destructive">
+            <AlertCircleIcon />
+            <AlertTitle>Settings unavailable</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {!settings && loading ? (
+          <div className="flex flex-col gap-3" role="status">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-4 w-40" />
+            <Skeleton className="h-8 w-full" />
+          </div>
+        ) : null}
+
+        {settings ? (
+          <div className="flex flex-col gap-5">
+            <section className="flex flex-col gap-2">
+              <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                Appearance
+              </span>
+              <ToggleGroup
+                type="single"
+                value={settings.theme}
+                onValueChange={(value) => {
+                  if (isTheme(value)) {
+                    void onUpdate({ theme: value });
+                  }
+                }}
+                variant="outline"
+                size="sm"
+                className="grid w-full grid-cols-3"
+                disabled={busy}
+              >
+                {THEME_OPTIONS.map((option) => {
+                  const Icon = option.icon;
+                  return (
+                    <ToggleGroupItem
+                      key={option.value}
+                      value={option.value}
+                      className="gap-1.5 px-2 text-[11px]"
+                    >
+                      <Icon aria-hidden />
+                      {option.label}
+                    </ToggleGroupItem>
+                  );
+                })}
+              </ToggleGroup>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                System follows the macOS preference live.
+              </p>
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                Activity threshold
+              </span>
+              <ToggleGroup
+                type="single"
+                value={settings.activityThreshold}
+                onValueChange={(value) => {
+                  if (isActivityThreshold(value)) {
+                    void onUpdate({ activityThreshold: value });
+                  }
+                }}
+                variant="outline"
+                size="sm"
+                className="grid w-full grid-cols-3"
+                disabled={busy}
+              >
+                {ACTIVITY_THRESHOLD_OPTIONS.map((option) => (
+                  <ToggleGroupItem
+                    key={option.value}
+                    value={option.value}
+                    className="px-2 font-mono text-[11px] tabular"
+                  >
+                    {option.label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Exact boundary between Active and repositories without recent
+                activity. The green dot&apos;s 2-minute filter stays independent.
+              </p>
+            </section>
+
+            <Separator />
+
+            <section className="flex items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-col gap-1">
+                <Label htmlFor={trayId} className="text-xs">
+                  Menu bar icon
+                </Label>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  Shows repository status and quick actions near the clock,
+                  without a restart.
+                </p>
+              </div>
+              <Switch
+                id={trayId}
+                checked={settings.showTrayIcon}
+                onCheckedChange={(checked) => {
+                  void onUpdate({ showTrayIcon: checked });
+                }}
+                disabled={busy}
+              />
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <LayersIcon
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                  Workspace root
+                </span>
+              </div>
+              <p
+                className="truncate font-mono text-[11px] text-foreground"
+                title={settings.root ?? undefined}
+              >
+                {settings.root ?? "No root selected"}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    void onChooseRoot();
+                  }}
+                >
+                  {busy ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <FolderOpenIcon data-icon="inline-start" />
+                  )}
+                  Choose…
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || settings.root === null}
+                  onClick={() => {
+                    void onClearRoot();
+                  }}
+                >
+                  <Trash2Icon data-icon="inline-start" />
+                  Clear
+                </Button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Choosing a folder starts a scan of the new root. Clear removes
+                the root without touching files.
+              </p>
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <Label htmlFor={exclusionsId} className="text-xs">
+                Excluded folders
+              </Label>
+              <textarea
+                id={exclusionsId}
+                value={excludedDraft}
+                onChange={(event) => {
+                  setExcludedDraft(event.target.value);
+                  setExcludedDirty(true);
+                  setExcludedSaved(false);
+                  setExcludedError(false);
+                }}
+                disabled={busy || excludedSaving}
+                spellCheck={false}
+                placeholder={"venv\nassets/generated\nOld Projects"}
+                className="min-h-24 w-full resize-y rounded-md border border-border/70 bg-background px-2 py-1.5 font-mono text-[11px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+              />
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                One folder per line, Unicode accepted. A bare name matches any
+                folder with that name; a relative path must stay under the root.
+                Saving is explicit and triggers a new authoritative scan in
+                Rust; errors keep this draft.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || excludedSaving || !exclusionsChanged}
+                  onClick={() => {
+                    void saveExclusions();
+                  }}
+                >
+                  {excludedSaving ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <SaveIcon data-icon="inline-start" />
+                  )}
+                  Save exclusions
+                </Button>
+                <span className="font-mono text-[10px] text-muted-foreground tabular">
+                  {pluralize(excludedFolders.length, "exclusion", "exclusions")}
+                </span>
+              </div>
+              {excludedError ? (
+                <p className="text-[10.5px] leading-relaxed text-danger">
+                  Failed to save exclusions; the draft is kept.
+                </p>
+              ) : excludedSaved ? (
+                <p className="text-[10.5px] leading-relaxed text-success">
+                  Exclusions saved; the scan restarted.
+                </p>
+              ) : null}
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <StarIcon
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                  Pinned repositories
+                </span>
+                <span className="ml-auto font-mono text-[10px] text-muted-foreground tabular">
+                  {settings.pinnedRepos.length}/100
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Pin from ☆ on a radar row, in the inspector, or from ⌘K. Pin
+                order is priority order, preserved in every filter. Stable ids
+                are persisted by Rust.
+              </p>
+            </section>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -1,0 +1,238 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.375rem;
+  --background: oklch(0.994 0.002 95);
+  --foreground: oklch(0.2 0.006 265);
+  --card: oklch(0.999 0.001 95);
+  --card-foreground: oklch(0.2 0.006 265);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.006 265);
+  --primary: oklch(0.235 0.008 265);
+  --primary-foreground: oklch(0.985 0.002 95);
+  --secondary: oklch(0.968 0.003 265);
+  --secondary-foreground: oklch(0.235 0.008 265);
+  --muted: oklch(0.968 0.003 265);
+  --muted-foreground: oklch(0.52 0.008 265);
+  --accent: oklch(0.962 0.004 265);
+  --accent-foreground: oklch(0.235 0.008 265);
+  --destructive: oklch(0.577 0.245 27.3);
+  --border: oklch(0.917 0.003 265);
+  --input: oklch(0.9 0.004 265);
+  --ring: oklch(0.56 0.04 270);
+  --success: oklch(0.55 0.13 158);
+  --warning: oklch(0.6 0.13 72);
+  --info: oklch(0.55 0.12 245);
+  --danger: oklch(0.56 0.2 24);
+  --agent: oklch(0.53 0.19 295);
+  --selection-bg: oklch(0.6 0.08 280 / 20%);
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.148 0.008 265);
+  --foreground: oklch(0.93 0.004 265);
+  --card: oklch(0.174 0.008 265);
+  --card-foreground: oklch(0.93 0.004 265);
+  --popover: oklch(0.17 0.008 265);
+  --popover-foreground: oklch(0.93 0.004 265);
+  --primary: oklch(0.9 0.006 265);
+  --primary-foreground: oklch(0.18 0.006 265);
+  --secondary: oklch(0.242 0.008 265);
+  --secondary-foreground: oklch(0.9 0.004 265);
+  --muted: oklch(0.22 0.007 265);
+  --muted-foreground: oklch(0.67 0.008 265);
+  --accent: oklch(0.268 0.009 265);
+  --accent-foreground: oklch(0.945 0.004 265);
+  --destructive: oklch(0.637 0.191 24);
+  --border: oklch(0.272 0.008 265);
+  --input: oklch(0.312 0.009 265);
+  --ring: oklch(0.62 0.04 270);
+  --success: oklch(0.74 0.14 158);
+  --warning: oklch(0.8 0.14 82);
+  --info: oklch(0.72 0.1 245);
+  --danger: oklch(0.68 0.18 24);
+  --agent: oklch(0.74 0.15 295);
+  --selection-bg: oklch(0.65 0.08 280 / 35%);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-danger: var(--danger);
+  --color-agent: var(--agent);
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    scrollbar-color: var(--border) transparent;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    margin: 0;
+    font-feature-settings: "cv05" 1, "ss01" 1;
+  }
+
+  ::selection {
+    background: var(--selection-bg);
+  }
+}
+
+@keyframes signal-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 4px color-mix(in oklch, var(--success) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes agent-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--agent) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 4px color-mix(in oklch, var(--agent) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes row-flash {
+  0% {
+    background-color: color-mix(in oklch, var(--success) 13%, transparent);
+  }
+  60% {
+    background-color: color-mix(in oklch, var(--success) 5%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .signal-pulse {
+    animation: signal-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  .agent-pulse {
+    animation: agent-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  .row-flash {
+    animation: row-flash 1.2s ease-out both;
+  }
+}
+
+.radar-row {
+  --radar-metrics: clamp(232px, 27vw, 268px);
+  --radar-branch: clamp(96px, 15vw, 136px);
+  --radar-date: clamp(84px, 10vw, 96px);
+  --radar-gap: 0.625rem;
+  --radar-pad-right: 0.75rem;
+  --radar-surface: color-mix(in oklch, var(--accent) 30%, var(--background));
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr)
+    var(--radar-branch)
+    var(--radar-metrics)
+    var(--radar-date);
+  align-items: center;
+  column-gap: var(--radar-gap);
+  padding-right: var(--radar-pad-right);
+  padding-left: var(--radar-pad-right);
+}
+
+.radar-row[data-cursor="true"] {
+  --radar-surface: color-mix(in oklch, var(--accent) 70%, var(--background));
+}
+
+/* Stays absolute so hover/focus never shifts the grid, ends before the date column, and
+   reuses the row surface so it blends with the current cursor/hover state. */
+.radar-actions {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(
+    var(--radar-pad-right) + var(--radar-date) + var(--radar-gap)
+  );
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+  min-width: calc(var(--radar-metrics) + var(--radar-gap));
+  padding-right: 0.25rem;
+  border-top-left-radius: var(--radius-md);
+  border-bottom-left-radius: var(--radius-md);
+  background-color: var(--radar-surface);
+  box-shadow: -8px 0 12px -8px var(--radar-surface);
+}
+
+@media (max-width: 760px) {
+  .radar-row {
+    --radar-gap: 0.375rem;
+    --radar-pad-right: 0.5rem;
+    --radar-metrics: clamp(232px, 34vw, 252px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signal-pulse,
+  .agent-pulse,
+  .row-flash {
+    animation: none;
+  }
+}

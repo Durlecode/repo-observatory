@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+repo_dir=$(CDPATH= cd "$script_dir/.." && pwd)
+repo_binary="$repo_dir/src-tauri/target/release/repo-observatory-cli"
+
+if [ -n "${REPO_OBSERVATORY_CLI_BIN:-}" ]; then
+  override=$REPO_OBSERVATORY_CLI_BIN
+  case $override in
+    /*) ;;
+    *) override="./$override" ;;
+  esac
+  if [ -f "$override" ] && [ -x "$override" ]; then
+    exec "$override" "$@"
+  fi
+fi
+if [ -f "$repo_binary" ] && [ -x "$repo_binary" ]; then
+  exec "$repo_binary" "$@"
+fi
+
+printf '%s\n' "repo-observatory-cli was not found at src-tauri/target/release." >&2
+printf '%s\n' "Run \"pnpm build:cli\" to build the binary, or set REPO_OBSERVATORY_CLI_BIN to an executable file." >&2
+exit 1

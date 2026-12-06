@@ -1,0 +1,758 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  activityBucket,
+  countRadarFilters,
+  filterAndSortRepositories,
+  filterAndSortRadarRepositories,
+  hasConflictOrError,
+  isAgentTracked,
+  LIVE_OBSERVED_WINDOW_MS,
+  needsAlignment,
+  repositoryDotStatus,
+  selectedActivity,
+  togglePinnedRepo,
+} from "../src/lib/activity";
+import {
+  groupAgentSessions,
+  PLAYBOOKS,
+  preferredAgentSession,
+  preferredPlaybookOrder,
+} from "../src/lib/agents";
+import { formatActivityAge, pluralize, visibleLineDelta } from "../src/lib/format";
+import { repositoryMarkdownContext } from "../src/lib/repository-context";
+import type {
+  ActiveAgentSession,
+  RepositoryActivity,
+  RepositoryHygiene,
+  RepositorySummary,
+  WorktreeInfo,
+} from "../src/lib/contracts";
+
+const HOUR_MS = 60 * 60 * 1_000;
+const NOW_MS = Date.UTC(2026, 0, 1, 12);
+
+function activityAt(lastChangedAt: string | null): RepositoryActivity {
+  return {
+    firstObservedAt: new Date(NOW_MS - 10 * HOUR_MS).toISOString(),
+    lastObservedAt: new Date(NOW_MS).toISOString(),
+    lastChangedAt,
+  };
+}
+
+function hygiene(overrides: Partial<RepositoryHygiene> = {}): RepositoryHygiene {
+  return {
+    usesLegacyMaster: false,
+    behindUpstream: false,
+    hasDetachedHead: false,
+    canFastForward: false,
+    hasAgentsDoc: false,
+    ...overrides,
+  };
+}
+
+function summary(
+  name: string,
+  activity: RepositoryActivity | null,
+  localModificationEstimate: RepositorySummary["localModificationEstimate"] = null,
+  error?: string,
+): RepositorySummary {
+  return {
+    id: name,
+    name,
+    path: `/fixture/${name}`,
+    branch: "main",
+    isAgentBranch: false,
+    isWorktree: false,
+    worktrees: [],
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    staged: 0,
+    unstaged: 0,
+    untracked: 0,
+    conflicts: 0,
+    additions: 0,
+    deletions: 0,
+    lastFetch: null,
+    activity,
+    localModificationEstimate,
+    hygiene: hygiene(),
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+function session(
+  repositoryId: string,
+  blockId: number,
+  state: ActiveAgentSession["state"],
+): ActiveAgentSession {
+  return {
+    repositoryId,
+    harness: "omp",
+    blockId,
+    tabName: `tab-${blockId}`,
+    title: `Session ${blockId}`,
+    state,
+  };
+}
+
+function repo(
+  name: string,
+  overrides: Partial<RepositorySummary> = {},
+): RepositorySummary {
+  return { ...summary(name, activityAt(null)), ...overrides };
+}
+
+function worktree(path: string, branch: string | null): WorktreeInfo {
+  return {
+    path,
+    branch,
+    head: "0123456789abcdef",
+    isMain: false,
+    isBare: false,
+    isDetached: branch === null,
+  };
+}
+
+test("the activity threshold boundary is stale exactly at the threshold", () => {
+  const threshold = 24 * HOUR_MS;
+  assert.equal(
+    activityBucket(
+      summary("at-threshold", activityAt(new Date(NOW_MS - threshold).toISOString())),
+      threshold,
+      NOW_MS,
+    ),
+    "stale",
+  );
+  assert.equal(
+    activityBucket(
+      summary("inside-threshold", activityAt(new Date(NOW_MS - threshold + 1).toISOString())),
+      threshold,
+      NOW_MS,
+    ),
+    "recent",
+  );
+  assert.equal(activityBucket(summary("baseline", activityAt(null)), threshold, NOW_MS), "unknown");
+  assert.equal(activityBucket(summary("missing", null), threshold, NOW_MS), "unknown");
+});
+
+test("activity filters exclude unknown activity from recent and stale", () => {
+  const recent = summary("recent", activityAt(new Date(NOW_MS - HOUR_MS).toISOString()));
+  const stale = summary("stale", activityAt(new Date(NOW_MS - 48 * HOUR_MS).toISOString()));
+  const baseline = summary("baseline", activityAt(null));
+  const missing = summary("missing", null);
+  const repositories = [baseline, recent, missing, stale];
+  const threshold = 24 * HOUR_MS;
+
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "recent", threshold, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["recent"],
+  );
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "stale", threshold, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["stale"],
+  );
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "unknown", threshold, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["baseline", "missing"],
+  );
+});
+
+test("known observed changes sort before unknown activity", () => {
+  const older = summary("older", activityAt(new Date(NOW_MS - 10 * HOUR_MS).toISOString()));
+  const newer = summary("newer", activityAt(new Date(NOW_MS - 2 * HOUR_MS).toISOString()));
+  const baseline = summary("baseline", activityAt(null));
+  const missing = summary("missing", null);
+
+  const sorted = filterAndSortRepositories(
+    [baseline, missing, older, newer],
+    "all",
+    24 * HOUR_MS,
+    NOW_MS,
+  );
+  assert.deepEqual(
+    sorted.map((repository) => repository.name),
+    ["newer", "older", "baseline", "missing"],
+  );
+});
+
+test("baseline activity ranks before missing activity regardless of name", () => {
+  const baseline = summary("z-baseline", activityAt(null));
+  const missing = summary("a-missing", null);
+
+  const sorted = filterAndSortRepositories([missing, baseline], "all", 24 * HOUR_MS, NOW_MS);
+  assert.deepEqual(
+    sorted.map((repository) => repository.name),
+    ["z-baseline", "a-missing"],
+  );
+});
+
+test("an observed change is selected over a newer local estimate", () => {
+  const observedAt = new Date(NOW_MS - 10 * HOUR_MS).toISOString();
+  const estimatedAt = new Date(NOW_MS - HOUR_MS).toISOString();
+  const repository = summary("mixed", activityAt(observedAt), {
+    at: estimatedAt,
+    partial: true,
+  });
+
+  assert.deepEqual(selectedActivity(repository), {
+    at: observedAt,
+    source: "observed",
+    partial: false,
+  });
+  assert.equal(activityBucket(repository, 24 * HOUR_MS, NOW_MS), "recent");
+});
+
+test("the local estimate is a fallback only for a summary without a read error", () => {
+  const estimate = { at: new Date(NOW_MS - 2 * HOUR_MS).toISOString(), partial: true };
+
+  const estimated = summary("estimated", activityAt(null), estimate);
+  assert.deepEqual(selectedActivity(estimated), {
+    at: estimate.at,
+    source: "estimated",
+    partial: true,
+  });
+  assert.equal(activityBucket(estimated, 24 * HOUR_MS, NOW_MS), "recent");
+
+  const errored = summary("errored", activityAt(null), estimate, "Could not inspect repository");
+  assert.equal(selectedActivity(errored), null);
+  assert.equal(activityBucket(errored, 24 * HOUR_MS, NOW_MS), "unknown");
+
+  const invalidEstimate = summary("invalid", activityAt(null), {
+    at: "not-a-date",
+    partial: false,
+  });
+  assert.equal(selectedActivity(invalidEstimate), null);
+
+  // A repository that was observed before failing keeps its observed date.
+  const observedErrored = summary(
+    "observed-errored",
+    activityAt(new Date(NOW_MS - HOUR_MS).toISOString()),
+    estimate,
+    "Could not inspect repository",
+  );
+  assert.equal(selectedActivity(observedErrored)?.source, "observed");
+});
+
+test("observed and estimated dates sort together by recency", () => {
+  const estimatedNewest = summary("estimated-newest", activityAt(null), {
+    at: new Date(NOW_MS - HOUR_MS).toISOString(),
+    partial: false,
+  });
+  const observedRecent = summary(
+    "observed-recent",
+    activityAt(new Date(NOW_MS - 2 * HOUR_MS).toISOString()),
+  );
+  const observedOld = summary(
+    "observed-old",
+    activityAt(new Date(NOW_MS - 20 * HOUR_MS).toISOString()),
+  );
+  const baseline = summary("baseline", activityAt(null));
+  const missing = summary("missing", null);
+
+  const sorted = filterAndSortRepositories(
+    [missing, observedOld, baseline, estimatedNewest, observedRecent],
+    "all",
+    24 * HOUR_MS,
+    NOW_MS,
+  );
+  assert.deepEqual(
+    sorted.map((repository) => repository.name),
+    ["estimated-newest", "observed-recent", "observed-old", "baseline", "missing"],
+  );
+});
+
+test("filters apply to the selected date, including estimated dates", () => {
+  const recentEstimate = summary("recent-estimate", activityAt(null), {
+    at: new Date(NOW_MS - 2 * HOUR_MS).toISOString(),
+    partial: false,
+  });
+  const staleEstimate = summary("stale-estimate", activityAt(null), {
+    at: new Date(NOW_MS - 48 * HOUR_MS).toISOString(),
+    partial: false,
+  });
+  const unknown = summary("unknown", activityAt(null), { at: "not-a-date", partial: false });
+  const repositories = [recentEstimate, staleEstimate, unknown];
+
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "recent", 24 * HOUR_MS, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["recent-estimate"],
+  );
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "stale", 24 * HOUR_MS, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["stale-estimate"],
+  );
+  assert.deepEqual(
+    filterAndSortRepositories(repositories, "unknown", 24 * HOUR_MS, NOW_MS).map(
+      (repository) => repository.name,
+    ),
+    ["unknown"],
+  );
+});
+
+test("repository dot status follows conflict, live, dirty, ahead/behind, clean precedence", () => {
+  const live = repo("live", {
+    activity: activityAt(new Date(NOW_MS - 30_000).toISOString()),
+    unstaged: 2,
+  });
+  assert.equal(repositoryDotStatus(live, NOW_MS), "live");
+
+  const conflictedLive = repo("conflicted-live", {
+    conflicts: 1,
+    unstaged: 1,
+    activity: activityAt(new Date(NOW_MS - 10_000).toISOString()),
+  });
+  assert.equal(repositoryDotStatus(conflictedLive, NOW_MS), "conflict");
+
+  const errored = repo("errored", { error: "inspection failed" });
+  assert.equal(repositoryDotStatus(errored, NOW_MS), "conflict");
+
+  const dirty = repo("dirty", { staged: 1, untracked: 2 });
+  assert.equal(repositoryDotStatus(dirty, NOW_MS), "dirty");
+
+  const ahead = repo("ahead", { ahead: 2, behind: 1 });
+  assert.equal(repositoryDotStatus(ahead, NOW_MS), "ahead_behind");
+
+  const clean = repo("clean");
+  assert.equal(repositoryDotStatus(clean, NOW_MS), "clean");
+});
+
+test("live requires an observed change strictly inside the two minute window", () => {
+  const atEdge = repo("at-edge", {
+    activity: activityAt(new Date(NOW_MS - LIVE_OBSERVED_WINDOW_MS).toISOString()),
+  });
+  assert.equal(repositoryDotStatus(atEdge, NOW_MS), "clean");
+
+  const inside = repo("inside", {
+    activity: activityAt(
+      new Date(NOW_MS - LIVE_OBSERVED_WINDOW_MS + 1).toISOString(),
+    ),
+  });
+  assert.equal(repositoryDotStatus(inside, NOW_MS), "live");
+
+  const future = repo("future", {
+    activity: activityAt(new Date(NOW_MS + 5_000).toISOString()),
+  });
+  assert.equal(repositoryDotStatus(future, NOW_MS), "clean");
+
+  const estimated = repo("estimated", {
+    localModificationEstimate: {
+      at: new Date(NOW_MS - 1_000).toISOString(),
+      partial: false,
+    },
+  });
+  assert.equal(repositoryDotStatus(estimated, NOW_MS), "clean");
+});
+
+test("agent tracking and conflict/error predicates classify repositories", () => {
+  assert.equal(isAgentTracked(repo("branch", { isAgentBranch: true })), true);
+  assert.equal(isAgentTracked(repo("worktree", { isWorktree: true })), true);
+  assert.equal(
+    isAgentTracked(
+      repo("multi", {
+        worktrees: [worktree("/a", "a"), worktree("/b", "b")],
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    isAgentTracked(repo("single", { worktrees: [worktree("/a", "a")] })),
+    false,
+  );
+  assert.equal(isAgentTracked(repo("plain")), false);
+
+  assert.equal(hasConflictOrError(repo("conflict", { conflicts: 1 })), true);
+  assert.equal(hasConflictOrError(repo("error", { error: "boom" })), true);
+  assert.equal(hasConflictOrError(repo("clean")), false);
+});
+
+test("radar filters count and select agents, modified work, conflicts and active dates", () => {
+  const agent = repo("agent", { isAgentBranch: true });
+  const modified = repo("modified", { staged: 1, untracked: 2 });
+  const conflict = repo("conflict", { conflicts: 1, unstaged: 1 });
+  const activeEstimate = repo("active", {
+    localModificationEstimate: {
+      at: new Date(NOW_MS - HOUR_MS).toISOString(),
+      partial: false,
+    },
+  });
+  const idle = repo("idle");
+  const repositories = [agent, modified, conflict, activeEstimate, idle];
+  const threshold = 24 * HOUR_MS;
+
+  assert.deepEqual(countRadarFilters(repositories, threshold, NOW_MS), {
+    all: 5,
+    active: 1,
+    modified: 2,
+    agents: 1,
+    needsAlignment: 0,
+    conflicts: 1,
+  });
+
+  const names = (filter: Parameters<typeof filterAndSortRadarRepositories>[1]) =>
+    filterAndSortRadarRepositories(
+      repositories,
+      filter,
+      threshold,
+      NOW_MS,
+    ).map((repository) => repository.name);
+
+  assert.deepEqual(names("agents"), ["agent"]);
+  assert.deepEqual(names("modified"), ["conflict", "modified"]);
+  assert.deepEqual(names("conflicts"), ["conflict"]);
+  assert.deepEqual(names("active"), ["active"]);
+  assert.deepEqual(names("all").length, repositories.length);
+});
+
+test("radar ordering is live, conflict, dirty, ahead/behind, then clean and idle", () => {
+  const liveOlder = repo("zeta", {
+    activity: activityAt(new Date(NOW_MS - 90_000).toISOString()),
+  });
+  const liveNewer = repo("alpha", {
+    activity: activityAt(new Date(NOW_MS - 20_000).toISOString()),
+    untracked: 1,
+  });
+  const conflict = repo("conflict", {
+    conflicts: 1,
+    activity: activityAt(new Date(NOW_MS - 5_000).toISOString()),
+  });
+  const dirtyNewer = repo("dirty-newer", {
+    staged: 1,
+    activity: activityAt(new Date(NOW_MS - HOUR_MS).toISOString()),
+  });
+  const dirtyOlder = repo("dirty-older", {
+    unstaged: 1,
+    activity: activityAt(new Date(NOW_MS - 3 * HOUR_MS).toISOString()),
+  });
+  const ahead = repo("ahead", { ahead: 1 });
+  const cleanObserved = repo("clean-observed", {
+    activity: activityAt(new Date(NOW_MS - 5 * HOUR_MS).toISOString()),
+  });
+  const idle = repo("idle");
+
+  const sorted = filterAndSortRadarRepositories(
+    [idle, ahead, dirtyOlder, conflict, cleanObserved, liveOlder, liveNewer, dirtyNewer],
+    "all",
+    24 * HOUR_MS,
+    NOW_MS,
+  );
+
+  assert.deepEqual(
+    sorted.map((repository) => repository.name),
+    [
+      "alpha",
+      "zeta",
+      "conflict",
+      "dirty-newer",
+      "dirty-older",
+      "ahead",
+      "clean-observed",
+      "idle",
+    ],
+  );
+});
+
+test("radar ordering breaks same-tier ties by baseline then name", () => {
+  const beta = repo("beta", { unstaged: 1 });
+  const alpha = repo("alpha", { staged: 1 });
+  const baseline = repo("baseline", {
+    activity: activityAt(null),
+    unstaged: 1,
+  });
+  const missing = repo("no-activity", { activity: null, unstaged: 1 });
+
+  const sorted = filterAndSortRadarRepositories(
+    [missing, beta, alpha, baseline],
+    "modified",
+    24 * HOUR_MS,
+    NOW_MS,
+  );
+
+  assert.deepEqual(
+    sorted.map((repository) => repository.name),
+    ["alpha", "baseline", "beta", "no-activity"],
+  );
+});
+
+test("hygiene alignment counts only legacy master, behind upstream and detached HEAD", () => {
+  const legacy = repo("legacy", { hygiene: hygiene({ usesLegacyMaster: true }) });
+  const behind = repo("behind", { hygiene: hygiene({ behindUpstream: true }) });
+  const detached = repo("detached", { hygiene: hygiene({ hasDetachedHead: true }) });
+  const fastForwardOnly = repo("fast-forward", {
+    hygiene: hygiene({ canFastForward: true }),
+  });
+  const agentsDocOnly = repo("agents-doc", {
+    hygiene: hygiene({ hasAgentsDoc: true }),
+  });
+  const clean = repo("clean");
+  const repositories = [
+    clean,
+    fastForwardOnly,
+    legacy,
+    behind,
+    agentsDocOnly,
+    detached,
+  ];
+  const threshold = 24 * HOUR_MS;
+
+  assert.equal(needsAlignment(legacy), true);
+  assert.equal(needsAlignment(behind), true);
+  assert.equal(needsAlignment(detached), true);
+  assert.equal(needsAlignment(fastForwardOnly), false);
+  assert.equal(needsAlignment(agentsDocOnly), false);
+  assert.equal(needsAlignment(clean), false);
+
+  assert.deepEqual(countRadarFilters(repositories, threshold, NOW_MS), {
+    all: 6,
+    active: 0,
+    modified: 0,
+    agents: 0,
+    needsAlignment: 3,
+    conflicts: 0,
+  });
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repositories,
+      "needsAlignment",
+      threshold,
+      NOW_MS,
+    ).map((repository) => repository.name),
+    ["behind", "detached", "legacy"],
+  );
+});
+
+test("live omp sessions extend the Agents filter and working wins in the radar", () => {
+  const plain = repo("plain");
+  const repositories = [plain];
+  const sessions = [
+    session("plain", 10, "unknown"),
+    session("plain", 11, "idle"),
+    session("plain", 12, "working"),
+    session("absent", 13, "working"),
+  ];
+  const liveIds = new Set(["plain", "absent"]);
+  const threshold = 24 * HOUR_MS;
+
+  assert.equal(preferredAgentSession(sessions, "plain")?.blockId, 12);
+  assert.equal(preferredAgentSession(sessions, "absent")?.blockId, 13);
+  assert.equal(preferredAgentSession(sessions, "missing"), null);
+
+  const grouped = groupAgentSessions(sessions, new Set(["plain"]));
+  assert.deepEqual([...grouped.keys()], ["plain"]);
+  assert.equal(grouped.get("absent"), undefined);
+  assert.equal(isAgentTracked(plain, true), true);
+  assert.deepEqual(countRadarFilters(repositories, threshold, NOW_MS, liveIds), {
+    all: 1,
+    active: 0,
+    modified: 0,
+    agents: 1,
+    needsAlignment: 0,
+    conflicts: 0,
+  });
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      repositories,
+      "agents",
+      threshold,
+      NOW_MS,
+      [],
+      liveIds,
+    ).map((repository) => repository.name),
+    ["plain"],
+  );
+});
+
+test("pins respect every filter and keep their priority order among matches", () => {
+  const beta = repo("beta");
+  const alpha = repo("alpha", { staged: 1 });
+  const gamma = repo("gamma", { unstaged: 1 });
+  const pinned = ["beta", "alpha"];
+
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      [gamma, alpha, beta],
+      "modified",
+      24 * HOUR_MS,
+      NOW_MS,
+      pinned,
+    ).map((repository) => repository.name),
+    // beta is clean and pinned but does not match "Modified"; alpha stays first by pin order.
+    ["alpha", "gamma"],
+  );
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      [gamma, alpha, beta],
+      "conflicts",
+      24 * HOUR_MS,
+      NOW_MS,
+      pinned,
+    ).map((repository) => repository.name),
+    [],
+  );
+});
+
+test("pins do not bypass the alignment predicate", () => {
+  const pinnedButClean = repo("pinned-clean");
+  const pinnedLegacy = repo("pinned-legacy", {
+    hygiene: hygiene({ usesLegacyMaster: true }),
+  });
+  const behind = repo("behind", { hygiene: hygiene({ behindUpstream: true }) });
+  const pinnedDetached = repo("pinned-detached", {
+    hygiene: hygiene({ hasDetachedHead: true }),
+  });
+
+  assert.deepEqual(
+    filterAndSortRadarRepositories(
+      [behind, pinnedButClean, pinnedDetached, pinnedLegacy],
+      "needsAlignment",
+      24 * HOUR_MS,
+      NOW_MS,
+      ["pinned-legacy", "pinned-clean", "pinned-detached"],
+    ).map((repository) => repository.name),
+    ["pinned-legacy", "pinned-detached", "behind"],
+  );
+});
+
+test("pin toggles are immutable, ordered and bounded", () => {
+  const base = ["one"];
+  const added = togglePinnedRepo(base, "two");
+  assert.deepEqual(base, ["one"]);
+  assert.deepEqual(added, ["one", "two"]);
+  assert.deepEqual(togglePinnedRepo(added, "one"), ["two"]);
+
+  const full = ["a", "b"];
+  assert.deepEqual(togglePinnedRepo(full, "c", 2), ["a", "b"]);
+  assert.deepEqual(togglePinnedRepo(full, "a", 2), ["b"]);
+});
+
+test("compact activity dates have fixed labels, bounds and old-date fallback", () => {
+  const now = new Date(2026, 11, 5, 12, 0, 0).getTime();
+  const at = (elapsedMs: number) => new Date(now - elapsedMs).toISOString();
+
+  assert.equal(formatActivityAge(at(0), now), "now");
+  assert.equal(formatActivityAge(at(30_000), now), "now");
+  assert.equal(formatActivityAge(at(-10_000), now), "now");
+  assert.equal(formatActivityAge(at(60_000), now), "1m");
+  assert.equal(formatActivityAge(at(3 * 60_000 + 59_000), now), "3m");
+  assert.equal(formatActivityAge(at(59 * 60_000 + 59_000), now), "59m");
+  assert.equal(formatActivityAge(at(HOUR_MS), now), "1h");
+  assert.equal(formatActivityAge(at(21 * HOUR_MS), now), "21h");
+  assert.equal(formatActivityAge(at(24 * HOUR_MS), now), "1d");
+  assert.equal(formatActivityAge(at(3 * 24 * HOUR_MS), now), "3d");
+  assert.equal(formatActivityAge(at(6 * 24 * HOUR_MS), now), "6d");
+  assert.equal(formatActivityAge(at(7 * 24 * HOUR_MS), now), "Nov 28");
+  assert.equal(
+    formatActivityAge(new Date(2026, 9, 29, 12).toISOString(), now),
+    "Oct 29",
+  );
+  assert.equal(formatActivityAge("not-a-date", now), "not-a-date");
+  assert.equal(formatActivityAge(null, now), "—");
+});
+
+test("pluralize uses the singular only for exactly one", () => {
+  assert.equal(pluralize(0, "file"), "0 files");
+  assert.equal(pluralize(1, "file"), "1 file");
+  assert.equal(pluralize(2, "file"), "2 files");
+  assert.equal(pluralize(-1, "file"), "-1 files");
+  assert.equal(
+    pluralize(0, "commit behind", "commits behind"),
+    "0 commits behind",
+  );
+  assert.equal(
+    pluralize(1, "commit behind", "commits behind"),
+    "1 commit behind",
+  );
+  assert.equal(
+    pluralize(2, "commit behind", "commits behind"),
+    "2 commits behind",
+  );
+  assert.equal(pluralize(0, "exclusion", "exclusions"), "0 exclusions");
+  assert.equal(pluralize(1, "exclusion", "exclusions"), "1 exclusion");
+});
+
+test("line deltas hide each zero independently and never render +0 or −0", () => {
+  assert.deepEqual(visibleLineDelta(0, 0), {
+    additions: null,
+    deletions: null,
+  });
+  assert.deepEqual(visibleLineDelta(0, 4), {
+    additions: null,
+    deletions: 4,
+  });
+  assert.deepEqual(visibleLineDelta(3, 0), {
+    additions: 3,
+    deletions: null,
+  });
+  assert.deepEqual(visibleLineDelta(2, 2), {
+    additions: 2,
+    deletions: 2,
+  });
+  assert.deepEqual(visibleLineDelta(-1, -2), {
+    additions: null,
+    deletions: null,
+  });
+  for (const [additions, deletions] of [
+    [0, 0],
+    [0, 5],
+    [5, 0],
+  ] as const) {
+    const delta = visibleLineDelta(additions, deletions);
+    assert.notEqual(delta.additions, 0);
+    assert.notEqual(delta.deletions, 0);
+  }
+});
+
+test("playbook order keeps all five entries and migrates first on master", () => {
+  assert.deepEqual(preferredPlaybookOrder(false), PLAYBOOKS);
+  const legacyOrder = preferredPlaybookOrder(true);
+  assert.equal(legacyOrder.length, 5);
+  assert.equal(legacyOrder[0]?.id, "migrate_master_to_main");
+  assert.deepEqual(
+    new Set(legacyOrder.map((playbook) => playbook.id)),
+    new Set(PLAYBOOKS.map((playbook) => playbook.id)),
+  );
+});
+
+test("markdown context is local, escaped and free of diff or secrets", () => {
+  const repository = repo("dépot*_test", {
+    branch: "agent/topic",
+    staged: 1,
+    hygiene: hygiene({ usesLegacyMaster: true, hasAgentsDoc: true }),
+  });
+  const markdown = repositoryMarkdownContext(repository);
+
+  assert.match(markdown, /^# dépot\\\*\\_test/m);
+  assert.match(markdown, /agent\/topic/);
+  assert.match(markdown, /master/);
+  assert.match(markdown, /AGENTS\\\.md or CLAUDE\\\.md/);
+  assert.doesNotMatch(markdown, /diff --git/);
+  assert.doesNotMatch(markdown, /GITLAB_TOKEN|BEGIN [A-Z ]*PRIVATE KEY/);
+});
+
+test("markdown context escapes newlines and controls instead of injecting entries", () => {
+  const repository = repo("ligne\n# injectée", {
+    path: "/fixture/\r\u0007path\n- item injecté",
+    branch: "agent/tab\there",
+  });
+  const markdown = repositoryMarkdownContext(repository);
+
+  assert.match(markdown, /^# ligne\\n\\# injectée$/m);
+  assert.match(markdown, /Path: \/fixture\/\\r\\u0007path\\n\\- item injecté/);
+  assert.match(markdown, /Branch: agent\/tab\\there/);
+  assert.doesNotMatch(markdown, /^# injectée/m);
+  assert.doesNotMatch(markdown, /^- item injecté/m);
+  assert.equal(markdown.match(/^- Path: /gm)?.length, 1);
+  assert.equal(markdown.match(/^- Branch: /gm)?.length, 1);
+});
