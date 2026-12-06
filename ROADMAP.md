@@ -26,7 +26,7 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, and Finder/Terminal shortcuts confined to the root.
 - Keyboard navigation, radar search over name/branch/path/upstream/worktree branches, and an exact 1h / 24h / 7d activity threshold.
 - Settings for theme, activity threshold, optional menu bar, root, excluded folders, and up to 100 pins. Failed exclusion drafts are preserved; accepted settings trigger an authoritative rescan; frontend writes are serialized.
-- `⌘K` command palette for repositories, pins, Finder/Terminal, escaped Markdown context, and five omp playbooks; Tern and omp are optional external tools.
+- `⌘K` command palette (Playbooks → Actions → Repositories on open) for omp playbooks, escaped Markdown context, pins, Finder/Terminal, and repositories; Tern and omp are optional external tools.
 
 ### Diffs, activity, and persistence
 
@@ -50,13 +50,41 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Five read-only tools with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Planned for v0.2
+
+v0.2 focuses on universal multi-agent ergonomics and daily radar comfort while preserving every read-only, offline, and layout invariant (including the 680 px minimum width). Work is scoped into three independent PRs:
+
+### 1. Daily ergonomics (radar & inspector)
+- **Radar sorting** — compact sort selector (`Priority` / `Recent` / `Name`) alongside the activity threshold without shifting the 680 px filter rail.
+- **Read-only commit preview (`↑` / `↓`)** — bounded `git log` tab in the inspector (last 15 commits plus ahead/behind commits relative to upstream, under the same `process.rs` hardening and output cap) so ahead/behind counts are immediately understandable without opening a terminal.
+- **Open in Editor** — read-only detection of installed editors in `/Applications` (Antigravity, Cursor, Zed, VS Code) with a preference in Settings (`Auto` or explicit choice) and the same root confinement check as Finder/Terminal.
+- **Recent roots (`recentRoots`, capped at 5)** — quick switcher in the title-bar root pill to jump between workspaces (for example `~/Projects`, work folders, or demo workspaces).
+
+### 2. Multi-agent detection & unversioned folder visibility
+- **Generic read-only agent detection (no Tern required)** — detect live local coding agent processes (`claude`, `codex`, `opencode`, `aider`, `omp`) via their macOS `cwd` (`libproc`/`proc_pidinfo`, no shell and zero transcript reading). Tern keeps priority for rich `omp` states (`working`/`idle` + focus); other detected agents light up their badge, feed the **Agents** filter, and surface in `observatory_active_agents`.
+- **Non-Git top-level folder signals & one-click exclusion** — optionally surface top-level folders under the workspace root that have no `.git` directory:
+  - highlight if a live agent is running inside an unversioned folder (preventing unnoticed non-Git agent work);
+  - allow one-click addition of non-Git noise folders directly to `excludedFolders` from Settings instead of typing names manually.
+- **Configurable `⌘K` playbook target** — choose in Settings between `Tern / omp`, `Copy prompt` (universal clipboard brief + repository context for any agent), or `Terminal`.
+
+### 3. Global hygiene playbooks & v0.2.0 release
+- **Global workspace playbooks in `⌘K`** (delegated to the configured target, zero Git writes in Rust):
+  - *Align workspace* (injects the current `AlignmentReport` summary);
+  - *Create isolated `agent/<slug>` worktree* (`../<repo>-wt-<slug>`);
+  - *Initialize standardized repository* (`main`, `.gitignore`, `AGENTS.md`).
+- **Release `v0.2.0`** — update documentation and version metadata (`0.2.0`), verify green macOS CI, and publish the `v0.2.0` GitHub Release.
+
+### Deferred beyond v0.2
+- Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
+- Homebrew Cask / Tap distribution.
+
 ## Open follow-ups
 
 - [ ] Exercise the native desktop UI at 980 × 680 and 680 × 460 from the demo workspace, and verify layout, dialogs, animations, focus, and reduced motion.
 - [ ] Validate WKWebView behavior on the declared macOS 13.3 target: rendering, theme following, dialogs, animation, and real FSEvents event ordering.
 - [ ] Build and exercise the full macOS app bundle, then decide on Developer ID signing and Apple notarization. Current builds are not notarized.
 - [ ] Polish the optional menu bar: compact summary, active-repository ordering, and visual feedback.
-- [ ] Add reproducible demo screenshots and hero assets after running `scripts/create-demo-workspace.sh`, without personal paths.
+- [x] Add reproducible demo screenshots and hero assets after running `scripts/create-demo-workspace.sh`, without personal paths.
 - [ ] Expand manual coverage of FSEvents race ordering and multi-repository burst behavior beyond the deterministic Rust tests.
 - [ ] Revisit cross-instance data locking only if multiple app instances per data directory become a supported scenario.
 
