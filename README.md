@@ -122,6 +122,31 @@ scripts/create-demo-workspace.sh
 
 The script is for screenshots, the README report sample, and manual exploration. It is isolated from real project folders by default. The target's parent must already exist. Both the target and its sibling remotes directory are guarded: `--force` only regenerates a non-empty directory that the script recognizes as its own generated demo workspace; it refuses an unrelated non-empty directory. Keep personal paths out of screenshots and prefer the demo root when recording the UI.
 
+## Install (macOS Apple Silicon)
+
+### Prebuilt GitHub Releases
+
+Download the latest release from [GitHub Releases](https://github.com/Durlecode/repo-observatory/releases):
+
+- `Repo-Observatory-<version>-aarch64-apple-darwin.dmg` — macOS app bundle (also embeds `repo-observatory-cli` inside `Repo Observatory.app/Contents/MacOS/repo-observatory-cli`).
+- `repo-observatory-cli-<version>-aarch64-apple-darwin.tar.gz` — standalone headless CLI & MCP stdio server.
+- `SHA256SUMS.txt` — SHA-256 checksums for both archives.
+
+Every release artifact is built publicly on GitHub Actions from the tagged commit and signed with GitHub Build Provenance Attestations. You can verify both the checksum and provenance before opening:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+gh attestation verify Repo-Observatory-<version>-aarch64-apple-darwin.dmg --repo Durlecode/repo-observatory
+```
+
+> **Gatekeeper note (no Apple Developer ID notarization yet):** Release bundles are ad-hoc signed, not Apple-notarized. When downloaded through a browser, macOS attaches a quarantine flag and may block the first launch. After verifying the checksum/attestation above and dragging `Repo Observatory.app` to `/Applications`, clear the quarantine attribute if macOS warns:
+>
+> ```bash
+> xattr -cr "/Applications/Repo Observatory.app"
+> ```
+>
+> Settings (`settings.json`) and observed history (`activity.json`) live in `~/Library/Application Support/dev.durlecode.repo-observatory/` and are preserved across updates.
+
 ## Build From Source & Trust
 
 ### Prerequisites

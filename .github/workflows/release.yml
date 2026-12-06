@@ -1,0 +1,172 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach artifacts for (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-macos:
+    name: Build & Publish (macOS Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+
+      - name: Verify version metadata matches tag
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json", "utf8")).version)')
+          TAURI_VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("src-tauri/tauri.conf.json", "utf8")).version)')
+          CARGO_VERSION=$(awk -F'"' '/^version = / { print $2; exit }' src-tauri/Cargo.toml)
+          if [ "$PKG_VERSION" != "$EXPECTED_VERSION" ] || [ "$TAURI_VERSION" != "$EXPECTED_VERSION" ] || [ "$CARGO_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "Version mismatch for tag v$EXPECTED_VERSION: package.json=$PKG_VERSION tauri.conf.json=$TAURI_VERSION Cargo.toml=$CARGO_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify before packaging
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm test:parser
+          pnpm test:activity
+          pnpm test:rust
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Build release CLI and macOS app bundle
+        run: |
+          pnpm build:cli
+          pnpm tauri build --bundles app
+
+      - name: Package DMG, CLI tarball, and SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/release-artifacts"
+          STAGE_DMG="$RUNNER_TEMP/dmg-stage"
+          STAGE_CLI="$RUNNER_TEMP/cli-stage"
+          APP_SRC="$PWD/src-tauri/target/release/bundle/macos/Repo Observatory.app"
+          CLI_SRC="$PWD/src-tauri/target/release/repo-observatory-cli"
+
+          rm -rf "$OUT_DIR" "$STAGE_DMG" "$STAGE_CLI"
+          mkdir -p "$OUT_DIR" "$STAGE_DMG" "$STAGE_CLI"
+
+          # Ad-hoc sign the app bundle and verify strictly before packaging the DMG.
+          ditto "$APP_SRC" "$STAGE_DMG/Repo Observatory.app"
+          /usr/bin/codesign --force --deep --sign - "$STAGE_DMG/Repo Observatory.app"
+          /usr/bin/codesign --verify --strict --verbose=2 "$STAGE_DMG/Repo Observatory.app"
+          ln -s /Applications "$STAGE_DMG/Applications"
+
+          DMG_NAME="Repo-Observatory-${VERSION}-aarch64-apple-darwin.dmg"
+          hdiutil create \
+            -volname "Repo Observatory" \
+            -srcfolder "$STAGE_DMG" \
+            -ov \
+            -format UDZO \
+            "$OUT_DIR/$DMG_NAME"
+
+          CLI_DIR="repo-observatory-cli-${VERSION}-aarch64-apple-darwin"
+          mkdir -p "$STAGE_CLI/$CLI_DIR"
+          cp "$CLI_SRC" "$STAGE_CLI/$CLI_DIR/repo-observatory-cli"
+          chmod 0755 "$STAGE_CLI/$CLI_DIR/repo-observatory-cli"
+          cp LICENSE README.md "$STAGE_CLI/$CLI_DIR/"
+          CLI_TAR="repo-observatory-cli-${VERSION}-aarch64-apple-darwin.tar.gz"
+          tar -C "$STAGE_CLI" -czf "$OUT_DIR/$CLI_TAR" "$CLI_DIR"
+
+          (
+            cd "$OUT_DIR"
+            shasum -a 256 "$DMG_NAME" "$CLI_TAR" > SHA256SUMS.txt
+          )
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-artifacts/*.dmg
+            release-artifacts/*.tar.gz
+
+      - name: Upload assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG="release-artifacts/Repo-Observatory-${VERSION}-aarch64-apple-darwin.dmg"
+          CLI="release-artifacts/repo-observatory-cli-${VERSION}-aarch64-apple-darwin.tar.gz"
+          SUMS="release-artifacts/SHA256SUMS.txt"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$CLI" "$SUMS" --clobber
+          else
+            gh release create "$TAG" "$DMG" "$CLI" "$SUMS" \
+              --title "Repo Observatory $TAG" \
+              --generate-notes
+          fi
