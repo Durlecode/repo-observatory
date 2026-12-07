@@ -146,15 +146,18 @@ jobs:
           $report = $reportJson | ConvertFrom-Json
           if ($report.totalRepositories -lt 1) { throw "Expected at least 1 repository, got $($report.totalRepositories)" }
 
-          $mcpInput = @(
-            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-win","version":"1.0"}}}'
-            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-          ) -join "`n"
-          $mcpOut = ($mcpInput + "`n") | & $cli mcp
-          if ($LASTEXITCODE -ne 0) { throw "MCP stdio exited with code $LASTEXITCODE" }
-          $lines = @($mcpOut | Where-Object { $_.Trim().Length -gt 0 } | ForEach-Object { $_ | ConvertFrom-Json })
-          if ($lines.Count -ne 2) { throw "Expected 2 JSON-RPC responses, got $($lines.Count)" }
-          if ($lines[1].result.tools.Count -ne 5) { throw "Expected 5 MCP tools, got $($lines[1].result.tools.Count)" }
+          node -e '
+            const { execFileSync } = require("child_process");
+            const input = [
+              JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "ci-win", version: "1.0" } } }),
+              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+            ].join("\n") + "\n";
+            const out = execFileSync(process.argv[1], ["mcp"], { input, encoding: "utf8" });
+            const lines = out.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+            if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses, got " + lines.length);
+            const tools = lines[1].result.tools.map((t) => t.name);
+            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+          ' $cli
 
       - name: Stage Windows NSIS installer and portable ZIP
         shell: pwsh
