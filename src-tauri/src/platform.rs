@@ -303,14 +303,14 @@ pub fn resolve_git_binary() -> String {
                 }
                 let candidate = entry.join("git.exe");
                 if candidate.is_file() {
-                    return candidate.to_string();
+                    return candidate.to_string_lossy().into_owned();
                 }
             }
         }
         for dir in windows_standard_git_dirs() {
             let candidate = dir.join("git.exe");
             if candidate.is_file() {
-                return candidate.to_string();
+                return candidate.to_string_lossy().into_owned();
             }
         }
         "git.exe".to_string()
