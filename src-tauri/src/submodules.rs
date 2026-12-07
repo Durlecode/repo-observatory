@@ -246,16 +246,16 @@ pub(crate) fn parse_gitmodules(content: &str) -> (Vec<GitmoduleEntry>, bool) {
 
 fn parse_submodule_section_header(header: &str) -> Option<String> {
     let inner = header.strip_prefix('[')?.strip_suffix(']')?.trim();
-    let rest = inner
-        .strip_prefix("submodule")
-        .or_else(|| {
-            if inner.len() >= 9 && inner[..9].eq_ignore_ascii_case("submodule") {
-                Some(&inner[9..])
-            } else {
-                None
-            }
-        })?
-        .trim();
+    let rest = if inner
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"submodule"))
+    {
+        &inner[9..]
+    } else {
+        return None;
+    }
+    .trim();
     let quoted = rest.strip_prefix('"')?.strip_suffix('"')?;
     let unescaped = quoted.replace(r#"\""#, "\"").replace(r"\\", r"\");
     let trimmed = unescaped.trim();
@@ -424,7 +424,8 @@ fn normalize_local_remote(raw: &str) -> Option<String> {
 }
 
 fn strip_git_suffix(path: &str) -> &str {
-    if path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".git") {
+    let bytes = path.as_bytes();
+    if bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".git") {
         &path[..path.len() - 4]
     } else {
         path
@@ -489,16 +490,10 @@ pub(crate) fn parse_origin_url_from_config(content: &str) -> Option<String> {
         if line.starts_with('[') && line.ends_with(']') {
             let inner = line[1..line.len() - 1].trim();
             in_origin = inner
-                .strip_prefix("remote")
-                .or_else(|| {
-                    if inner.len() >= 6 && inner[..6].eq_ignore_ascii_case("remote") {
-                        Some(&inner[6..])
-                    } else {
-                        None
-                    }
-                })
-                .map(|rest| rest.trim() == r#""origin""#)
-                .unwrap_or(false);
+                .as_bytes()
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"remote"))
+                && inner[6..].trim() == r#""origin""#;
             continue;
         }
         if !in_origin {
@@ -837,5 +832,41 @@ mod tests {
 
         let dirty = format!("# branch.oid {sha}\0# branch.head (detached)\0? untracked.txt\0");
         assert_eq!(parse_submodule_porcelain_v2(&dirty), (Some(sha), None, true));
+    }
+
+    #[test]
+    fn handles_non_ascii_headers_and_urls_without_panicking() {
+        let gitmodules = r#"
+[aééééé]
+	path = ignored
+[Submodule "libs/été"]
+	path = libs/core
+	url = https://gitlab.corp.local/team/abééa.GIT
+"#;
+        let (entries, truncated) = parse_gitmodules(gitmodules);
+        assert!(!truncated);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "libs/été");
+        assert_eq!(
+            normalize_remote_url("https://gitlab.corp.local/team/abééa", None),
+            Some("gitlab.corp.local/team/abééa".to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("https://gitlab.corp.local/team/abééa.GIT", None),
+            Some("gitlab.corp.local/team/abééa".to_string())
+        );
+
+        let config = r#"
+[aééé]
+	foo = bar
+[branch "éééé"]
+	remote = origin
+[Remote "origin"]
+	url = git@gitlab.corp.local:team/abééa.git
+"#;
+        assert_eq!(
+            parse_origin_url_from_config(config),
+            Some("git@gitlab.corp.local:team/abééa.git".to_string())
+        );
     }
 }

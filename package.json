@@ -1,7 +1,7 @@
 {
   "name": "repo-observatory",
-  "version": "0.5.0",
-  "description": "Native, read-only macOS radar, CLI, and MCP server for local Git workspaces and AI coding agents",
+  "version": "0.5.1",
+  "description": "Native, read-only desktop radar, CLI, and MCP server for local Git workspaces and AI coding agents",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@10.33.0",

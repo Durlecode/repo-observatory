@@ -235,7 +235,7 @@ The GUI radar sorts tiers differently: **live** first, then **conflict/error**, 
 
 Filters are **All / Active / Modified / Agents / Align / Conflicts**. "Active" reuses the activity threshold and selected date; "Modified" requires local work or conflicts; "Agents" covers `isAgentBranch`, linked worktrees, repositories with multiple worktrees, and a live omp session; "Align" only looks at `usesLegacyMaster`, `behindUpstream`, and `hasDetachedHead`; "Conflicts" covers conflicts and inspection errors. Pins respect every filter and search: they bypass no predicate, appear first among matching results in recorded priority, and do not mutate the settings list.
 
-The underlying Git status uses `git status --ignore-submodules=all`: changes inside submodules are not counted. `canFastForward` is a hint computed from that local state, not a merge guarantee; neither the app nor the palette performs a merge.
+The underlying parent Git status uses `git status --ignore-submodules=all`: changes inside submodules are not counted in parent file counters. Submodules declared in `.gitmodules` are instead inspected separately during repository detail (`submodules.rs`, capped at 50) for `clean` / `dirty` / `drifted` / `uninitialized` state and white-label intra-workspace correlation by normalized remote URL; the `behindLinkedHead` JSON field is a strict local commit-inequality check (`effective != linked`, rendered as `≠ root HEAD` / `differs from root HEAD`) rather than a remote ancestry claim. `canFastForward` is a hint computed from that local state, not a merge guarantee; neither the app nor the palette performs a merge.
 
 ### Persistence
 

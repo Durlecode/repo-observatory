@@ -252,7 +252,17 @@ fn open_confined_path(path: &Path, terminal: bool) -> Result<(), AppError> {
                     .map_err(|_| AppError::new("Could not open Windows Terminal"))?;
                 return Ok(());
             }
-            let mut fallback = Command::new("powershell.exe");
+            let powershell_path = crate::platform::windows_system_binary(&[
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+            ]);
+            let mut fallback = if powershell_path.is_file() {
+                Command::new(powershell_path)
+            } else {
+                Command::new("powershell.exe")
+            };
             fallback.current_dir(path).arg("-NoExit");
             fallback
                 .spawn()
@@ -261,8 +271,15 @@ fn open_confined_path(path: &Path, terminal: bool) -> Result<(), AppError> {
         }
         // explorer.exe often exits with code 1 even on success when delegating to an existing
         // Explorer process, so spawning without asserting exit status is the standard behavior.
-        let mut command = Command::new("explorer.exe");
-        command.arg(format!("/select,{}", path.display()));
+        use std::os::windows::process::CommandExt;
+        let explorer_path = crate::platform::windows_system_binary(&["explorer.exe"]);
+        let select_arg = crate::platform::windows_explorer_select_raw_arg(path)?;
+        let mut command = if explorer_path.is_file() {
+            Command::new(explorer_path)
+        } else {
+            Command::new("explorer.exe")
+        };
+        command.raw_arg(select_arg);
         command
             .spawn()
             .map_err(|_| AppError::new("Could not open the path in Explorer"))?;

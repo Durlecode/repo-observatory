@@ -52,6 +52,16 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Five read-only tools with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.5
+
+- **Read-only submodules & white-label correlation (PR #15)** — dedicated `src-tauri/src/submodules.rs` engine inspecting `.gitmodules`, HEAD gitlinks, and local submodule status (`clean`/`dirty`/`drifted`/`uninitialized`, capped at 50) with normalized remote URL matching to link shared intra-workspace root repositories (`≠ root HEAD` badge and one-click navigation in the inspector, plus CLI/MCP exposure).
+- **Outside-root & prunable worktrees + strict Windows CI (PR #15)** — flags linked worktrees outside the active workspace root or missing on disk (`outside root` / `prunable`) in the inspector (with guarded open actions), alignment reports, and workspace playbooks, alongside strict Windows CI verification.
+- **Hardening & hygiene (`v0.5.1`)** — UTF-8-safe ASCII prefix/suffix parsing in `local_agents.rs` and `submodules.rs`, volatile memory wiping for temporary argv/PEB buffers, hardened Windows `.cmd` editor and `%SystemRoot%`-anchored Explorer/PowerShell launches, and `submodule_count` tracking in `summary_signature`.
+
+## Shipped in v0.4
+
+- **Native Windows x64 parity (PR #12, #13, #14)** — cross-platform path canonicalization (`\\?\` verbatim prefix handling) and case-insensitive containment (`platform.rs`), `ReadDirectoryChangesW` watcher, Windows x64 Win32/PEB read-only local agent detection (stopping before `Environment` at offset `0x80`), Windows editor/Explorer/Terminal hand-offs, NSIS `currentUser` + portable ZIP + CLI ZIP packaging, 300-repository discovery cap, and unified multi-OS GitHub Releases with `SHA256SUMS.txt` and Build Provenance Attestations.
+
 ## Shipped in v0.3
 
 - **Modular architecture pass (PR #10)** — decomposed `src-tauri/src/app.rs` → `src-tauri/src/app/`, `src-tauri/src/harness.rs` → `src-tauri/src/harness/`, and `src/App.tsx` → `title-bar.tsx`, `filter-rail.tsx`, and `use-radar-shortcuts.ts` with zero behavioral or contract changes.
@@ -65,11 +75,10 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 2. **Multi-agent detection & unversioned folder visibility (PR #4)** — read-only macOS `libproc` local agent scanner (`claude`, `codex`, `opencode`, `aider`, `omp`) merged with optional Tern `omp` telemetry, non-Git top-level folder visibility with live-agent banner and one-click exclusion, and configurable `⌘K` playbook targets (`Tern / omp`, `Copy prompt`, `Terminal`).
 3. **Global hygiene playbooks & `v0.2.0` release** — workspace-scoped playbooks (*Align workspace*, *Initialize standardized repo*) plus *Create isolated worktree*, nested repository path disambiguation in the radar, inspector, and command palette, and `v0.2.0` documentation and metadata.
 
-## Planned beyond v0.4
+## Planned beyond v0.5
 
-- Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
-
-*(Native Windows x64 parity — desktop app, headless CLI, MCP server, Win32/PEB local agent detection, NSIS `currentUser` installer + portable ZIP, unified multi-OS GitHub Releases with `SHA256SUMS.txt` and Build Provenance Attestations — plus cross-platform white-label submodule visibility and outside-root/prunable worktree hygiene signals are now part of the shared trunk alongside macOS Apple Silicon and `Durlecode/homebrew-tap`.)*
+- Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`), plus read-only `/proc` local agent detection.
+- Windows package manager distribution (Scoop bucket / Winget manifest) alongside `Durlecode/homebrew-tap`.
 
 ## Open follow-ups
 
@@ -89,7 +98,7 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 - **Discovery is bounded and non-exhaustive.** Repositories deeper than the limits or beyond the caps are omitted, with warnings for reached caps.
 - **A local TOCTOU window remains.** Another process with the same UID can change `.git` markers or symlinks between the precheck and Git execution; no system lock provides atomicity.
 - **Ahead/behind is local.** No `git fetch` is run, so remote state and last fetch can be stale.
-- **Submodule internals are ignored.** `git status --ignore-submodules=all` is intentional; `canFastForward` is a hint, never merge authorization.
+- **Submodule internals do not affect parent Git status.** Parent `git status --ignore-submodules=all` is intentional so dirty submodules never pollute parent file counters; submodule state (`clean`/`dirty`/`drifted`/`uninitialized`) and intra-workspace root links are inspected separately in repository detail (`submodules.rs`) without running `git submodule update` or `fetch`. `canFastForward` is a hint, never merge authorization.
 - **Diffs are scoped.** Compare uses `ref...HEAD` and excludes untracked files; conflicts show working copy vs. ours (`--ours`); large patches are truncated and flagged.
 - **Worktrees are informational.** Bare repositories are not listed separately, and submodules are not opened as independent repositories.
 - **Tern and omp are optional dependencies.** Without Tern, local `claude`/`codex`/`opencode`/`aider`/`omp` processes are still detected read-only by `cwd` (with `unknown` working/idle state) and `⌘K` playbooks can target **Copy prompt** or **Terminal**; no session content or transcript is ever read.
