@@ -19,21 +19,28 @@ path = "src/bin/repo-observatory-cli.rs"
 [[bin]]
 name = "repo-observatory"
 path = "src/main.rs"
+required-features = ["desktop"]
+
+[[test]]
+name = "watcher_routing"
+required-features = ["desktop"]
 
 [features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:notify"]
 # Used by the Tauri CLI for packaged production builds. Direct cargo test/check do not need it.
-custom-protocol = ["tauri/custom-protocol"]
+custom-protocol = ["desktop", "tauri/custom-protocol"]
 
-[build-dependencies]
+[target.'cfg(not(target_os = "linux"))'.build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "io-std", "fs"] }
-notify = "8"
+notify = { version = "8", optional = true }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
@@ -51,6 +58,6 @@ windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
 ] }
 
-[dev-dependencies.tauri]
+[target.'cfg(not(target_os = "linux"))'.dev-dependencies.tauri]
 version = "2"
 features = ["test"]

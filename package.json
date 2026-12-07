@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "tauri dev --no-dev-server",
     "build": "vite build",
-    "build:cli": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin repo-observatory-cli",
+    "build:cli": "cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli",
     "tauri": "tauri",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

@@ -206,3 +206,62 @@ jobs:
           name: repo-observatory-windows-preview
           path: windows-artifacts/*
           retention-days: 14
+
+  verify-linux:
+    name: Verify Headless CLI & MCP (Linux ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Rust headless tests and check (no GUI/WebKitGTK deps)
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
+
+      - name: Build release headless CLI
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
+
+      - name: Smoke test Linux CLI, demo workspace, and MCP stdio handshake
+        run: |
+          set -euo pipefail
+          ./scripts/create-demo-workspace.sh --force /tmp/repo-observatory-demo
+          ./bin/repo-observatory-cli --version
+          ./bin/repo-observatory-cli report --root /tmp/repo-observatory-demo --no-agents --json > /tmp/demo-report.json
+          python3 -c '
+          import json
+          with open("/tmp/demo-report.json", "r", encoding="utf-8") as fh:
+              report = json.load(fh)
+          total = report["totalRepositories"]
+          assert total == 10, f"Expected 10 demo entries, got {total}"
+          counts = report["counts"]
+          assert counts["conflictsOrErrors"] == 1 and counts["legacyMaster"] == 1 and counts["behindUpstream"] == 1 and counts["detachedHead"] == 1 and counts["agentBranches"] == 2 and counts["linkedWorktrees"] == 1 and counts["dirty"] == 4, f"Unexpected counts: {counts}"
+          '
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-linux","version":"1.0"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | ./bin/repo-observatory-cli mcp > /tmp/mcp-out.jsonl
+          python3 -c '
+          import json
+          with open("/tmp/mcp-out.jsonl", "r", encoding="utf-8") as fh:
+              lines = [json.loads(line) for line in fh if line.strip()]
+          assert len(lines) == 2, f"Expected 2 JSON-RPC responses, got {len(lines)}"
+          tools = [t["name"] for t in lines[1]["result"]["tools"]]
+          assert len(tools) == 5, f"Expected 5 MCP tools, got {len(tools)}"
+          '

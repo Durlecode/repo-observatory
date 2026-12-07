@@ -1,4 +1,5 @@
 pub mod activity;
+#[cfg(feature = "desktop")]
 pub mod app;
 pub mod branches;
 pub mod contracts;
@@ -17,7 +18,10 @@ pub mod query;
 pub mod settings;
 pub mod submodules;
 pub mod time_util;
+#[cfg(feature = "desktop")]
 pub mod tray;
+#[cfg(feature = "desktop")]
 pub mod watcher;
 
+#[cfg(feature = "desktop")]
 pub use app::run;
