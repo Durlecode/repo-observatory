@@ -9,7 +9,7 @@ use crate::contracts::NonGitFolder;
 pub const MAX_SCAN_DEPTH: usize = 12;
 pub const MAX_VISITED_DIRECTORIES: usize = 800;
 pub const MAX_ENTRIES_PER_DIRECTORY: usize = 500;
-pub const MAX_REPOSITORIES: usize = 100;
+pub const MAX_REPOSITORIES: usize = 300;
 pub const MAX_NON_GIT_FOLDERS: usize = 100;
 const MAX_EXCLUDED_FOLDERS: usize = 50;
 const MAX_EXCLUDED_FOLDER_LEN: usize = 256;

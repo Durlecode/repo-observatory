@@ -1368,9 +1368,7 @@ pub async fn resolve_repository_path(
         if metadata.is_some_and(|metadata| {
             [&metadata.git_dir, &metadata.common_dir]
                 .into_iter()
-                .any(|directory| {
-                    target == directory.as_path() || target.starts_with(directory.as_path())
-                })
+                .any(|directory| crate::platform::path_is_within(directory.as_path(), &target))
         }) {
             return Err(AppError::new("Diff path resolves into Git metadata"));
         }

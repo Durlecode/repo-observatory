@@ -28,12 +28,12 @@ fn discovery_is_bounded_and_does_not_follow_symlinked_directories() {
     let fixture = Fixture::new();
     let root = fixture.root.clone();
 
-    for index in 0..101 {
+    for index in 0..(metadata::MAX_REPOSITORIES + 1) {
         let repo = root.join(format!("repo-{index:03}"));
         std::fs::create_dir_all(repo.join(".git").join("objects")).unwrap();
     }
     let discovery = metadata::discover_repositories(&root);
-    assert_eq!(discovery.paths.len(), 100);
+    assert_eq!(discovery.paths.len(), metadata::MAX_REPOSITORIES);
     assert!(discovery
         .warnings
         .iter()

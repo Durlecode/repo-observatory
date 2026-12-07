@@ -114,10 +114,29 @@ fn components_eq_ignore_ascii_case(left: Component<'_>, right: Component<'_>) ->
         | (Component::CurDir, Component::CurDir)
         | (Component::ParentDir, Component::ParentDir) => true,
         (Component::Normal(a), Component::Normal(b)) => os_eq_ignore_ascii_case(a, b),
-        (Component::Prefix(a), Component::Prefix(b)) => {
-            os_eq_ignore_ascii_case(a.as_os_str(), b.as_os_str())
-        }
+        (Component::Prefix(a), Component::Prefix(b)) => prefixes_eq_ignore_ascii_case(a, b),
         _ => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn prefixes_eq_ignore_ascii_case(
+    left: std::path::PrefixComponent<'_>,
+    right: std::path::PrefixComponent<'_>,
+) -> bool {
+    use std::path::Prefix;
+    match (left.kind(), right.kind()) {
+        (
+            Prefix::Disk(a) | Prefix::VerbatimDisk(a),
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b),
+        ) => a.eq_ignore_ascii_case(&b),
+        (
+            Prefix::UNC(ls, lsh) | Prefix::VerbatimUNC(ls, lsh),
+            Prefix::UNC(rs, rsh) | Prefix::VerbatimUNC(rs, rsh),
+        ) => os_eq_ignore_ascii_case(ls, rs) && os_eq_ignore_ascii_case(lsh, rsh),
+        (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) => os_eq_ignore_ascii_case(a, b),
+        (Prefix::Verbatim(a), Prefix::Verbatim(b)) => os_eq_ignore_ascii_case(a, b),
+        _ => os_eq_ignore_ascii_case(left.as_os_str(), right.as_os_str()),
     }
 }
 
@@ -492,6 +511,38 @@ mod tests {
         assert!(!path_is_within_case_insensitive(
             root,
             Path::new("/Users/Bob/Projects/repo-a")
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_and_standard_prefixes_match_containment() {
+        let root = Path::new(r"C:\Users\Alice\Projects");
+        assert!(path_is_within(
+            root,
+            Path::new(r"\\?\C:\Users\Alice\Projects\very\deep\repo")
+        ));
+        assert!(path_is_within(
+            root,
+            Path::new(r"\\?\c:\users\alice\projects\repo")
+        ));
+        assert!(!path_is_within(
+            root,
+            Path::new(r"\\?\D:\Users\Alice\Projects\repo")
+        ));
+        assert!(!path_is_within(
+            root,
+            Path::new(r"\\?\C:\Users\Alice\Projects-other\repo")
+        ));
+
+        let unc_root = Path::new(r"\\server\share\Projects");
+        assert!(path_is_within(
+            unc_root,
+            Path::new(r"\\?\UNC\SERVER\Share\Projects\repo")
+        ));
+        assert!(!path_is_within(
+            unc_root,
+            Path::new(r"\\?\UNC\other\share\Projects\repo")
         ));
     }
 }

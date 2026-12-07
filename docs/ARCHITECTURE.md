@@ -344,7 +344,7 @@ Each tool declares `additionalProperties: false`, `required` fields where needed
 - **Root**: explicit `--root` (CLI) or `root` (MCP), otherwise the root from `settings.json`, otherwise no root. `--data-dir` replaces the default data folder `~/Library/Application Support/dev.durlecode.repo-observatory`.
 - **Repository**: stable identifier, then path relative to the root (including `./name` to force the first level), then exact name, then case-insensitive name when unique. An ambiguous name requires a relative path or the identifier.
 - **Read-only**: every command or `tools/call` re-reads settings and, when relevant, activity history in read-only mode, then produces a **fresh snapshot**. It performs no write, no history expansion, and no creation of `settings.json`/`activity.json`; no data-file access occurs for `initialize`, `ping`, or `tools/list`.
-- **Local scope**: the same discovery bounds (depth 12, 100 repositories), bounded concurrency, Git protections, no `fetch`, and no network. Tern remains optional: without it, sessions are empty. Diffs stay bounded and report binary/truncated payloads.
+- **Local scope**: the same discovery bounds (depth 12, 300 repositories), bounded concurrency, Git protections, no `fetch`, and no network. Tern remains optional: without it, sessions are empty. Diffs stay bounded and report binary/truncated payloads.
 
 ## IPC contract
 
@@ -382,7 +382,7 @@ The interface subscribes to all events **before** loading the initial snapshot, 
 - `.git` markers must resolve inside the root. Symlinks are not followed by the scan.
 - Repository `include`/`includeIf` directives and `diff.orderFile` are blocked/neutralized; shared-index `sharedindex.*` layouts are rejected case-insensitively.
 - `git status --untracked-files=all` is preceded by a bounded working-tree precheck for nested `.git` markers: depth 64, 8,192 directories, 65,536 entries, and 100 nested markers.
-- The scan is bounded: depth 12, 100 repositories, 800 visited directories, 500 entries per directory, with dependency and artifact folders ignored (`node_modules`, `target`, `.next`, `dist`, `build`, `.venv`, `.pnpm-store`, `.git` children). Tokio concurrency is bounded to 6.
+- The scan is bounded: depth 12, 300 repositories, 800 visited directories, 500 entries per directory, with dependency and artifact folders ignored (`node_modules`, `target`, `.next`, `dist`, `build`, `.venv`, `.pnpm-store`, `.git` children). Tokio concurrency is bounded to 6.
 - The FSEvents watcher filters caches and artifacts, ignores `.git/objects/pack` bursts, coalesces events (~350 ms), and reinspects only affected repositories; adding or removing `.git` triggers rediscovery.
 - Finder/Terminal openings verify that the path is inside the configured root.
 - **No network call** is made by the application. No HTTP port is opened. GitLab integration, tokens, and `.env` variables have been removed from the interface and runtime.
