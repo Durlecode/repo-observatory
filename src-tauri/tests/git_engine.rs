@@ -568,7 +568,7 @@ async fn hygiene_fast_forward_requires_clean_divergence_free_branch() {
             path_string(&clone_path).as_str(),
         ],
     );
-    let clone = std::fs::canonicalize(&clone_path).unwrap();
+    let clone = repo_observatory::platform::canonicalize_path(&clone_path).unwrap();
     for args in [
         &["config", "user.name", "Test User"][..],
         &["config", "user.email", "test@example.com"][..],

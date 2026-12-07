@@ -268,6 +268,35 @@ export type NestedRepositoryParent = {
   relativePath: string;
 };
 
+function normalizePathSeparators(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+function relativePathFromRoot(
+  root: string | null,
+  repositoryPath: string,
+): string | null {
+  if (!root) {
+    return null;
+  }
+  const normalizedRoot = normalizePathSeparators(root);
+  const trimmedRoot =
+    normalizedRoot.length > 1
+      ? normalizedRoot.replace(/\/+$/, "")
+      : normalizedRoot;
+  const normalizedRepo = normalizePathSeparators(repositoryPath);
+  const prefix = trimmedRoot === "/" ? "/" : `${trimmedRoot}/`;
+  const isWindowsDrive = /^[A-Za-z]:\//.test(prefix);
+  const matchesPrefix = isWindowsDrive
+    ? normalizedRepo.toLowerCase().startsWith(prefix.toLowerCase())
+    : normalizedRepo.startsWith(prefix);
+  if (!matchesPrefix) {
+    return null;
+  }
+  const relative = normalizedRepo.slice(prefix.length);
+  return relative.length > 0 ? relative : null;
+}
+
 /**
  * Computes the repository path relative to the workspace root, falling back to
  * the repository name when the root is absent or does not prefix the path.
@@ -277,16 +306,7 @@ export function repositoryRelativePath(
   repositoryPath: string,
   fallbackName?: string,
 ): string {
-  if (!root) {
-    return fallbackName ?? repositoryPath;
-  }
-  const normalizedRoot = root.length > 1 ? root.replace(/\/+$/, "") : root;
-  const prefix = normalizedRoot === "/" ? "/" : `${normalizedRoot}/`;
-  if (!repositoryPath.startsWith(prefix)) {
-    return fallbackName ?? repositoryPath;
-  }
-  const relative = repositoryPath.slice(prefix.length);
-  return relative.length > 0 ? relative : (fallbackName ?? repositoryPath);
+  return relativePathFromRoot(root, repositoryPath) ?? fallbackName ?? repositoryPath;
 }
 
 /**
@@ -298,15 +318,10 @@ export function nestedRepositoryParent(
   root: string | null,
   repositoryPath: string,
 ): NestedRepositoryParent | null {
-  if (!root) {
+  const relativePath = relativePathFromRoot(root, repositoryPath);
+  if (!relativePath) {
     return null;
   }
-  const normalizedRoot = root.length > 1 ? root.replace(/\/+$/, "") : root;
-  const prefix = normalizedRoot === "/" ? "/" : `${normalizedRoot}/`;
-  if (!repositoryPath.startsWith(prefix)) {
-    return null;
-  }
-  const relativePath = repositoryPath.slice(prefix.length);
   const slashIndex = relativePath.lastIndexOf("/");
   if (slashIndex <= 0) {
     return null;

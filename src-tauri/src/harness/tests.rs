@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,11 +19,12 @@ use super::*;
 fn repository(id: &str, path: &Path) -> (String, PathBuf) {
     (
         id.to_string(),
-        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        crate::platform::canonicalize_path(path).unwrap_or_else(|_| path.to_path_buf()),
     )
 }
 
 /// Keeps a deliberately symlinked or otherwise non-canonical path for boundary tests.
+#[cfg(unix)]
 fn raw_repository(id: &str, path: &Path) -> (String, PathBuf) {
     (id.to_string(), path.to_path_buf())
 }
@@ -221,6 +221,7 @@ fn rejects_cwd_outside_root_siblings_and_relative_paths() {
     assert!(parse(&value, &repos).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_symlink_cwd_escaping_the_workspace() {
     let temp = tempfile::TempDir::new().unwrap();
@@ -410,6 +411,7 @@ fn exited_and_remote_panes_are_not_live() {
     assert_eq!(sessions[0].block_id, Some(3));
 }
 
+#[cfg(unix)]
 #[test]
 fn repository_that_became_a_symlink_is_not_matched() {
     let temp = tempfile::TempDir::new().unwrap();
@@ -427,6 +429,7 @@ fn repository_that_became_a_symlink_is_not_matched() {
     assert!(parse(&value, &repos).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_repository_path_diverging_through_an_ancestor_symlink() {
     let temp = tempfile::TempDir::new().unwrap();
@@ -525,9 +528,9 @@ fn merges_local_agents_with_tern_priority_and_unversioned_folders() {
     fs::create_dir_all(non_git.join("sub")).unwrap();
     fs::create_dir_all(&outside).unwrap();
 
-    let canonical_repo = fs::canonicalize(&repo).unwrap();
-    let canonical_non_git = fs::canonicalize(&non_git).unwrap();
-    let canonical_outside = fs::canonicalize(&outside).unwrap();
+    let canonical_repo = crate::platform::canonicalize_path(&repo).unwrap();
+    let canonical_non_git = crate::platform::canonicalize_path(&non_git).unwrap();
+    let canonical_outside = crate::platform::canonicalize_path(&outside).unwrap();
     let repos = vec![("repo-id".to_string(), canonical_repo.clone())];
     let folders = vec![NonGitFolder {
         name: "scratch-app".to_string(),
@@ -820,8 +823,12 @@ fn writes_a_private_structured_brief() {
     assert!(workspace_brief.contains("Legacy master (1): legacy-app"));
 
     let path = write_brief_in(directory.path(), &content).unwrap();
-    let metadata = fs::metadata(&path).unwrap();
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
     let written = fs::read_to_string(&path).unwrap();
     assert_eq!(written, content);
     fs::remove_file(path).unwrap();
@@ -860,7 +867,11 @@ fn resolves_tern_from_absolute_path_then_home() {
     fs::create_dir_all(&path_dir).unwrap();
     let home_tern = home.join(".local/bin/tern");
     fs::write(&home_tern, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&home_tern, fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&home_tern, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     let relative = OsStr::new(".");
     let fallback = resolve_tern_from(Some(relative), Some(&home)).unwrap();
@@ -868,7 +879,11 @@ fn resolves_tern_from_absolute_path_then_home() {
 
     let tern = path_dir.join("tern");
     fs::write(&tern, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&tern, fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tern, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let from_path = resolve_tern_from(Some(path_dir.as_os_str()), Some(&home)).unwrap();
     assert_eq!(from_path, tern);
 }

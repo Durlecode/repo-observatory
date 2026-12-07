@@ -11,6 +11,7 @@ pub mod local_agents;
 pub mod local_modification;
 pub mod mcp;
 pub mod metadata;
+pub mod platform;
 pub mod process;
 pub mod query;
 pub mod settings;

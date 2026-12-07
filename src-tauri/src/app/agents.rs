@@ -295,7 +295,7 @@ impl<R: Runtime> AppState<R> {
                     "Workspace playbooks target the active workspace root, not a single repository.",
                 ));
             }
-            let canonical = std::fs::canonicalize(&root)
+            let canonical = crate::platform::canonicalize_path(&root)
                 .map_err(|_| AppError::new("The active workspace root no longer exists."))?;
             if canonical != root {
                 return Err(AppError::new(
@@ -349,7 +349,7 @@ impl<R: Runtime> AppState<R> {
             .lookup_metadata(repository_id)
             .await
             .map_err(|_| AppError::new("Repository not found in the current workspace."))?;
-        let canonical = std::fs::canonicalize(&path)
+        let canonical = crate::platform::canonicalize_path(&path)
             .map_err(|_| AppError::new("The repository no longer exists."))?;
         if !metadata::is_contained(&root, &canonical) {
             return Err(AppError::new(

@@ -11,7 +11,7 @@ fn fake_repo(path: &Path) {
 }
 
 fn fake_repo_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).expect("canonical fake repository")
+    repo_observatory::platform::canonicalize_path(path).expect("canonical fake repository")
 }
 
 fn chain(root: &Path, prefix: &str, depth: usize) -> PathBuf {
@@ -28,12 +28,12 @@ fn discovery_is_bounded_and_does_not_follow_symlinked_directories() {
     let fixture = Fixture::new();
     let root = fixture.root.clone();
 
-    for index in 0..101 {
+    for index in 0..(metadata::MAX_REPOSITORIES + 1) {
         let repo = root.join(format!("repo-{index:03}"));
         std::fs::create_dir_all(repo.join(".git").join("objects")).unwrap();
     }
     let discovery = metadata::discover_repositories(&root);
-    assert_eq!(discovery.paths.len(), 100);
+    assert_eq!(discovery.paths.len(), metadata::MAX_REPOSITORIES);
     assert!(discovery
         .warnings
         .iter()
@@ -408,7 +408,7 @@ fn discovery_records_non_git_top_level_folders_and_excludes_containers_and_exclu
     assert_eq!(folder_names, vec!["scratch-app"]);
     assert_eq!(
         discovery.non_git_folders[0].path,
-        std::fs::canonicalize(&unversioned)
+        repo_observatory::platform::canonicalize_path(&unversioned)
             .unwrap()
             .to_string_lossy()
             .into_owned()

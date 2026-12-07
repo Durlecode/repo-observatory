@@ -38,6 +38,7 @@ import {
 } from "@/lib/activity";
 import { agentSessionKey, preferredAgentSession } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
+import { FILE_MANAGER_LABEL, formatShortcut } from "@/lib/platform";
 import type {
   ActiveAgentSession,
   NonGitFolder,
@@ -410,7 +411,7 @@ function RepositoryRow({
                   <p className="font-mono font-medium">{nested.relativePath}</p>
                   <p className="opacity-75">
                     Nested inside {nested.full}. Exclude a parent folder in
-                    Settings (⌘,) to hide archived copies.
+                    Settings ({formatShortcut(",")}) to hide archived copies.
                   </p>
                 </TooltipContent>
               </Tooltip>
@@ -559,7 +560,7 @@ function RepositoryRow({
           <Code2Icon />
         </RowAction>
         <RowAction
-          label="Open in Finder"
+          label={`Open in ${FILE_MANAGER_LABEL}`}
           onClick={(event) => {
             event.stopPropagation();
             onOpenFinder(repository.path);
@@ -652,7 +653,7 @@ function NonGitFolderRow({
           <Code2Icon />
         </RowAction>
         <RowAction
-          label="Open in Finder"
+          label={`Open in ${FILE_MANAGER_LABEL}`}
           onClick={(event) => {
             event.stopPropagation();
             onOpenFinder(folder.path);

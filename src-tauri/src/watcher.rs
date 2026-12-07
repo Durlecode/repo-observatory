@@ -60,7 +60,7 @@ pub fn is_noise_path(root: &Path, path: &Path) -> bool {
 }
 
 fn is_contained(root: &Path, target: &Path) -> bool {
-    target == root || target.starts_with(root)
+    crate::platform::path_is_within(root, target)
 }
 
 /// Decides whether a raw event path reaches routing. Exclusion is checked against the current

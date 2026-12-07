@@ -94,7 +94,18 @@ fn relative_path_policy_blocks_metadata_and_escapes() {
 #[tokio::test]
 async fn process_runner_caps_output_and_time() {
     let fixture = Fixture::new();
+    #[cfg(unix)]
     let mut spec = CommandSpec::new("/usr/bin/yes", fixture.root.clone());
+    #[cfg(windows)]
+    let mut spec = {
+        let mut s = CommandSpec::new("cmd.exe", fixture.root.clone());
+        s.args = vec![
+            "/C".to_string(),
+            "for /L %i in (1,0,2) do @echo y".to_string(),
+        ];
+        s.env = repo_observatory::platform::base_environment();
+        s
+    };
     spec.timeout = Duration::from_secs(2);
     spec.max_stdout = 1_000;
     spec.max_stderr = 100;
@@ -104,22 +115,48 @@ async fn process_runner_caps_output_and_time() {
     assert!(output.stdout.len() <= 1_000);
     assert!(started.elapsed() < Duration::from_secs(2));
 
-    let mut sleep = CommandSpec::new("/bin/sleep", fixture.root.clone());
-    sleep.args.push("2".to_string());
-    sleep.timeout = Duration::from_millis(100);
+    #[cfg(unix)]
+    let mut sleep = {
+        let mut s = CommandSpec::new("/bin/sleep", fixture.root.clone());
+        s.args.push("2".to_string());
+        s
+    };
+    #[cfg(windows)]
+    let mut sleep = {
+        let mut s = CommandSpec::new("powershell.exe", fixture.root.clone());
+        s.args = vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Start-Sleep -Seconds 2".to_string(),
+        ];
+        s.env = repo_observatory::platform::base_environment();
+        s
+    };
+    sleep.timeout = Duration::from_millis(150);
     let started = Instant::now();
     let output = run_command(sleep).await.unwrap();
     assert!(output.timed_out);
     assert!(output.code.is_none());
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(3));
 
-    let mut echo = CommandSpec::new("/bin/echo", fixture.root.clone());
-    echo.args.push("hello".to_string());
+    #[cfg(unix)]
+    let mut echo = {
+        let mut s = CommandSpec::new("/bin/echo", fixture.root.clone());
+        s.args.push("hello".to_string());
+        s
+    };
+    #[cfg(windows)]
+    let mut echo = {
+        let mut s = CommandSpec::new("cmd.exe", fixture.root.clone());
+        s.args = vec!["/C".to_string(), "echo hello".to_string()];
+        s.env = repo_observatory::platform::base_environment();
+        s
+    };
     echo.env
         .push(("FIXTURE_VALUE".to_string(), "present".to_string()));
     let output = run_command(echo).await.unwrap();
     assert_eq!(output.code, Some(0));
-    assert_eq!(output.stdout, "hello\n");
+    assert_eq!(output.stdout.trim_end(), "hello");
     assert!(!output.overflow);
     assert!(!output.timed_out);
 }

@@ -29,12 +29,8 @@ import {
 } from "@/components/ui/tooltip";
 import type { LiveStatus } from "@/hooks/use-observatory";
 import type { WatcherStatus } from "@/lib/contracts";
+import { abbreviateRoot, formatShortcut, IS_MACOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-
-function abbreviateRoot(path: string): string {
-  const match = /^\/Users\/[^/]+/.exec(path);
-  return match ? `~${path.slice(match[0].length)}` : path;
-}
 
 export interface TitleBarProps {
   root: string | null;
@@ -83,8 +79,11 @@ export function TitleBar({
 
   return (
     <header
-      data-tauri-drag-region="deep"
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-border/70 pr-2 pl-[78px] select-none"
+      data-tauri-drag-region={IS_MACOS ? "deep" : undefined}
+      className={cn(
+        "flex h-11 shrink-0 items-center gap-2 border-b border-border/70 pr-2 select-none",
+        IS_MACOS ? "pl-[78px]" : "pl-2.5",
+      )}
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <DropdownMenu>
@@ -200,14 +199,14 @@ export function TitleBar({
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Command palette (⌘K)"
+              aria-label={`Command palette (${formatShortcut("K")})`}
               onClick={(event) => onOpenPalette(undefined, event.currentTarget)}
             >
               <ZapIcon />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom" className="text-[11px]">
-            Actions and playbooks · ⌘K
+            Actions and playbooks · {formatShortcut("K")}
           </TooltipContent>
         </Tooltip>
 
@@ -217,7 +216,7 @@ export function TitleBar({
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Rescan the root (⌘R)"
+              aria-label={`Rescan the root (${formatShortcut("R")})`}
               disabled={!canRefresh}
               onClick={onRefresh}
             >
@@ -225,7 +224,7 @@ export function TitleBar({
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom" className="text-[11px]">
-            Rescan · ⌘R
+            Rescan · {formatShortcut("R")}
           </TooltipContent>
         </Tooltip>
 
@@ -235,14 +234,14 @@ export function TitleBar({
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Settings (⌘,)"
+              aria-label={`Settings (${formatShortcut(",")})`}
               onClick={onOpenSettings}
             >
               <Settings2Icon />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom" className="text-[11px]">
-            Settings · ⌘,
+            Settings · {formatShortcut(",")}
           </TooltipContent>
         </Tooltip>
       </div>

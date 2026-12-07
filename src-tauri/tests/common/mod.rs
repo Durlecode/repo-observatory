@@ -13,33 +13,41 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let temp = TempDir::new().expect("temporary directory");
-        let root = std::fs::canonicalize(temp.path()).expect("canonical fixture root");
+        let root = repo_observatory::platform::canonicalize_path(temp.path())
+            .expect("canonical fixture root");
         Self { temp, root }
     }
 
     pub fn dir(&self, name: &str) -> PathBuf {
         let path = self.root.join(name);
         std::fs::create_dir_all(&path).expect("fixture directory");
-        std::fs::canonicalize(path).expect("canonical fixture directory")
+        repo_observatory::platform::canonicalize_path(path).expect("canonical fixture directory")
     }
 }
 
 fn git_command(repo: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(repo_observatory::git::git_binary());
+    repo_observatory::platform::configure_no_window_std(&mut command);
     command
         .args(args)
         .current_dir(repo)
         .env_clear()
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
-        .env("HOME", "/tmp")
+        .env("PATH", repo_observatory::platform::default_system_path())
+        .env("HOME", repo_observatory::platform::temp_dir())
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", repo_observatory::platform::temp_dir());
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        command.env("SystemRoot", sys_root);
+        let temp = repo_observatory::platform::temp_dir();
+        command.env("TEMP", &temp);
+        command.env("TMP", &temp);
+    }
     command
 }
 
@@ -76,7 +84,7 @@ pub fn metadata_for(fixture: &Fixture, repo: &Path) -> repo_observatory::metadat
 pub fn init_repo(root: &Path, name: &str) -> PathBuf {
     let repo = root.join(name);
     std::fs::create_dir_all(&repo).expect("repository directory");
-    let repo = std::fs::canonicalize(repo).expect("canonical repository");
+    let repo = repo_observatory::platform::canonicalize_path(repo).expect("canonical repository");
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "Test User"]);
     git(&repo, &["config", "user.email", "test@example.com"]);
@@ -111,8 +119,9 @@ pub fn make_executable(path: &Path) {
     std::fs::set_permissions(path, permissions).expect("script mode");
 }
 
-#[cfg(unix)]
 pub fn script(path: &Path, marker: &Path) {
-    write(path, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+    let marker_path = marker.to_string_lossy().replace('\\', "/");
+    write(path, &format!("#!/bin/sh\ntouch '{marker_path}'\n"));
+    #[cfg(unix)]
     make_executable(path);
 }

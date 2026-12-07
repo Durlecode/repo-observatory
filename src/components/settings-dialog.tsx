@@ -42,6 +42,11 @@ import {
   type ActivityThreshold,
 } from "@/lib/activity";
 import { PLAYBOOK_TARGET_OPTIONS } from "@/lib/agents";
+import {
+  EDITOR_SCAN_DESCRIPTION,
+  formatShortcut,
+  TRAY_SETTING_LABEL,
+} from "@/lib/platform";
 import type {
   EditorPreference,
   InstalledEditor,
@@ -337,9 +342,7 @@ export function SettingsDialog({
                 </SelectContent>
               </Select>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Read-only detection in /Applications (Antigravity, Cursor, Zed,
-                VS Code). Open in Editor applies the same root confinement check
-                as Finder and Terminal.
+                {EDITOR_SCAN_DESCRIPTION}
               </p>
             </section>
 
@@ -379,9 +382,9 @@ export function SettingsDialog({
                 ))}
               </ToggleGroup>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Choose how ⌘K playbooks run: launch omp in Tern, copy a
-                structured Markdown prompt for any agent, or open Terminal with
-                the prompt copied.
+                Choose how {formatShortcut("K")} playbooks run: launch omp in
+                Tern, copy a structured Markdown prompt for any agent, or open
+                Terminal with the prompt copied.
               </p>
             </section>
 
@@ -390,7 +393,7 @@ export function SettingsDialog({
             <section className="flex items-center justify-between gap-4">
               <div className="flex min-w-0 flex-col gap-1">
                 <Label htmlFor={trayId} className="text-xs">
-                  Menu bar icon
+                  {TRAY_SETTING_LABEL}
                 </Label>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
                   Shows repository status and quick actions near the clock,
@@ -599,9 +602,9 @@ export function SettingsDialog({
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Pin from ☆ on a radar row, in the inspector, or from ⌘K. Pin
-                order is priority order, preserved in every filter. Stable ids
-                are persisted by Rust.
+                Pin from ☆ on a radar row, in the inspector, or from{" "}
+                {formatShortcut("K")}. Pin order is priority order, preserved in
+                every filter. Stable ids are persisted by Rust.
               </p>
             </section>
           </div>

@@ -854,8 +854,8 @@ pub(super) fn resolve_root(input: &str) -> Result<PathBuf, AppError> {
     if !Path::new(value).is_absolute() {
         return Err(AppError::new("Folder path must be absolute"));
     }
-    let canonical =
-        std::fs::canonicalize(value).map_err(|_| AppError::not_found("Folder not found"))?;
+    let canonical = crate::platform::canonicalize_path(Path::new(value))
+        .map_err(|_| AppError::not_found("Folder not found"))?;
     let metadata =
         std::fs::metadata(&canonical).map_err(|_| AppError::not_found("Folder not found"))?;
     if !metadata.is_dir() {

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -182,7 +181,7 @@ pub(super) fn find_block_id_for_brief(
     brief: &str,
 ) -> Option<u64> {
     let inspect: InspectOutput = serde_json::from_str(json).ok()?;
-    let expected_cwd = fs::canonicalize(repository_path).ok()?;
+    let expected_cwd = crate::platform::canonicalize_path(repository_path).ok()?;
     let panes: HashMap<u64, &InspectPane> = inspect
         .panes
         .iter()
@@ -235,7 +234,7 @@ pub(super) fn find_block_id_for_brief(
                 let Some(cwd) = cwd else {
                     continue;
                 };
-                let Ok(canonical) = fs::canonicalize(cwd) else {
+                let Ok(canonical) = crate::platform::canonicalize_path(cwd) else {
                     continue;
                 };
                 if canonical != expected_cwd {
@@ -501,11 +500,7 @@ fn write_brief(
     custom_prompt: Option<&str>,
     workspace_context: Option<&str>,
 ) -> Result<PathBuf, AppError> {
-    let directory = if Path::new("/tmp").is_dir() {
-        Path::new("/tmp")
-    } else {
-        &std::env::temp_dir()
-    };
+    let directory = crate::platform::temp_dir();
     let content = brief_markdown(
         playbook,
         target_name,
@@ -513,7 +508,7 @@ fn write_brief(
         custom_prompt,
         workspace_context,
     );
-    write_brief_in(directory, &content)
+    write_brief_in(&directory, &content)
 }
 
 pub(super) fn write_brief_in(directory: &Path, content: &str) -> Result<PathBuf, AppError> {
@@ -522,9 +517,13 @@ pub(super) fn write_brief_in(directory: &Path, content: &str) -> Result<PathBuf,
         .suffix(".md")
         .tempfile_in(directory)
         .map_err(|_| AppError::new("Could not create the playbook brief."))?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| AppError::new("Could not secure the playbook brief."))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| AppError::new("Could not secure the playbook brief."))?;
+    }
     file.write_all(content.as_bytes())
         .map_err(|_| AppError::new("Could not write the playbook brief."))?;
     file.flush()

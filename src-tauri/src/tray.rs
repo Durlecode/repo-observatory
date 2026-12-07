@@ -16,19 +16,34 @@ const MAX_TRAY_REPOS: usize = 5;
 pub fn init<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState<R>>) -> tauri::Result<()> {
     let settings = &state.initial_settings;
     let menu = build_menu(app, settings, &[])?;
-    let image = Image::from_bytes(include_bytes!("../icons/tray-template@2x.png"))?;
-    let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(image)
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
-        .build(app)?;
+    #[cfg(target_os = "macos")]
+    let tray = {
+        let image = Image::from_bytes(include_bytes!("../icons/tray-template@2x.png"))?;
+        TrayIconBuilder::with_id(TRAY_ID)
+            .icon_templated(image)
+            .menu(&menu)
+            .show_menu_on_left_click(true)
+            .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
+            .build(app)?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tray = {
+        let image = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+        TrayIconBuilder::with_id(TRAY_ID)
+            .icon(image)
+            .tooltip(tray_tooltip(settings, &[]))
+            .menu(&menu)
+            .show_menu_on_left_click(true)
+            .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
+            .build(app)?
+    };
     tray.set_visible(settings.show_tray_icon)?;
+    #[cfg(target_os = "macos")]
     tray.set_title(active_title(settings, &[]).as_deref())?;
     Ok(())
 }
 
-/// Menu and title are rebuilt on the main thread because macOS menu objects are main-thread only.
+/// Menu and title are rebuilt on the main thread because native tray/menu objects are main-thread only.
 pub fn refresh<R: Runtime>(
     app: &AppHandle<R>,
     settings: &Settings,
@@ -46,7 +61,10 @@ pub fn refresh<R: Runtime>(
         if let Ok(menu) = build_menu(&main_app, &settings, &repositories) {
             let _ = tray.set_menu(Some(menu));
         }
+        #[cfg(target_os = "macos")]
         let _ = tray.set_title(active_title(&settings, &repositories).as_deref());
+        #[cfg(not(target_os = "macos"))]
+        let _ = tray.set_tooltip(Some(tray_tooltip(&settings, &repositories)));
     });
 }
 
@@ -156,21 +174,36 @@ fn active_repositories<'a>(
     selected
 }
 
+#[cfg(target_os = "macos")]
 fn active_title(settings: &Settings, repositories: &[RepositorySummary]) -> Option<String> {
     if !settings.show_tray_icon {
         return None;
     }
-    let now = Utc::now();
-    let threshold = settings.activity_threshold.duration();
-    let active = repositories
-        .iter()
-        .filter(|repository| is_dirty(repository) || is_recent(repository, now, threshold))
-        .count();
+    let active = active_count(settings, repositories);
     if active == 0 {
         None
     } else {
         Some(active.to_string())
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tray_tooltip(settings: &Settings, repositories: &[RepositorySummary]) -> String {
+    let active = active_count(settings, repositories);
+    if active == 0 {
+        "Repo Observatory".to_string()
+    } else {
+        format!("Repo Observatory · {active} active")
+    }
+}
+
+fn active_count(settings: &Settings, repositories: &[RepositorySummary]) -> usize {
+    let now = Utc::now();
+    let threshold = settings.activity_threshold.duration();
+    repositories
+        .iter()
+        .filter(|repository| is_dirty(repository) || is_recent(repository, now, threshold))
+        .count()
 }
 
 fn is_dirty(repository: &RepositorySummary) -> bool {

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -83,3 +84,103 @@ jobs:
             const tools = lines[1].result.tools.map((t) => t.name);
             if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
           '
+
+  verify-windows:
+    name: Verify & Package Preview (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and lint
+        run: |
+          pnpm typecheck
+          pnpm lint
+
+      - name: Frontend tests
+        run: |
+          pnpm test:parser
+          pnpm test:activity
+
+      - name: Build frontend
+        run: pnpm build
+
+      - name: Rust tests and target check
+        run: |
+          pnpm test:rust
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Build headless CLI and Windows desktop app
+        run: |
+          pnpm build:cli
+          pnpm tauri build --bundles nsis
+
+      - name: Smoke test Windows CLI and MCP stdio handshake
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cli = Join-Path $PWD "src-tauri\target\release\repo-observatory-cli.exe"
+          $parent = Split-Path -Parent $PWD
+          $reportJson = & $cli report --root $parent --no-agents --json
+          if ($LASTEXITCODE -ne 0) { throw "CLI report failed with exit code $LASTEXITCODE" }
+          $report = $reportJson | ConvertFrom-Json
+          if ($report.totalRepositories -lt 1) { throw "Expected at least 1 repository, got $($report.totalRepositories)" }
+
+          node -e '
+            const { execFileSync } = require("child_process");
+            const input = [
+              JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "ci-win", version: "1.0" } } }),
+              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+            ].join("\n") + "\n";
+            const out = execFileSync(process.argv[1], ["mcp"], { input, encoding: "utf8" });
+            const lines = out.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+            if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses, got " + lines.length);
+            const tools = lines[1].result.tools.map((t) => t.name);
+            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+          ' $cli
+
+      - name: Stage Windows NSIS installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $PWD "windows-artifacts"
+          $portableDir = Join-Path $env:RUNNER_TEMP "repo-observatory-portable"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $outDir, $portableDir
+          New-Item -ItemType Directory -Force -Path $outDir, $portableDir | Out-Null
+
+          Copy-Item "src-tauri\target\release\repo-observatory.exe" $portableDir
+          Copy-Item "src-tauri\target\release\repo-observatory-cli.exe" $portableDir
+          Copy-Item "LICENSE", "README.md" $portableDir
+          Compress-Archive -Path (Join-Path $portableDir "*") -DestinationPath (Join-Path $outDir "Repo-Observatory-windows-x64-portable.zip") -Force
+
+          $nsis = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer was not produced" }
+          Copy-Item $nsis.FullName $outDir
+          Get-ChildItem $outDir
+
+      - name: Upload Windows preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-observatory-windows-preview
+          path: windows-artifacts/*
+          retention-days: 14

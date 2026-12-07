@@ -33,6 +33,7 @@ import {
   staleBranchBadge,
   visibleLineDelta,
 } from "../src/lib/format";
+import { abbreviateRoot } from "../src/lib/platform";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
 import type {
   ActiveAgentSession,
@@ -1086,5 +1087,38 @@ test("staleBranchBadge formats factual branch counts and clean_stale_branches pl
   assert.match(
     alignPrompt,
     /Stale branches \(1\): branchy\\-app \\\(merged 2, gone 1\\\)/,
+  );
+});
+
+test("Windows paths work for root abbreviation and nested repository display", () => {
+  assert.equal(abbreviateRoot("/Users/arthur/Projects"), "~/Projects");
+  assert.equal(abbreviateRoot("C:\\Users\\Arthur\\Projects"), "~\\Projects");
+  assert.equal(abbreviateRoot("D:\\Work\\Repos"), "D:\\Work\\Repos");
+
+  assert.equal(
+    repositoryRelativePath(
+      "C:\\Users\\Arthur\\Projects",
+      "C:\\Users\\Arthur\\Projects\\archive\\api",
+      "api",
+    ),
+    "archive/api",
+  );
+  assert.deepEqual(
+    nestedRepositoryParent(
+      "C:\\Users\\Arthur\\Projects",
+      "c:\\users\\arthur\\projects\\archive\\team\\api",
+    ),
+    {
+      full: "archive/team",
+      compact: "archive/…",
+      relativePath: "archive/team/api",
+    },
+  );
+  assert.equal(
+    nestedRepositoryParent(
+      "C:\\Users\\Arthur\\Projects",
+      "C:\\Users\\Arthur\\Projects\\top-level",
+    ),
+    null,
   );
 });
