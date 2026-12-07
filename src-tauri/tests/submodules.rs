@@ -28,15 +28,15 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
     common::git(&shared_bare, &["init", "--bare", "-b", "main"]);
     common::git(&consumer_bare, &["init", "--bare", "-b", "main"]);
 
+    let shared_remote_url = shared_bare.to_string_lossy().replace('\\', "/");
+    let consumer_remote_url = consumer_bare.to_string_lossy().replace('\\', "/");
+
     // 2. Seed the shared white-label repository inside the workspace root.
     let shared_repo = common::init_repo(&fixture.root, "shared-core");
     common::write(&shared_repo.join("README.md"), "# shared-core\n");
     common::git(&shared_repo, &["add", "README.md"]);
     common::git(&shared_repo, &["commit", "-m", "Initial shared core"]);
-    common::git(
-        &shared_repo,
-        &["remote", "add", "origin", shared_bare.to_str().unwrap()],
-    );
+    common::git(&shared_repo, &["remote", "add", "origin", &shared_remote_url]);
     common::git(&shared_repo, &["push", "-u", "origin", "main"]);
 
     // 3. Seed consumer project-a inside the same workspace root, referencing ../shared-core.git.
@@ -44,10 +44,7 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
     common::write(&project_a.join("README.md"), "# project-a\n");
     common::git(&project_a, &["add", "README.md"]);
     common::git(&project_a, &["commit", "-m", "Initial project-a"]);
-    common::git(
-        &project_a,
-        &["remote", "add", "origin", consumer_bare.to_str().unwrap()],
-    );
+    common::git(&project_a, &["remote", "add", "origin", &consumer_remote_url]);
     git_with_file_protocol(
         &project_a,
         &["submodule", "add", "../shared-core.git", "libs/core"],
