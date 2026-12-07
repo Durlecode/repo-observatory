@@ -248,7 +248,8 @@ jobs:
           import json
           with open("/tmp/demo-report.json", "r", encoding="utf-8") as fh:
               report = json.load(fh)
-          assert report["totalRepositories"] == 10, f"Expected 10 demo entries, got {report[\"totalRepositories\"]}"
+          total = report["totalRepositories"]
+          assert total == 10, f"Expected 10 demo entries, got {total}"
           counts = report["counts"]
           assert counts["conflictsOrErrors"] == 1 and counts["legacyMaster"] == 1 and counts["behindUpstream"] == 1 and counts["detachedHead"] == 1 and counts["agentBranches"] == 2 and counts["linkedWorktrees"] == 1 and counts["dirty"] == 4, f"Unexpected counts: {counts}"
           '
