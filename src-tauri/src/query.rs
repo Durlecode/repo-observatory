@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use crate::activity;
 use crate::contracts::{
     ActivityThreshold, BranchHygieneSummary, DiffResult, NonGitFolder, RepositoryActivity,
-    RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings,
+    RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings, SubmoduleHygieneSummary,
 };
 use crate::error::AppError;
 use crate::git::{self, DiffRequest};
@@ -117,6 +117,12 @@ pub struct AlignmentCounts {
     pub outside_root_worktrees: usize,
     #[serde(default)]
     pub prunable_worktrees: usize,
+    #[serde(default)]
+    pub dirty_submodules: usize,
+    #[serde(default)]
+    pub drifted_submodules: usize,
+    #[serde(default)]
+    pub uninitialized_submodules: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +150,8 @@ pub struct ReportItem {
     pub prunable_worktrees: usize,
     #[serde(default)]
     pub submodule_count: usize,
+    #[serde(default, skip_serializing_if = "SubmoduleHygieneSummary::is_empty")]
+    pub submodules: SubmoduleHygieneSummary,
     pub is_agent_branch: bool,
     pub is_worktree: bool,
     pub pinned: bool,
@@ -168,6 +176,8 @@ pub struct AlignmentReport {
     pub dirty: Vec<ReportItem>,
     #[serde(default)]
     pub stale_branches: Vec<ReportItem>,
+    #[serde(default)]
+    pub submodule_issues: Vec<ReportItem>,
     pub missing_agents_doc: Vec<ReportItem>,
     #[serde(default)]
     pub non_git_folders: Vec<NonGitFolder>,
@@ -340,6 +350,7 @@ impl QueryContext {
                     outside_root_worktrees,
                     prunable_worktrees,
                     submodule_count: summary.submodule_count,
+                    submodules: summary.submodules,
                     id: summary.id,
                     name: summary.name,
                     path: summary.path,
@@ -399,6 +410,15 @@ impl QueryContext {
             &pins,
             |item| (item.branches.merged_count + item.branches.gone_count) as i64,
         );
+        let submodule_issues = collect_report_items(
+            &items,
+            |item| item.submodules.has_attention(),
+            &pins,
+            |item| {
+                (item.submodules.dirty + item.submodules.drifted + item.submodules.uninitialized)
+                    as i64
+            },
+        );
         let missing_agents_doc = collect_report_items(&items, missing_agents_doc, &pins, |item| {
             item.active_agents as i64
         });
@@ -410,6 +430,12 @@ impl QueryContext {
         let gone_branches: usize = items
             .iter()
             .map(|item| item.branches.gone_count)
+            .sum();
+        let dirty_submodules: usize = items.iter().map(|item| item.submodules.dirty).sum();
+        let drifted_submodules: usize = items.iter().map(|item| item.submodules.drifted).sum();
+        let uninitialized_submodules: usize = items
+            .iter()
+            .map(|item| item.submodules.uninitialized)
             .sum();
 
         let counts = AlignmentCounts {
@@ -439,6 +465,9 @@ impl QueryContext {
                 .map_or(0, |agents| agents.unversioned_sessions.len()),
             outside_root_worktrees: unique_outside_root_worktrees.len(),
             prunable_worktrees: unique_prunable_worktrees.len(),
+            dirty_submodules,
+            drifted_submodules,
+            uninitialized_submodules,
         };
 
         Ok(AlignmentReport {
@@ -455,6 +484,7 @@ impl QueryContext {
             agent_work,
             dirty,
             stale_branches,
+            submodule_issues,
             missing_agents_doc,
             non_git_folders,
             active_agents: agents,
@@ -1439,6 +1469,16 @@ pub fn format_report(report: &AlignmentReport) -> String {
     if counts.prunable_worktrees > 0 {
         let _ = writeln!(output, "- Prunable worktrees: {}", counts.prunable_worktrees);
     }
+    if counts.dirty_submodules > 0
+        || counts.drifted_submodules > 0
+        || counts.uninitialized_submodules > 0
+    {
+        let _ = writeln!(
+            output,
+            "- Submodule issues: {} dirty, {} drifted, {} uninitialized",
+            counts.dirty_submodules, counts.drifted_submodules, counts.uninitialized_submodules
+        );
+    }
 
     write_report_list(
         &mut output,
@@ -1451,6 +1491,9 @@ pub fn format_report(report: &AlignmentReport) -> String {
     write_report_list(&mut output, "Agent work", &report.agent_work);
     write_report_list(&mut output, "Modified repositories", &report.dirty);
     write_report_list(&mut output, "Stale branches", &report.stale_branches);
+    if !report.submodule_issues.is_empty() {
+        write_report_list(&mut output, "Submodule issues", &report.submodule_issues);
+    }
     write_report_list(
         &mut output,
         "Missing AGENTS.md",
@@ -1525,6 +1568,24 @@ fn write_report_list(output: &mut String, title: &str, items: &[ReportItem]) {
                 line,
                 " — {} merged, {} upstream gone ({} local)",
                 item.branches.merged_count, item.branches.gone_count, item.branches.local_count
+            );
+        }
+        if item.submodules.has_attention() {
+            let mut sub_parts = Vec::new();
+            if item.submodules.dirty > 0 {
+                sub_parts.push(format!("{} dirty", item.submodules.dirty));
+            }
+            if item.submodules.drifted > 0 {
+                sub_parts.push(format!("{} drifted", item.submodules.drifted));
+            }
+            if item.submodules.uninitialized > 0 {
+                sub_parts.push(format!("{} uninitialized", item.submodules.uninitialized));
+            }
+            let _ = write!(
+                line,
+                " — submodules ({} total): {}",
+                item.submodules.total,
+                sub_parts.join(", ")
             );
         }
         if item.pinned {

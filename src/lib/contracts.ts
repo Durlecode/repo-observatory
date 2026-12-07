@@ -72,6 +72,14 @@ export type WorktreeInfo = {
 
 export type SubmoduleState = "clean" | "dirty" | "drifted" | "uninitialized";
 
+/** Read-only per-repository submodule hygiene summary for radar and alignment reports. */
+export type SubmoduleHygieneSummary = {
+  total: number;
+  dirty: number;
+  drifted: number;
+  uninitialized: number;
+};
+
 /** Bounded read-only submodule inspection entry with optional intra-workspace correlation. */
 export type SubmoduleInfo = {
   name: string;
@@ -162,6 +170,8 @@ export type RepositorySummary = {
   branches?: BranchHygieneSummary;
   /** Declared submodule count from `.gitmodules`, omitted when zero. */
   submoduleCount?: number;
+  /** Read-only submodule hygiene counts (`dirty`/`drifted`/`uninitialized`), omitted when zero. */
+  submodules?: SubmoduleHygieneSummary;
 };
 
 export type FileChange = {

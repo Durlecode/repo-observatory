@@ -3,6 +3,7 @@ import type {
   DiffMode,
   FileChange,
   RepositorySummary,
+  SubmoduleHygieneSummary,
 } from "@/lib/contracts";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
@@ -370,6 +371,56 @@ export function staleBranchBadge(
     hint,
     hasGone: goneCount > 0,
   };
+}
+
+export type SubmoduleBadge = {
+  label: string;
+  hint: string;
+  severity: "warning" | "info" | "neutral";
+};
+
+/**
+ * Compact factual pill for declared submodules on a radar row. Returns null when
+ * no submodules are declared so repositories without `.gitmodules` stay uncluttered.
+ */
+export function submoduleBadge(
+  summary: SubmoduleHygieneSummary | undefined,
+  fallbackCount?: number,
+): SubmoduleBadge | null {
+  const total = summary?.total ?? fallbackCount ?? 0;
+  if (total === 0) {
+    return null;
+  }
+  const dirty = summary?.dirty ?? 0;
+  const drifted = summary?.drifted ?? 0;
+  const uninitialized = summary?.uninitialized ?? 0;
+
+  let label = `${total} sub`;
+  let severity: SubmoduleBadge["severity"] = "neutral";
+  if (dirty > 0) {
+    label = `${total} sub · dirty`;
+    severity = "warning";
+  } else if (drifted > 0) {
+    label = `${total} sub · drifted`;
+    severity = "info";
+  } else if (uninitialized > 0) {
+    label = `${total} sub · uninit`;
+    severity = "neutral";
+  }
+
+  const parts: string[] = [];
+  if (dirty > 0) {
+    parts.push(`${dirty} dirty`);
+  }
+  if (drifted > 0) {
+    parts.push(`${drifted} drifted`);
+  }
+  if (uninitialized > 0) {
+    parts.push(`${uninitialized} uninitialized`);
+  }
+  const detail = parts.length > 0 ? parts.join(" · ") : "all clean locally";
+  const hint = `${pluralize(total, "submodule")} (${detail}) · read-only local view, no fetch or submodule update`;
+  return { label, hint, severity };
 }
 
 

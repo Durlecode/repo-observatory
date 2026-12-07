@@ -687,7 +687,7 @@ fn tools() -> Value {
         {
             "name": "observatory_alignment_report",
             "title": "Alignment report",
-            "description": "Prioritized local report of conflicts, legacy branches, drift, detached heads, agent work, outside-root or prunable worktrees, stale/merged local branches, unversioned folders, and missing AGENTS.md files.",
+            "description": "Prioritized local report of conflicts, legacy branches, drift, detached heads, agent work, outside-root or prunable worktrees, dirty/drifted/uninitialized submodules, stale/merged local branches, unversioned folders, and missing AGENTS.md files.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

@@ -51,6 +51,7 @@ import {
   nestedRepositoryParent,
   pluralize,
   staleBranchBadge,
+  submoduleBadge,
   unstagedWithoutConflicts,
   visibleLineDelta,
 } from "@/lib/format";
@@ -338,6 +339,10 @@ function RepositoryRow({
   const showLegacyMaster =
     repository.hygiene.usesLegacyMaster && agentBranch !== "master";
   const staleBranches = staleBranchBadge(repository.branches);
+  const submodulePill = submoduleBadge(
+    repository.submodules,
+    repository.submoduleCount,
+  );
 
   const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -448,6 +453,19 @@ function RepositoryRow({
               staleBranches.hasGone
                 ? "border-warning/35 bg-warning/10 text-warning"
                 : undefined
+            }
+          />
+        ) : null}
+        {submodulePill ? (
+          <HygienePill
+            label={submodulePill.label}
+            hint={submodulePill.hint}
+            tone={
+              submodulePill.severity === "warning"
+                ? "border-warning/35 bg-warning/10 text-warning"
+                : submodulePill.severity === "info"
+                  ? "border-info/35 bg-info/10 text-info"
+                  : undefined
             }
           />
         ) : null}

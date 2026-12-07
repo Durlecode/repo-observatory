@@ -79,6 +79,25 @@ pub struct SubmoduleInfo {
     pub behind_linked_head: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmoduleHygieneSummary {
+    pub total: usize,
+    pub dirty: usize,
+    pub drifted: usize,
+    pub uninitialized: usize,
+}
+
+impl SubmoduleHygieneSummary {
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    pub fn has_attention(&self) -> bool {
+        self.dirty > 0 || self.drifted > 0 || self.uninitialized > 0
+    }
+}
+
 fn is_zero_usize(value: &usize) -> bool {
     *value == 0
 }
@@ -148,6 +167,8 @@ pub struct RepositorySummary {
     pub branches: BranchHygieneSummary,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub submodule_count: usize,
+    #[serde(default, skip_serializing_if = "SubmoduleHygieneSummary::is_empty")]
+    pub submodules: SubmoduleHygieneSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

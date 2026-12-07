@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::contracts::{NonGitFolder, RepositorySummary};
+use crate::contracts::{NonGitFolder, RepositorySummary, SubmoduleHygieneSummary};
 use crate::local_agents::DetectedLocalAgent;
 
 use super::playbooks::{
@@ -929,6 +929,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
                 gone_count: 1,
             },
             submodule_count: 0,
+            submodules: SubmoduleHygieneSummary::default(),
         },
         RepositorySummary {
             id: "bbb".to_string(),
@@ -961,6 +962,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
             },
             branches: BranchHygieneSummary::default(),
             submodule_count: 0,
+            submodules: SubmoduleHygieneSummary::default(),
         },
     ];
     let folders = vec![NonGitFolder {
