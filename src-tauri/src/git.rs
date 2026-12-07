@@ -1243,6 +1243,7 @@ pub async fn repository_fingerprint(repo: &Path, metadata: Option<&GitMetadata>)
     }
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) struct StatusObservation {
     pub status: RawStatus,
     /// Freshness fingerprint: local worktree state plus branch refs and agent docs.

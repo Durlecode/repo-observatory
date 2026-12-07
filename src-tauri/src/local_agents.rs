@@ -1,5 +1,5 @@
 #![cfg_attr(
-    not(any(target_os = "macos", target_os = "windows")),
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
     allow(dead_code)
 )]
 
@@ -15,6 +15,8 @@ const MAX_ARGV_HEAD: usize = 3;
 const MAX_WIN_PATH_CHARS: usize = 4_096;
 #[cfg(target_os = "windows")]
 const MAX_WIN_CMDLINE_BYTES: usize = 16 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_LINUX_CMDLINE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedLocalAgent {
@@ -23,10 +25,11 @@ pub struct DetectedLocalAgent {
     pub cwd: PathBuf,
 }
 
-/// Scans running local processes (macOS `libproc` + bounded `KERN_PROCARGS2` head, or Windows
-/// Win32/PEB `CurrentDirectory` + bounded `CommandLine` head) and returns recognized coding agent
-/// processes whose canonical working directory stays strictly inside `root`. Never invokes a shell,
-/// never reads session or transcript files, and never inspects process environment variables.
+/// Scans running local processes (macOS `libproc` + bounded `KERN_PROCARGS2` head, Windows
+/// Win32/PEB `CurrentDirectory` + bounded `CommandLine` head, or Linux `/proc/<pid>/{exe,cwd,cmdline}`)
+/// and returns recognized coding agent processes whose canonical working directory stays strictly
+/// inside `root`. Never invokes a shell, never reads session or transcript files, and never
+/// inspects process environment variables.
 pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
     let Ok(canonical_root) = crate::platform::canonicalize_path(root) else {
         return Vec::new();
@@ -36,10 +39,126 @@ pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
 
 #[cfg(not(any(
     target_os = "macos",
+    target_os = "linux",
     all(target_os = "windows", target_pointer_width = "64")
 )))]
 fn scan_local_agents_platform(_canonical_root: &Path) -> Vec<DetectedLocalAgent> {
     Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+    let self_pid = std::process::id();
+    let pids = list_pids_linux();
+    let mut detected = Vec::new();
+
+    for pid in pids {
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let Some(exec_path) = process_exec_path_linux(pid) else {
+            continue;
+        };
+
+        if let Some(harness) = classify_executable(&exec_path) {
+            let Some(cwd) = process_cwd_linux(pid) else {
+                continue;
+            };
+            if let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) {
+                detected.push(DetectedLocalAgent {
+                    pid,
+                    harness,
+                    cwd: canonical_cwd,
+                });
+            }
+            continue;
+        }
+
+        let Some(runtime_name) = script_runtime_name(&exec_path) else {
+            continue;
+        };
+        // Fast confinement filter: never read `/proc/<pid>/cmdline` for processes outside `root`.
+        let Some(cwd) = process_cwd_linux(pid) else {
+            continue;
+        };
+        let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) else {
+            continue;
+        };
+        let Some(argv_head) = process_argv_head_linux(pid) else {
+            continue;
+        };
+        let argv_refs: Vec<&str> = argv_head.iter().map(String::as_str).collect();
+        if let Some(harness) = classify_runtime_argv(&runtime_name, &argv_refs) {
+            detected.push(DetectedLocalAgent {
+                pid,
+                harness,
+                cwd: canonical_cwd,
+            });
+        }
+    }
+
+    detected.sort_by(|left, right| {
+        left.cwd
+            .cmp(&right.cwd)
+            .then_with(|| left.harness.cmp(&right.harness))
+            .then_with(|| left.pid.cmp(&right.pid))
+    });
+    detected
+}
+
+#[cfg(target_os = "linux")]
+fn list_pids_linux() -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        if pids.len() >= MAX_PIDS {
+            break;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()) {
+            if let Ok(pid) = name.parse::<u32>() {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "linux")]
+fn process_exec_path_linux(pid: u32) -> Option<String> {
+    let target = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let raw = target.to_str()?;
+    let cleaned = strip_linux_deleted_suffix(raw).trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd_linux(pid: u32) -> Option<PathBuf> {
+    let target = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    target.is_absolute().then_some(target)
+}
+
+#[cfg(target_os = "linux")]
+fn process_argv_head_linux(pid: u32) -> Option<Vec<String>> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut buffer = Vec::new();
+    file.take(MAX_LINUX_CMDLINE_BYTES as u64)
+        .read_to_end(&mut buffer)
+        .ok()?;
+    let head = parse_proc_cmdline_head(&buffer, MAX_ARGV_HEAD);
+    wipe_bytes(&mut buffer);
+    Some(head)
 }
 
 #[cfg(target_os = "macos")]
@@ -784,8 +903,45 @@ fn strip_script_extension(name: &str) -> &str {
     name
 }
 
+/// Strips the kernel-appended `" (deleted)"` suffix from Linux `/proc/<pid>/exe` readlink paths
+/// when an executable was replaced on disk while still running.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn strip_linux_deleted_suffix(path: &str) -> &str {
+    path.strip_suffix(" (deleted)").unwrap_or(path)
+}
+
+/// Parses strictly the first `max_args` NUL-delimited tokens from Linux `/proc/<pid>/cmdline`
+/// without reading trailing prompt arguments.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_proc_cmdline_head(bytes: &[u8], max_args: usize) -> Vec<String> {
+    if bytes.is_empty() || max_args == 0 {
+        return Vec::new();
+    }
+    let mut args = Vec::with_capacity(max_args);
+    let mut cursor = 0_usize;
+    while cursor < bytes.len() && args.len() < max_args {
+        let start = cursor;
+        while cursor < bytes.len() && bytes[cursor] != 0 {
+            cursor += 1;
+        }
+        if cursor == start && cursor == bytes.len() {
+            break;
+        }
+        let token = String::from_utf8_lossy(&bytes[start..cursor]).into_owned();
+        if cursor < bytes.len() {
+            cursor += 1;
+        }
+        if token.is_empty() && cursor >= bytes.len() {
+            break;
+        }
+        args.push(token);
+    }
+    args
+}
+
 #[cfg(any(
     target_os = "macos",
+    target_os = "linux",
     all(target_os = "windows", target_pointer_width = "64"),
     test
 ))]
@@ -1068,6 +1224,66 @@ mod tests {
         let mut raw_words: Vec<u16> = "secret".encode_utf16().collect();
         wipe_u16(&mut raw_words);
         assert!(raw_words.iter().all(|word| *word == 0));
+    }
+
+    #[test]
+    fn parses_linux_proc_cmdline_head_and_strips_deleted_suffix() {
+        assert_eq!(
+            strip_linux_deleted_suffix("/usr/local/bin/claude (deleted)"),
+            "/usr/local/bin/claude"
+        );
+        assert_eq!(
+            strip_linux_deleted_suffix("/usr/local/bin/codex"),
+            "/usr/local/bin/codex"
+        );
+
+        let raw = b"/usr/bin/node\0/home/example/.npm/lib/node_modules/@anthropic-ai/claude-code/cli.js\0--model\0claude-sonnet\0--secret\0never-read\0";
+        assert_eq!(
+            parse_proc_cmdline_head(raw, 2),
+            vec![
+                "/usr/bin/node",
+                "/home/example/.npm/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            ]
+        );
+        assert_eq!(
+            parse_proc_cmdline_head(raw, 3),
+            vec![
+                "/usr/bin/node",
+                "/home/example/.npm/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                "--model",
+            ]
+        );
+        assert_eq!(
+            parse_proc_cmdline_head(b"python3\0-m\0aider.main\0--yes", 3),
+            vec!["python3", "-m", "aider.main"]
+        );
+        assert!(parse_proc_cmdline_head(b"", 3).is_empty());
+        assert!(parse_proc_cmdline_head(raw, 0).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_reads_self_pid_exec_cwd_and_cmdline_head() {
+        let self_pid = std::process::id();
+        let pids = list_pids_linux();
+        assert!(
+            pids.contains(&self_pid),
+            "expected list_pids_linux() to contain current process PID {self_pid}"
+        );
+        let exec_path =
+            process_exec_path_linux(self_pid).expect("process_exec_path_linux for self");
+        assert!(!exec_path.is_empty());
+
+        let cwd = process_cwd_linux(self_pid).expect("process_cwd_linux for self");
+        let expected_cwd =
+            crate::platform::canonicalize_path(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(
+            crate::platform::canonicalize_path(&cwd).unwrap(),
+            expected_cwd
+        );
+
+        let argv = process_argv_head_linux(self_pid).expect("process_argv_head_linux for self");
+        assert!(!argv.is_empty());
     }
 
     #[cfg(all(target_os = "windows", target_pointer_width = "64"))]

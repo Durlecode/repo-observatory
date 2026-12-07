@@ -268,16 +268,99 @@ jobs:
           path: release-artifacts-windows/*
           retention-days: 1
 
+  release-linux:
+    name: Build & Package Headless CLI (Linux ${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Verify headless CLI before packaging
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
+
+      - name: Build release headless CLI
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
+
+      - name: Smoke test Linux CLI and MCP stdio handshake
+        run: |
+          set -euo pipefail
+          CLI="$PWD/src-tauri/target/release/repo-observatory-cli"
+          "$CLI" --version
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-linux","version":"1.0"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | "$CLI" mcp > /tmp/mcp-out.jsonl
+          python3 -c '
+          import json
+          with open("/tmp/mcp-out.jsonl", "r", encoding="utf-8") as fh:
+              lines = [json.loads(line) for line in fh if line.strip()]
+          assert len(lines) == 2 and len(lines[1]["result"]["tools"]) == 5
+          '
+
+      - name: Package Linux CLI tarball
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/release-artifacts-linux-${TARGET}"
+          STAGE_CLI="$RUNNER_TEMP/cli-stage-${TARGET}"
+          CLI_SRC="$PWD/src-tauri/target/release/repo-observatory-cli"
+
+          rm -rf "$OUT_DIR" "$STAGE_CLI"
+          mkdir -p "$OUT_DIR" "$STAGE_CLI"
+
+          CLI_DIR="repo-observatory-cli-${VERSION}-${TARGET}"
+          mkdir -p "$STAGE_CLI/$CLI_DIR"
+          cp "$CLI_SRC" "$STAGE_CLI/$CLI_DIR/repo-observatory-cli"
+          chmod 0755 "$STAGE_CLI/$CLI_DIR/repo-observatory-cli"
+          cp LICENSE README.md "$STAGE_CLI/$CLI_DIR/"
+          CLI_TAR="repo-observatory-cli-${VERSION}-${TARGET}.tar.gz"
+          tar -C "$STAGE_CLI" -czf "$OUT_DIR/$CLI_TAR" "$CLI_DIR"
+
+          ls -lh "$OUT_DIR"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: release-artifacts-linux-${{ matrix.target }}/*
+          retention-days: 1
+
   publish-release:
     name: Attest & Publish GitHub Release
-    needs: [prepare, release-macos, release-windows]
+    needs: [prepare, release-macos, release-windows, release-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Download macOS and Windows release artifacts
+      - name: Download macOS, Windows, and Linux release artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -297,6 +380,8 @@ jobs:
             "Repo-Observatory-${VERSION}-x86_64-pc-windows-msvc-setup.exe"
             "Repo-Observatory-${VERSION}-x86_64-pc-windows-msvc-portable.zip"
             "repo-observatory-cli-${VERSION}-x86_64-pc-windows-msvc.zip"
+            "repo-observatory-cli-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+            "repo-observatory-cli-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
           )
           for file in "${EXPECTED[@]}"; do
             if [ ! -f "$file" ]; then
