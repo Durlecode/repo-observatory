@@ -859,6 +859,7 @@ fn summary_signature(summary: &RepositorySummary) -> String {
         summary.worktrees,
         summary.hygiene,
         summary.branches,
+        summary.submodule_count,
         summary
             .activity
             .as_ref()

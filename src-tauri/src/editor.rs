@@ -265,9 +265,12 @@ pub fn open_path_in_editor(path: &Path, preference: EditorPreference) -> Result<
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
         if is_batch {
-            let mut command = Command::new("cmd.exe");
+            validate_windows_batch_path(path)?;
+            // Invoke the `.cmd`/`.bat` directly via Rust's stdlib hardened batch handling
+            // (resolving system `cmd.exe` and quoting safely) rather than spawning an ambient `cmd.exe /C`.
+            let mut command = Command::new(&binary);
             crate::platform::configure_no_window_std(&mut command);
-            command.arg("/C").arg(&binary).arg(path);
+            command.arg(path);
             command
                 .spawn()
                 .map_err(|_| AppError::new("Could not open the path in the editor"))?;
@@ -285,6 +288,22 @@ pub fn open_path_in_editor(path: &Path, preference: EditorPreference) -> Result<
         let _ = (path, preference);
         Err(AppError::new("Editor integration is unavailable"))
     }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn validate_windows_batch_path(path: &Path) -> Result<(), AppError> {
+    let Some(text) = path.to_str() else {
+        return Err(AppError::new("Path contains unsupported characters for editor launch"));
+    };
+    if text
+        .chars()
+        .any(|ch| matches!(ch, '\r' | '\n' | '\0' | '"' | '%' | '!' | '&' | '|' | '<' | '>' | '^'))
+    {
+        return Err(AppError::new(
+            "Cannot open paths with shell metacharacters via a Windows batch shim; install the desktop editor executable.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -372,5 +391,22 @@ mod tests {
             vscode
         );
         assert!(resolve_windows_editor_in(EditorPreference::Zed, &roots, &paths).is_err());
+    }
+
+    #[test]
+    fn windows_batch_path_validation_rejects_shell_metacharacters() {
+        assert!(validate_windows_batch_path(Path::new(r"C:\Users\Example\My Projects\repo")).is_ok());
+        for unsafe_path in [
+            r"C:\Users\Example\R&D\repo",
+            r"C:\Users\Example\%TEMP%\repo",
+            r"C:\Users\Example\a|b\repo",
+            r"C:\Users\Example\a^b\repo",
+            "C:\\Users\\Example\\line\nbreak",
+        ] {
+            assert!(
+                validate_windows_batch_path(Path::new(unsafe_path)).is_err(),
+                "expected batch validation to reject {unsafe_path}"
+            );
+        }
     }
 }

@@ -456,6 +456,37 @@ pub fn sanitize_path_value(value: &str) -> Option<String> {
         .map(|joined| joined.to_string_lossy().into_owned())
 }
 
+/// Resolves a Windows system executable anchored under `%SystemRoot%` (with a fixed `C:\Windows`
+/// fallback) rather than relying on ambient `PATH` lookup.
+#[cfg(any(windows, test))]
+pub fn windows_system_binary(segments: &[&str]) -> PathBuf {
+    let system_root = std::env::var("SystemRoot")
+        .ok()
+        .filter(|value| !value.is_empty() && Path::new(value).is_absolute())
+        .unwrap_or_else(|| r"C:\Windows".to_string());
+    segments
+        .iter()
+        .fold(PathBuf::from(system_root), |acc, part| acc.join(part))
+}
+
+/// Formats an explicit `/select,"<path>"` raw argument for `explorer.exe` so paths containing
+/// spaces or commas are selected reliably without shell interpretation.
+#[cfg(any(windows, test))]
+pub fn windows_explorer_select_raw_arg(path: &Path) -> Result<String, crate::error::AppError> {
+    let Some(text) = path.to_str() else {
+        return Err(crate::error::AppError::new("Path is invalid"));
+    };
+    if text
+        .chars()
+        .any(|ch| matches!(ch, '"' | '\0' | '\r' | '\n'))
+    {
+        return Err(crate::error::AppError::new(
+            "Path contains characters unsupported by Explorer",
+        ));
+    }
+    Ok(format!(r#"/select,"{text}""#))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +575,21 @@ mod tests {
             unc_root,
             Path::new(r"\\?\UNC\other\share\Projects\repo")
         ));
+    }
+
+    #[test]
+    fn windows_explorer_select_arg_quotes_commas_and_rejects_quotes() {
+        assert_eq!(
+            windows_explorer_select_raw_arg(Path::new(r"C:\Users\Example\a, b\repo")).unwrap(),
+            r#"/select,"C:\Users\Example\a, b\repo""#
+        );
+        assert!(windows_explorer_select_raw_arg(Path::new("C:\\bad\"path")).is_err());
+        assert!(windows_explorer_select_raw_arg(Path::new("C:\\bad\npath")).is_err());
+
+        let explorer = windows_system_binary(&["explorer.exe"]);
+        assert_eq!(
+            explorer.file_name().and_then(|name| name.to_str()),
+            Some("explorer.exe")
+        );
     }
 }

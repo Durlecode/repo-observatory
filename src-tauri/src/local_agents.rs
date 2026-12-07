@@ -320,9 +320,9 @@ fn read_process_peb_info(
         read_remote_unicode_string(handle.raw(), params.command_line, MAX_WIN_CMDLINE_BYTES).map(
             |mut raw| {
                 let parsed = parse_windows_cmdline_head(&raw, MAX_ARGV_HEAD);
-                // Wipe raw command-line bytes immediately so trailing arguments never linger.
+                // Wipe raw command-line bytes via volatile stores so trailing arguments never linger.
                 unsafe {
-                    raw.as_bytes_mut().fill(0);
+                    wipe_bytes(raw.as_bytes_mut());
                 }
                 parsed
             },
@@ -382,14 +382,14 @@ fn read_remote_unicode_string(
         )
     };
     if ok == 0 || bytes_read < 2 {
-        wide.fill(0);
+        wipe_u16(&mut wide);
         return None;
     }
     let valid_u16 = (bytes_read / 2).min(wide.len());
     let slice = &wide[..valid_u16];
     let nul_pos = slice.iter().position(|ch| *ch == 0).unwrap_or(slice.len());
     let decoded = String::from_utf16_lossy(&slice[..nul_pos]);
-    wide.fill(0);
+    wipe_u16(&mut wide);
     Some(decoded)
 }
 
@@ -518,8 +518,8 @@ fn process_argv_head(pid: i32) -> Option<Vec<String>> {
     }
     buffer.truncate(size);
     let head = parse_procargs2_argv_head(&buffer, MAX_ARGV_HEAD);
-    // Explicitly wipe the temporary procargs buffer so no process environment bytes linger.
-    buffer.fill(0);
+    // Explicitly wipe the temporary procargs buffer via volatile stores so no process environment bytes linger.
+    wipe_bytes(&mut buffer);
     Some(head)
 }
 
@@ -691,11 +691,13 @@ fn script_runtime_name(exec_path: &str) -> Option<String> {
 }
 
 fn strip_executable_extension(name: &str) -> &str {
+    let bytes = name.as_bytes();
     for ext in [".exe", ".cmd", ".bat"] {
-        if name.len() > ext.len()
-            && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        let ext_bytes = ext.as_bytes();
+        if bytes.len() > ext_bytes.len()
+            && bytes[bytes.len() - ext_bytes.len()..].eq_ignore_ascii_case(ext_bytes)
         {
-            return &name[..name.len() - ext.len()];
+            return &name[..name.len() - ext_bytes.len()];
         }
     }
     name
@@ -770,14 +772,40 @@ fn classify_agent_token(token: &str) -> Option<HarnessKind> {
 }
 
 fn strip_script_extension(name: &str) -> &str {
+    let bytes = name.as_bytes();
     for ext in [".exe", ".cmd", ".bat", ".ps1", ".mjs", ".cjs", ".js", ".ts", ".py"] {
-        if name.len() > ext.len()
-            && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        let ext_bytes = ext.as_bytes();
+        if bytes.len() > ext_bytes.len()
+            && bytes[bytes.len() - ext_bytes.len()..].eq_ignore_ascii_case(ext_bytes)
         {
-            return &name[..name.len() - ext.len()];
+            return &name[..name.len() - ext_bytes.len()];
         }
     }
     name
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", target_pointer_width = "64"),
+    test
+))]
+fn wipe_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(all(target_os = "windows", target_pointer_width = "64"), test))]
+fn wipe_u16(words: &mut [u16]) {
+    for word in words {
+        unsafe {
+            std::ptr::write_volatile(word, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -1014,6 +1042,32 @@ mod tests {
             vec!["node", r#"a "quoted" path"#]
         );
         assert!(parse_windows_cmdline_head(cmdline, 0).is_empty());
+    }
+
+    #[test]
+    fn handles_non_ascii_executable_and_script_names_without_panicking() {
+        for sample in [
+            "/Applications/Été/Été",
+            "/usr/local/bin/Météos",
+            r"C:\Program Files\Été\Café.exe",
+            "Été.js",
+            "aééa",
+            "Préférences",
+        ] {
+            assert_eq!(classify_executable(sample), None);
+            assert_eq!(script_runtime_name(sample), None);
+            assert_eq!(classify_runtime_argv("node", &["node", sample]), None);
+        }
+        assert_eq!(strip_executable_extension("Café.EXE"), "Café");
+        assert_eq!(strip_script_extension("Été.mjs"), "Été");
+
+        let mut raw_bytes = b"sensitive-arg".to_vec();
+        wipe_bytes(&mut raw_bytes);
+        assert!(raw_bytes.iter().all(|byte| *byte == 0));
+
+        let mut raw_words: Vec<u16> = "secret".encode_utf16().collect();
+        wipe_u16(&mut raw_words);
+        assert!(raw_words.iter().all(|word| *word == 0));
     }
 
     #[cfg(all(target_os = "windows", target_pointer_width = "64"))]

@@ -1091,22 +1091,22 @@ test("staleBranchBadge formats factual branch counts and clean_stale_branches pl
 });
 
 test("Windows paths work for root abbreviation and nested repository display", () => {
-  assert.equal(abbreviateRoot("/Users/arthur/Projects"), "~/Projects");
-  assert.equal(abbreviateRoot("C:\\Users\\Arthur\\Projects"), "~\\Projects");
+  assert.equal(abbreviateRoot("/Users/example/Projects"), "~/Projects");
+  assert.equal(abbreviateRoot("C:\\Users\\Example\\Projects"), "~\\Projects");
   assert.equal(abbreviateRoot("D:\\Work\\Repos"), "D:\\Work\\Repos");
 
   assert.equal(
     repositoryRelativePath(
-      "C:\\Users\\Arthur\\Projects",
-      "C:\\Users\\Arthur\\Projects\\archive\\api",
+      "C:\\Users\\Example\\Projects",
+      "C:\\Users\\Example\\Projects\\archive\\api",
       "api",
     ),
     "archive/api",
   );
   assert.deepEqual(
     nestedRepositoryParent(
-      "C:\\Users\\Arthur\\Projects",
-      "c:\\users\\arthur\\projects\\archive\\team\\api",
+      "C:\\Users\\Example\\Projects",
+      "c:\\users\\example\\projects\\archive\\team\\api",
     ),
     {
       full: "archive/team",
@@ -1116,8 +1116,8 @@ test("Windows paths work for root abbreviation and nested repository display", (
   );
   assert.equal(
     nestedRepositoryParent(
-      "C:\\Users\\Arthur\\Projects",
-      "C:\\Users\\Arthur\\Projects\\top-level",
+      "C:\\Users\\Example\\Projects",
+      "C:\\Users\\Example\\Projects\\top-level",
     ),
     null,
   );
