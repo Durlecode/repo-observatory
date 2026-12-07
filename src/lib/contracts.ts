@@ -64,6 +64,26 @@ export type WorktreeInfo = {
   isMain: boolean;
   isBare: boolean;
   isDetached: boolean;
+  /** True when Git reports this worktree as prunable (directory missing or invalid). */
+  prunable?: boolean;
+  /** True when the worktree path resolves outside the active workspace root. */
+  outsideRoot?: boolean;
+};
+
+export type SubmoduleState = "clean" | "dirty" | "drifted" | "uninitialized";
+
+/** Bounded read-only submodule inspection entry with optional intra-workspace correlation. */
+export type SubmoduleInfo = {
+  name: string;
+  path: string;
+  expectedCommit: string | null;
+  checkedOutCommit: string | null;
+  branch: string | null;
+  state: SubmoduleState;
+  url?: string;
+  linkedRepositoryId?: string;
+  linkedRepositoryName?: string;
+  behindLinkedHead?: boolean;
 };
 
 export type BranchHygieneSummary = {
@@ -140,6 +160,8 @@ export type RepositorySummary = {
   hygiene: RepositoryHygiene;
   /** Read-only local branch hygiene counts (no fetch, no deletion). */
   branches?: BranchHygieneSummary;
+  /** Declared submodule count from `.gitmodules`, omitted when zero. */
+  submoduleCount?: number;
 };
 
 export type FileChange = {
@@ -182,6 +204,8 @@ export type RepositoryDetail = {
   branches: LocalBranchInfo[];
   branchesBaseRef?: string | null;
   branchesTruncated: boolean;
+  submodules?: SubmoduleInfo[];
+  submodulesTruncated?: boolean;
 };
 
 export type DiffResult = {

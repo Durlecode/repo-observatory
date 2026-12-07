@@ -197,10 +197,14 @@ async fn linked_worktree_branch_association_and_unborn_head() {
     assert!(!wt_branch.is_current);
     assert!(wt_branch.is_agent_branch);
     assert!(wt_branch.merged_into_base);
-    assert_eq!(
-        wt_branch.worktree_path.as_deref(),
-        Some(canonical_wt.to_string_lossy().as_ref())
-    );
+    let actual_wt = repo_observatory::platform::canonicalize_path(
+        wt_branch
+            .worktree_path
+            .as_deref()
+            .expect("linked worktree path"),
+    )
+    .unwrap();
+    assert_eq!(actual_wt, canonical_wt);
     // Checked-out linked worktree branches are active work, not counted as stale merged branches.
     assert_eq!(detail.repository.branches.merged_count, 0);
 

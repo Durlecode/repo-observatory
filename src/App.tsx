@@ -653,6 +653,7 @@ export function App() {
                 onTogglePin={handleTogglePin}
                 onOpenPalette={openPalette}
                 onFocusAgentSession={handleFocusAgentSession}
+                onSelectRepository={handleSelect}
               />
             ) : observatory.detailLoading ? (
               <DetailLoading />

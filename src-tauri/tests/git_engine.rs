@@ -645,10 +645,10 @@ async fn bom_include_and_include_if_config_are_rejected() {
     let marker = outside.path().join("include-ran");
     let script_path = outside.path().join("filter.sh");
     script(&script_path, &marker);
-    write(
-        &external_config,
-        &format!("[filter \"evil\"]\n\tclean = {}\n", script_path.display()),
-    );
+    let script_git = script_path.to_string_lossy().replace('\\', "/");
+    let external_git = external_config.to_string_lossy().replace('\\', "/");
+    let root_git = fixture.root.to_string_lossy().replace('\\', "/");
+    write(&external_config, &format!("[filter \"evil\"]\n\tclean = {script_git}\n"));
 
     let bom_include = init_repo(&fixture.root, "bom-include");
     write(&bom_include.join("file.txt"), "one\n");
@@ -656,10 +656,7 @@ async fn bom_include_and_include_if_config_are_rejected() {
     let base_config = std::fs::read_to_string(bom_include.join(".git").join("config")).unwrap();
     write(
         &bom_include.join(".git").join("config"),
-        &format!(
-            "\u{FEFF}[include]\n\tpath = {}\n{base_config}",
-            external_config.display()
-        ),
+        &format!("\u{FEFF}[include]\n\tpath = {external_git}\n{base_config}"),
     );
     let binding = common::metadata_for(&fixture, &bom_include);
     assert!(!git::repository_config_is_safe(&binding).await.unwrap());
@@ -671,11 +668,7 @@ async fn bom_include_and_include_if_config_are_rejected() {
     let base_config = std::fs::read_to_string(include_if.join(".git").join("config")).unwrap();
     write(
         &include_if.join(".git").join("config"),
-        &format!(
-            "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n{base_config}",
-            fixture.root.display(),
-            external_config.display()
-        ),
+        &format!("[includeIf \"gitdir:{root_git}/\"]\n\tpath = {external_git}\n{base_config}"),
     );
     let binding = common::metadata_for(&fixture, &include_if);
     assert!(!git::repository_config_is_safe(&binding).await.unwrap());
@@ -747,23 +740,27 @@ async fn diff_order_file_and_untracked_nested_git_marker_do_not_probe_outside_ro
     let escaped_objects_nested = repo.join(".hidden").join("nested-obj-escape");
     std::fs::create_dir_all(&escaped_objects_nested).unwrap();
     let escaped_git = escaped_objects_nested.join(".git");
-    std::fs::create_dir_all(escaped_git.join("refs")).unwrap();
-    std::fs::copy(
-        external_repo.join(".git").join("HEAD"),
-        escaped_git.join("HEAD"),
-    )
-    .unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        external_repo.join(".git").join("objects"),
-        escaped_git.join("objects"),
-    )
-    .unwrap();
-    let _ = std::fs::remove_dir_all(&nested_untracked);
-    let error = git::inspect_repository(&repo, Some(&binding))
-        .await
-        .unwrap_err();
-    assert!(error.message().contains("unsafe nested Git metadata"));
+    {
+        std::fs::create_dir_all(escaped_git.join("refs")).unwrap();
+        std::fs::copy(
+            external_repo.join(".git").join("HEAD"),
+            escaped_git.join("HEAD"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            external_repo.join(".git").join("objects"),
+            escaped_git.join("objects"),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&nested_untracked);
+        let error = git::inspect_repository(&repo, Some(&binding))
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("unsafe nested Git metadata"));
+    }
+    #[cfg(not(unix))]
+    let _ = (escaped_git, nested_untracked);
 }
 
 #[tokio::test]

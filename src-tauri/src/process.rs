@@ -106,14 +106,17 @@ pub async fn run_command(spec: CommandSpec) -> io::Result<CommandOutput> {
     ));
 
     let mut timed_out = false;
+    let mut killed = false;
     let status = tokio::select! {
         result = child.wait() => result?,
         _ = tokio::time::sleep(spec.timeout) => {
             timed_out = true;
+            killed = true;
             let _ = child.start_kill();
             child.wait().await?
         }
         _ = cap_rx.recv() => {
+            killed = true;
             let _ = child.start_kill();
             child.wait().await?
         }
@@ -144,7 +147,10 @@ pub async fn run_command(spec: CommandSpec) -> io::Result<CommandOutput> {
     Ok(CommandOutput {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
         stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        code: status.code(),
+        // On Windows, `TerminateProcess` yields a numeric exit code (typically 1) instead of
+        // Unix's `None` for signal termination. Suppress exit codes whenever we forcibly killed
+        // the child so timeout/overflow semantics stay identical across platforms.
+        code: if killed { None } else { status.code() },
         timed_out,
         overflow: stdout_overflow || stderr_overflow || incomplete,
     })

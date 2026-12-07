@@ -928,6 +928,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
                 merged_count: 1,
                 gone_count: 1,
             },
+            submodule_count: 0,
         },
         RepositorySummary {
             id: "bbb".to_string(),
@@ -959,6 +960,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
                 has_agents_doc: true,
             },
             branches: BranchHygieneSummary::default(),
+            submodule_count: 0,
         },
     ];
     let folders = vec![NonGitFolder {

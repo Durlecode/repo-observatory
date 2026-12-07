@@ -62,7 +62,8 @@ src-tauri/
     tests.rs                  AppState unit & integration tests
   src/editor.rs               read-only macOS/Windows editor detection and confined open
   src/branches.rs             bounded read-only local branch inspection (`for-each-ref`, conditional `--merged`)
-  src/git.rs                  read-only Git engine, diffs, commits, worktrees
+  src/submodules.rs           bounded read-only `.gitmodules` & gitlink inspection + white-label root correlation
+  src/git.rs                  read-only Git engine, diffs, commits, worktrees (with `prunable`/`outsideRoot`)
   src/platform.rs             cross-platform canonicalization (Win32 `\\?\` handling), containment, Git/env resolution, `CREATE_NO_WINDOW`
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
@@ -337,8 +338,8 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted overview |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`), prioritized lists (including `staleBranches`), and unversioned folders |
-| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), references, and bounded commit preview for a repository |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`, `outsideRootWorktrees`, `prunableWorktrees`), prioritized lists (including `staleBranches`), and unversioned folders |
+| `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), submodules (`submodules`, `submodulesTruncated` with intra-workspace links), references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
 | `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
