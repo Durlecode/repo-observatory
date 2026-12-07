@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-#[cfg(any(target_os = "macos", test))]
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
