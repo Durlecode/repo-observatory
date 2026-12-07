@@ -22,9 +22,6 @@
         "minHeight": 460,
         "center": true,
         "decorations": true,
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
-        "acceptFirstMouse": true,
         "resizable": true,
         "visible": true
       }
@@ -36,7 +33,6 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
     "category": "DeveloperTool",
     "shortDescription": "Read-only local Git observatory",
     "longDescription": "A native, read-only dashboard for the Git repositories inside a local folder.",
@@ -44,10 +40,8 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns"
-    ],
-    "macOS": {
-      "minimumSystemVersion": "13.3"
-    }
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

@@ -187,7 +187,7 @@ fn exclusions_cover_names_paths_and_excluded_git_metadata() {
 #[test]
 fn a_file_that_shares_an_excluded_folder_name_is_not_dropped() {
     let temp = tempfile::TempDir::new().unwrap();
-    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let root = repo_observatory::platform::canonicalize_path(temp.path()).unwrap();
     std::fs::create_dir_all(root.join("archive")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src").join("archive"), "file").unwrap();
@@ -244,7 +244,7 @@ fn visible_worktree_keeps_shared_metadata_under_an_excluded_main() {
     }
 
     let temp = tempfile::TempDir::new().unwrap();
-    let file_root = std::fs::canonicalize(temp.path()).unwrap();
+    let file_root = repo_observatory::platform::canonicalize_path(temp.path()).unwrap();
     std::fs::write(file_root.join("blocked"), "file").unwrap();
     assert!(
         keep_event_path(&file_root, &file_root.join("blocked"), &excluded, &[]),

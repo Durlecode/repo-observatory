@@ -23,41 +23,9 @@ pub struct CommandSpec {
     pub max_stderr: usize,
 }
 
-/// Minimal macOS environment for external tools and the shells they start. Only non-secret
-/// identity and path variables are forwarded, plus stable system defaults when they are absent.
+/// Minimal sanitized environment for external tools and the shells they start.
 pub fn base_environment() -> Vec<(String, String)> {
-    const ALLOWED: [&str; 5] = ["HOME", "USER", "LOGNAME", "TMPDIR", "PATH"];
-    let mut environment: Vec<(String, String)> = ALLOWED
-        .iter()
-        .filter_map(|key| {
-            let value = std::env::var(key).ok()?;
-            let value = if *key == "PATH" {
-                let absolute: Vec<PathBuf> = std::env::split_paths(&value)
-                    .filter(|entry| entry.is_absolute())
-                    .collect();
-                if absolute.is_empty() {
-                    return None;
-                }
-                std::env::join_paths(absolute)
-                    .ok()?
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                value
-            };
-            (!value.is_empty()).then(|| ((*key).to_string(), value))
-        })
-        .collect();
-    if !environment.iter().any(|(key, _)| key == "PATH") {
-        environment.push((
-            "PATH".to_string(),
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
-        ));
-    }
-    if !environment.iter().any(|(key, _)| key == "TMPDIR") {
-        environment.push(("TMPDIR".to_string(), "/tmp".to_string()));
-    }
-    environment
+    crate::platform::base_environment()
 }
 
 impl CommandSpec {
@@ -93,6 +61,7 @@ struct Captured {
 /// deadline the child is killed and waited for, so no process or pipe is left behind.
 pub async fn run_command(spec: CommandSpec) -> io::Result<CommandOutput> {
     let mut command = Command::new(&spec.program);
+    crate::platform::configure_no_window_tokio(&mut command);
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)

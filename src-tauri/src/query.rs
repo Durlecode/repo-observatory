@@ -651,10 +651,8 @@ struct Candidate {
 }
 
 fn default_data_dir() -> Result<PathBuf, AppError> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::new("The home directory could not be found"))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/dev.durlecode.repo-observatory"))
+    crate::platform::default_app_data_dir()
+        .ok_or_else(|| AppError::new("The application data directory could not be found"))
 }
 
 fn resolve_root(input: &Path) -> Result<PathBuf, AppError> {
@@ -670,7 +668,8 @@ fn resolve_root(input: &Path) -> Result<PathBuf, AppError> {
     if !input.is_absolute() {
         return Err(AppError::new("The folder path must be absolute"));
     }
-    let canonical = fs::canonicalize(input).map_err(|_| AppError::not_found("Folder not found"))?;
+    let canonical = crate::platform::canonicalize_path(input)
+        .map_err(|_| AppError::not_found("Folder not found"))?;
     let metadata =
         fs::metadata(&canonical).map_err(|_| AppError::not_found("Folder not found"))?;
     if !metadata.is_dir() {
@@ -722,7 +721,7 @@ fn resolve_discovered_metadata(
     path: &Path,
     root: &Path,
 ) -> Result<metadata::GitMetadata, AppError> {
-    let canonical = fs::canonicalize(path)
+    let canonical = crate::platform::canonicalize_path(path)
         .map_err(|_| AppError::new("The repository is no longer accessible"))?;
     if canonical != path {
         return Err(AppError::new(

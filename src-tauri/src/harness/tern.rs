@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -118,7 +117,7 @@ fn canonicalize_repositories(repositories: &[(String, PathBuf)]) -> Vec<Canonica
             if link.file_type().is_symlink() {
                 return None;
             }
-            let canonical = fs::canonicalize(path).ok()?;
+            let canonical = crate::platform::canonicalize_path(path).ok()?;
             // Discovery stores canonical repository paths. If an ancestor was replaced by a
             // symlink after discovery, canonicalization now follows it out of the workspace:
             // refuse the divergence instead of binding telemetry to an external path.
@@ -144,7 +143,7 @@ fn canonicalize_non_git_folders(folders: &[NonGitFolder]) -> Vec<CanonicalNonGit
             if link.file_type().is_symlink() || !link.is_dir() {
                 return None;
             }
-            let canonical = fs::canonicalize(path).ok()?;
+            let canonical = crate::platform::canonicalize_path(path).ok()?;
             if canonical.as_path() != path {
                 return None;
             }
@@ -380,7 +379,7 @@ fn match_repository<'a>(
     if !path.is_absolute() {
         return None;
     }
-    let canonical = fs::canonicalize(path).ok()?;
+    let canonical = crate::platform::canonicalize_path(path).ok()?;
     match_repository_canonical(&canonical, repositories)
 }
 
@@ -408,7 +407,7 @@ fn match_non_git_folder<'a>(
     if !path.is_absolute() {
         return None;
     }
-    let canonical = fs::canonicalize(path).ok()?;
+    let canonical = crate::platform::canonicalize_path(path).ok()?;
     match_non_git_folder_canonical(&canonical, folders)
 }
 
@@ -472,8 +471,15 @@ pub(super) fn merge_local_agents(
 /// Resolves Tern from absolute PATH entries only, then from the standard per-user locations.
 /// Relative PATH entries are ignored so the project working directory can never redirect it.
 pub fn resolve_tern() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_tern_from(std::env::var_os("PATH").as_deref(), home.as_deref())
+    #[cfg(not(target_os = "macos"))]
+    {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = crate::platform::home_dir();
+        resolve_tern_from(std::env::var_os("PATH").as_deref(), home.as_deref())
+    }
 }
 
 pub(super) fn resolve_tern_from(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
@@ -495,10 +501,7 @@ pub(super) fn resolve_tern_from(path_env: Option<&OsStr>, home: Option<&Path>) -
 }
 
 fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    crate::platform::is_executable_file(path)
 }
 
 pub async fn inspect_active_agents(

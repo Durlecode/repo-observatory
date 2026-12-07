@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -159,7 +158,8 @@ impl SettingsStore {
 
 fn first_run_defaults() -> Settings {
     let mut settings = Settings::default();
-    settings.root = default_root_from(std::env::var_os("HOME").as_deref());
+    let home = crate::platform::home_dir();
+    settings.root = default_root_from(home.as_deref().map(Path::as_os_str));
     if let Some(root) = settings.root.clone() {
         record_recent_root(&mut settings.recent_roots, &root);
     }
@@ -174,7 +174,7 @@ fn default_root_from(home: Option<&OsStr>) -> Option<String> {
     if !candidate.is_dir() {
         return None;
     }
-    fs::canonicalize(candidate)
+    crate::platform::canonicalize_path(&candidate)
         .ok()
         .filter(|path| path.is_dir())
         .and_then(|path| path.to_str().map(ToString::to_string))
@@ -188,7 +188,7 @@ fn validate_stored_root(root: &str) -> Option<String> {
     {
         return None;
     }
-    let canonical = fs::canonicalize(root).ok()?;
+    let canonical = crate::platform::canonicalize_path(Path::new(root)).ok()?;
     if !canonical.is_dir() {
         return None;
     }
@@ -203,8 +203,8 @@ mod tests {
     fn first_run_root_uses_existing_home_projects() {
         let home = tempfile::TempDir::new().unwrap();
         let projects = home.path().join("Projects");
-        fs::create_dir_all(&projects).unwrap();
-        let expected = fs::canonicalize(projects).unwrap();
+        std::fs::create_dir_all(&projects).unwrap();
+        let expected = crate::platform::canonicalize_path(projects).unwrap();
         assert_eq!(
             default_root_from(Some(home.path().as_os_str())),
             Some(expected.to_string_lossy().into_owned())

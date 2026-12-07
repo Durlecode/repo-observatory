@@ -196,9 +196,9 @@ impl<R: Runtime> AppState<R> {
         if input.is_empty() || input.len() > 4_096 || input.contains('\0') {
             return Err(AppError::new("Path is invalid"));
         }
-        let path =
-            std::fs::canonicalize(input).map_err(|_| AppError::new("Path does not exist"))?;
-        if path != root && !path.starts_with(&root) {
+        let path = crate::platform::canonicalize_path(input)
+            .map_err(|_| AppError::new("Path does not exist"))?;
+        if !crate::platform::path_is_within(&root, &path) {
             return Err(AppError::new(
                 "Path is outside the selected workspace folder",
             ));
@@ -208,22 +208,7 @@ impl<R: Runtime> AppState<R> {
 
     pub async fn open_path(&self, input: &str, terminal: bool) -> Result<(), AppError> {
         let path = self.validate_confined_path(input).await?;
-        if !Path::new("/usr/bin/open").is_file() {
-            return Err(AppError::new("Finder integration is unavailable"));
-        }
-        let mut command = Command::new("/usr/bin/open");
-        if terminal {
-            command.arg("-a").arg("Terminal").arg(&path);
-        } else {
-            command.arg("-R").arg(&path);
-        }
-        let status = command
-            .status()
-            .map_err(|_| AppError::new("Could not open the path"))?;
-        if !status.success() {
-            return Err(AppError::new("Could not open the path"));
-        }
-        Ok(())
+        open_confined_path(&path, terminal)
     }
 
     pub async fn open_in_editor(&self, input: &str) -> Result<(), AppError> {
@@ -233,6 +218,86 @@ impl<R: Runtime> AppState<R> {
             .await
             .map_err(|_| AppError::new("Could not open the path in the editor"))?
     }
+}
+
+fn open_confined_path(path: &Path, terminal: bool) -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        if !Path::new("/usr/bin/open").is_file() {
+            return Err(AppError::new("Finder integration is unavailable"));
+        }
+        let mut command = Command::new("/usr/bin/open");
+        if terminal {
+            command.arg("-a").arg("Terminal").arg(path);
+        } else {
+            command.arg("-R").arg(path);
+        }
+        let status = command
+            .status()
+            .map_err(|_| AppError::new("Could not open the path"))?;
+        if !status.success() {
+            return Err(AppError::new("Could not open the path"));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if terminal {
+            let wt = resolve_windows_terminal();
+            if let Some(wt_path) = wt {
+                let mut command = Command::new(wt_path);
+                command.arg("-d").arg(path);
+                command
+                    .spawn()
+                    .map_err(|_| AppError::new("Could not open Windows Terminal"))?;
+                return Ok(());
+            }
+            let mut fallback = Command::new("powershell.exe");
+            fallback.current_dir(path).arg("-NoExit");
+            fallback
+                .spawn()
+                .map_err(|_| AppError::new("Could not open Terminal"))?;
+            return Ok(());
+        }
+        // explorer.exe often exits with code 1 even on success when delegating to an existing
+        // Explorer process, so spawning without asserting exit status is the standard behavior.
+        let mut command = Command::new("explorer.exe");
+        command.arg(format!("/select,{}", path.display()));
+        command
+            .spawn()
+            .map_err(|_| AppError::new("Could not open the path in Explorer"))?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (path, terminal);
+        Err(AppError::new("OS file manager integration is unavailable"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_terminal() -> Option<PathBuf> {
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for entry in std::env::split_paths(&path_env) {
+            if !entry.is_absolute() {
+                continue;
+            }
+            let candidate = entry.join("wt.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {

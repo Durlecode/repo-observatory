@@ -47,19 +47,26 @@ fn test_git_command(repo: &Path) -> std::process::Command {
     // Match tests/common: clear inherited Git variables so no GIT_DIR, GIT_WORK_TREE or
     // GIT_INDEX_FILE can redirect writes outside the fixture, and neutralize user config.
     let mut command = std::process::Command::new(git::git_binary());
+    crate::platform::configure_no_window_std(&mut command);
     command
         .current_dir(repo)
         .env_clear()
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
-        .env("HOME", "/tmp")
+        .env("PATH", crate::platform::default_system_path())
+        .env("HOME", crate::platform::temp_dir())
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", crate::platform::temp_dir());
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        command.env("SystemRoot", sys_root);
+        let temp = crate::platform::temp_dir();
+        command.env("TEMP", &temp);
+        command.env("TMP", &temp);
+    }
     command
 }
 
@@ -71,7 +78,7 @@ fn run_test_git(repo: &Path, args: &[&str]) {
 fn init_git_repo(root: &Path, name: &str) -> PathBuf {
     let repo = root.join(name);
     std::fs::create_dir_all(&repo).unwrap();
-    let repo = std::fs::canonicalize(repo).unwrap();
+    let repo = crate::platform::canonicalize_path(repo).unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test User"][..],
@@ -94,7 +101,7 @@ async fn first_ipc_get_workspace_starts_watcher_before_initialize() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let _repo = init_git_repo(&workspace, "alpha");
 
     let state = test_state(&temp, Some(workspace.clone()));
@@ -119,7 +126,7 @@ async fn manual_refresh_is_not_overwritten_by_stale_watcher_batch_and_unaffected
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let alpha = init_git_repo(&workspace, "alpha");
     let beta = init_git_repo(&workspace, "beta");
 
@@ -184,7 +191,7 @@ async fn exclusion_patch_rescans_but_pin_patch_does_not() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let _alpha = init_git_repo(&workspace, "alpha");
     let _beta = init_git_repo(&workspace, "beta");
 
@@ -224,7 +231,7 @@ async fn watcher_hygiene_refresh_does_not_touch_activity_timestamp() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let repo = init_git_repo(&workspace, "alpha");
     std::fs::write(repo.join(".gitignore"), "/AGENTS.md\n").unwrap();
     run_test_git(&repo, &["add", ".gitignore"]);
@@ -277,7 +284,7 @@ async fn stale_watcher_generation_cannot_publish_health_error() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
 
     let state = test_state(&temp, Some(workspace));
     state.initialize().await;
@@ -301,7 +308,7 @@ async fn agent_registry_discards_sessions_from_another_root() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let state = test_state(&temp, Some(workspace.clone()));
     let payload = ActiveAgents::new(
         true,
@@ -341,7 +348,7 @@ async fn removing_a_repository_invalidates_cached_sessions_at_the_same_root() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let alpha = init_git_repo(&workspace, "alpha");
     let _beta = init_git_repo(&workspace, "beta");
     let state = test_state(&temp, Some(workspace.clone()));
@@ -379,7 +386,7 @@ async fn rejects_unknown_well_formed_pin_and_keeps_stored_pins() {
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
     let alpha = init_git_repo(&workspace, "alpha");
     let _beta = init_git_repo(&workspace, "beta");
     let state = test_state(&temp, Some(workspace));
@@ -425,8 +432,8 @@ async fn combined_root_exclusions_and_pin_patch_uses_resulting_workspace() {
     let second = temp.path().join("second");
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
-    let first = std::fs::canonicalize(first).unwrap();
-    let second = std::fs::canonicalize(second).unwrap();
+    let first = crate::platform::canonicalize_path(first).unwrap();
+    let second = crate::platform::canonicalize_path(second).unwrap();
     let _alpha = init_git_repo(&first, "alpha");
     let gamma = init_git_repo(&second, "gamma");
     let delta = init_git_repo(&second, "delta");
@@ -504,11 +511,11 @@ async fn activate_root_tracks_recent_roots_mru_capped_at_five_and_open_editor_en
     for index in 0..6 {
         let dir = temp.path().join(format!("ws-{index}"));
         std::fs::create_dir_all(&dir).unwrap();
-        dirs.push(std::fs::canonicalize(dir).unwrap());
+        dirs.push(crate::platform::canonicalize_path(dir).unwrap());
     }
     let outside = temp.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    let outside = std::fs::canonicalize(outside).unwrap();
+    let outside = crate::platform::canonicalize_path(outside).unwrap();
 
     let state = test_state(&temp, None);
     for dir in &dirs {

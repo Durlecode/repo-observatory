@@ -11,7 +11,7 @@ fn fake_repo(path: &Path) {
 }
 
 fn fake_repo_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).expect("canonical fake repository")
+    repo_observatory::platform::canonicalize_path(path).expect("canonical fake repository")
 }
 
 fn chain(root: &Path, prefix: &str, depth: usize) -> PathBuf {
@@ -408,7 +408,7 @@ fn discovery_records_non_git_top_level_folders_and_excludes_containers_and_exclu
     assert_eq!(folder_names, vec!["scratch-app"]);
     assert_eq!(
         discovery.non_git_folders[0].path,
-        std::fs::canonicalize(&unversioned)
+        repo_observatory::platform::canonicalize_path(&unversioned)
             .unwrap()
             .to_string_lossy()
             .into_owned()

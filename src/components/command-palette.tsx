@@ -38,6 +38,7 @@ import {
   type PlaybookDefinition,
 } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
+import { FILE_MANAGER_LABEL, formatShortcut } from "@/lib/platform";
 import type {
   ActiveAgents,
   LaunchPlaybookRequest,
@@ -68,7 +69,7 @@ const UTILITIES: readonly { kind: UtilityKind; label: string }[] = [
   { kind: "copy", label: "Copy Markdown context" },
   { kind: "pin", label: "Pin repository" },
   { kind: "editor", label: "Open in Editor" },
-  { kind: "finder", label: "Open in Finder" },
+  { kind: "finder", label: `Open in ${FILE_MANAGER_LABEL}` },
   { kind: "terminal", label: "Open in Terminal" },
 ];
 
@@ -860,11 +861,11 @@ export function CommandPalette({
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-4 py-1.5 font-mono text-[9.5px] text-muted-foreground">
             <span>↑↓ navigate</span>
             <span>Enter open / run</span>
-            <span>⌘↵ target repository</span>
+            <span>{formatShortcut("↵")} target repository</span>
             <span>Esc close</span>
             <span className="ml-auto">
               {playbookTarget === "tern" && agents && !agents.ternAvailable
-                ? "Tern unavailable · switch target in Settings (⌘,)"
+                ? `Tern unavailable · switch target in Settings (${formatShortcut(",")})`
                 : target
                   ? `${PLAYBOOKS.length} repo · ${WORKSPACE_PLAYBOOKS.length} workspace playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
                   : root

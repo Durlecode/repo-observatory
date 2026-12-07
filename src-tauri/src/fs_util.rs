@@ -87,7 +87,8 @@ pub fn write_atomic(directory: &Path, file: &Path, payload: &[u8]) -> io::Result
         let mut handle = options.open(&temporary)?;
         handle.write_all(payload)?;
         handle.flush()?;
-        fs::rename(&temporary, file)?;
+        drop(handle);
+        rename_replacing(&temporary, file)?;
         Ok(())
     })();
 
@@ -95,4 +96,28 @@ pub fn write_atomic(directory: &Path, file: &Path, payload: &[u8]) -> io::Result
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // On Windows, a transient antivirus or concurrent reader handle can briefly cause
+        // AccessDenied / sharing violations during atomic replacement. Retry a few times cleanly.
+        for attempt in 0..5 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < 4
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                        ) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(15 * (attempt as u64 + 1)));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    fs::rename(from, to)
 }

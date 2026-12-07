@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::HarnessKind;
@@ -20,7 +19,7 @@ pub struct DetectedLocalAgent {
 /// inside `root`. Never invokes a shell, never reads session or transcript files, and never
 /// inspects process environment variables.
 pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
-    let Ok(canonical_root) = fs::canonicalize(root) else {
+    let Ok(canonical_root) = crate::platform::canonicalize_path(root) else {
         return Vec::new();
     };
     scan_local_agents_platform(&canonical_root)
@@ -96,8 +95,8 @@ fn confined_canonical_cwd(cwd: &Path, canonical_root: &Path) -> Option<PathBuf> 
     if !cwd.is_absolute() {
         return None;
     }
-    let canonical = fs::canonicalize(cwd).ok()?;
-    if canonical == canonical_root || canonical.starts_with(canonical_root) {
+    let canonical = crate::platform::canonicalize_path(cwd).ok()?;
+    if crate::platform::path_is_within(canonical_root, &canonical) {
         Some(canonical)
     } else {
         None
@@ -484,8 +483,12 @@ mod tests {
         let exec_path = process_exec_path(self_pid).expect("process_exec_path for self");
         assert!(!exec_path.is_empty());
         let cwd = process_cwd(self_pid).expect("process_cwd for self");
-        let expected_cwd = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
-        assert_eq!(fs::canonicalize(cwd).unwrap(), expected_cwd);
+        let expected_cwd =
+            crate::platform::canonicalize_path(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(
+            crate::platform::canonicalize_path(cwd).unwrap(),
+            expected_cwd
+        );
         let argv = process_argv_head(self_pid).expect("process_argv_head for self");
         assert!(!argv.is_empty());
     }

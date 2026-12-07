@@ -10,10 +10,44 @@ use std::time::Duration;
 use repo_observatory::fs_util::{read_bounded_utf8, BoundedRead};
 use serde_json::{json, Value};
 
-use common::{commit, git, git_fails, init_repo, make_executable, path_string, write, Fixture};
+#[cfg(target_os = "macos")]
+use common::make_executable;
+use common::{commit, git, git_fails, init_repo, path_string, write, Fixture};
 
-const SYSTEM_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+fn test_path_env(prefix: Option<&std::path::Path>) -> String {
+    let base = repo_observatory::platform::default_system_path();
+    let Some(prefix) = prefix else {
+        return base;
+    };
+    let mut entries = vec![prefix.to_path_buf()];
+    entries.extend(std::env::split_paths(&base));
+    std::env::join_paths(entries)
+        .expect("join PATH")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn apply_cli_env(command: &mut Command, home: &std::path::Path, path_env: &str) {
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", path_env)
+        .env("LC_ALL", "C");
+    #[cfg(not(windows))]
+    command.env("TMPDIR", "/tmp");
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", home);
+        command.env("APPDATA", home.join("AppData").join("Roaming"));
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        command.env("SystemRoot", sys_root);
+        let temp = std::env::temp_dir();
+        command.env("TEMP", &temp);
+        command.env("TMP", &temp);
+    }
+}
 
 struct Workspace {
     _fixture: Fixture,
@@ -34,7 +68,7 @@ impl Workspace {
         let bin = fixture.dir("bin");
         let root_text = path_string(&root);
         let data_text = path_string(&data);
-        let path_env = format!("{}:{SYSTEM_PATH}", path_string(&bin));
+        let path_env = test_path_env(Some(&bin));
 
         let mut repositories = BTreeMap::new();
         for name in [
@@ -193,37 +227,40 @@ impl Workspace {
             .to_string(),
         );
 
-        let tern = bin.join("tern");
-        let inspect = json!({
-            "sessions": [{
-                "tabs": [{
-                    "name": "agent",
-                    "blocks": [{
-                        "id": 7,
-                        "title": "omp fixture",
-                        "cwd": path_string(&alpha),
-                        "program": "omp",
-                        "live": true,
-                        "exited": null
+        #[cfg(target_os = "macos")]
+        {
+            let tern = bin.join("tern");
+            let inspect = json!({
+                "sessions": [{
+                    "tabs": [{
+                        "name": "agent",
+                        "blocks": [{
+                            "id": 7,
+                            "title": "omp fixture",
+                            "cwd": path_string(&alpha),
+                            "program": "omp",
+                            "live": true,
+                            "exited": null
+                        }]
                     }]
+                }],
+                "panes": [{
+                    "pane": 7,
+                    "program": "omp",
+                    "cwd": path_string(&alpha),
+                    "exited": null,
+                    "working": true
                 }]
-            }],
-            "panes": [{
-                "pane": 7,
-                "program": "omp",
-                "cwd": path_string(&alpha),
-                "exited": null,
-                "working": true
-            }]
-        });
-        write(
-            &tern,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' '{}'\n",
-                serde_json::to_string(&inspect).unwrap()
-            ),
-        );
-        make_executable(&tern);
+            });
+            write(
+                &tern,
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' '{}'\n",
+                    serde_json::to_string(&inspect).unwrap()
+                ),
+            );
+            make_executable(&tern);
+        }
         let common_args = vec![
             "--root".to_string(),
             root_text.clone(),
@@ -266,15 +303,9 @@ impl Workspace {
 
     fn run_with_stdin(&self, args: &[&str], stdin: Option<&[u8]>) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", &self.path_env)
-            .env("TMPDIR", "/tmp")
-            .env("LC_ALL", "C")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(args);
+        apply_cli_env(&mut command, &self.home, &self.path_env);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
         match stdin {
             None => command.output().expect("run cli"),
             Some(input) => {
@@ -384,17 +415,21 @@ fn overview_filters_search_and_reads_activity_and_tern() {
         .iter()
         .any(|repository| repository["name"] == "excluded");
     assert!(!excluded, "excluded fixture must not be scanned");
+    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
     assert_eq!(
         overview["activeAgents"]["sessions"]
             .as_array()
             .unwrap()
             .len(),
-        1
+        expected_sessions
     );
-    assert_eq!(overview["activeAgents"]["ternAvailable"], true);
+    assert_eq!(
+        overview["activeAgents"]["ternAvailable"],
+        cfg!(target_os = "macos")
+    );
 
     let alpha = find_repo(&overview, "alpha");
-    assert_eq!(alpha["activeAgents"], 1);
+    assert_eq!(alpha["activeAgents"], expected_sessions);
     assert_eq!(
         alpha["activity"]["lastChangedAt"],
         "2026-01-01T00:00:00.000Z"
@@ -516,22 +551,18 @@ fn repository_resolution_ids_names_paths_dot_and_safety() {
     let data = fixture.dir("data");
     let root_text = path_string(&root_repo);
     let data_text = path_string(&data);
-    let output = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"))
-        .args([
-            "repo",
-            ".",
-            "--json",
-            "--root",
-            root_text.as_str(),
-            "--data-dir",
-            data_text.as_str(),
-        ])
-        .env_clear()
-        .env("HOME", fixture.root.join("home"))
-        .env("PATH", SYSTEM_PATH)
-        .env("TMPDIR", "/tmp")
-        .output()
-        .expect("run dot");
+    let mut dot_cmd = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+    dot_cmd.args([
+        "repo",
+        ".",
+        "--json",
+        "--root",
+        root_text.as_str(),
+        "--data-dir",
+        data_text.as_str(),
+    ]);
+    apply_cli_env(&mut dot_cmd, &fixture.root.join("home"), &test_path_env(None));
+    let output = dot_cmd.output().expect("run dot");
     assert_success(&output);
     let detail: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(detail["repository"]["path"], root_text);
@@ -549,21 +580,22 @@ fn ambiguous_and_unknown_repositories_do_not_echo_selectors() {
     let data = fixture.dir("data");
     let root_text = path_string(&root);
     let data_text = path_string(&data);
-    let ambiguous = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"))
-        .args([
-            "repo",
-            "DUP",
-            "--json",
-            "--root",
-            root_text.as_str(),
-            "--data-dir",
-            data_text.as_str(),
-        ])
-        .env_clear()
-        .env("HOME", fixture.root.join("home"))
-        .env("PATH", SYSTEM_PATH)
-        .output()
-        .expect("run ambiguous");
+    let mut ambiguous_cmd = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+    ambiguous_cmd.args([
+        "repo",
+        "DUP",
+        "--json",
+        "--root",
+        root_text.as_str(),
+        "--data-dir",
+        data_text.as_str(),
+    ]);
+    apply_cli_env(
+        &mut ambiguous_cmd,
+        &fixture.root.join("home"),
+        &test_path_env(None),
+    );
+    let ambiguous = ambiguous_cmd.output().expect("run ambiguous");
     assert_eq!(ambiguous.status.code(), Some(1));
     let message = stderr(&ambiguous);
     assert!(message.contains("Several repositories"));
@@ -571,21 +603,22 @@ fn ambiguous_and_unknown_repositories_do_not_echo_selectors() {
     assert!(message.contains("a/dup") && message.contains("b/dup"));
 
     let secret = "s3cr3t-selector-value";
-    let missing = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"))
-        .args([
-            "repo",
-            secret,
-            "--json",
-            "--root",
-            root_text.as_str(),
-            "--data-dir",
-            data_text.as_str(),
-        ])
-        .env_clear()
-        .env("HOME", fixture.root.join("home"))
-        .env("PATH", SYSTEM_PATH)
-        .output()
-        .expect("run missing");
+    let mut missing_cmd = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+    missing_cmd.args([
+        "repo",
+        secret,
+        "--json",
+        "--root",
+        root_text.as_str(),
+        "--data-dir",
+        data_text.as_str(),
+    ]);
+    apply_cli_env(
+        &mut missing_cmd,
+        &fixture.root.join("home"),
+        &test_path_env(None),
+    );
+    let missing = missing_cmd.output().expect("run missing");
     assert_eq!(missing.status.code(), Some(1));
     assert!(!stderr(&missing).contains(secret));
 }
@@ -753,7 +786,7 @@ fn help_version_and_cli_errors_stay_fixed_and_safe() {
             .arg(invalid)
             .env_clear()
             .env("HOME", &workspace.home)
-            .env("PATH", SYSTEM_PATH)
+            .env("PATH", test_path_env(None))
             .output()
             .expect("run non utf8");
         assert_eq!(output.status.code(), Some(2));
@@ -771,11 +804,15 @@ fn agents_reads_the_tern_fixture() {
         .to_string();
 
     let agents = workspace.run_common_json(&["agents", "--json"]);
-    assert_eq!(agents["ternAvailable"], true);
+    assert_eq!(agents["ternAvailable"], cfg!(target_os = "macos"));
     let sessions = agents["sessions"].as_array().unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["repositoryId"], alpha_id);
-    assert_eq!(sessions[0]["state"], "working");
+    if cfg!(target_os = "macos") {
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["repositoryId"], alpha_id);
+        assert_eq!(sessions[0]["state"], "working");
+    } else {
+        assert!(sessions.is_empty());
+    }
 
     let report = workspace.run_common_json(&["report", "--json", "--no-agents"]);
     assert!(report["activeAgents"].is_null());
@@ -797,13 +834,9 @@ fn mcp_line(value: &Value) -> Vec<u8> {
 
 fn run_mcp(workspace: &Workspace, payload: &[u8]) -> McpRun {
     let mut command = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+    command.args(["mcp", "--data-dir", workspace.data_text.as_str()]);
+    apply_cli_env(&mut command, &workspace.home, &workspace.path_env);
     command
-        .args(["mcp", "--data-dir", workspace.data_text.as_str()])
-        .env_clear()
-        .env("HOME", &workspace.home)
-        .env("PATH", &workspace.path_env)
-        .env("TMPDIR", "/tmp")
-        .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1012,7 +1045,11 @@ fn mcp_tool_calls_return_equal_text_and_structured_content() {
     let diff = &response_for(&run, 13)["result"]["structuredContent"];
     assert!(diff["patch"].as_str().unwrap().contains("README.md"));
     let agents = &response_for(&run, 14)["result"]["structuredContent"];
-    assert_eq!(agents["sessions"].as_array().unwrap().len(), 1);
+    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    assert_eq!(
+        agents["sessions"].as_array().unwrap().len(),
+        expected_sessions
+    );
 }
 
 #[test]
@@ -1169,18 +1206,9 @@ fn cli_and_mcp_report_and_detail_expose_stale_and_local_branches() {
     let data_text = path_string(&data);
     let run_cli = |args: &[&str], stdin: Option<&[u8]>| -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env(
-                "PATH",
-                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            )
-            .env("TMPDIR", "/tmp")
-            .env("LC_ALL", "C")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(args);
+        apply_cli_env(&mut command, &home, &test_path_env(None));
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
         match stdin {
             None => command.output().expect("run cli"),
             Some(input) => {

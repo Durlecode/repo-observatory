@@ -35,6 +35,11 @@ const MAX_PREVIEW_COMMITS: usize = 15;
 const MAX_COMMIT_SUBJECT_CHARS: usize = 240;
 const MAX_COMMIT_AUTHOR_CHARS: usize = 120;
 
+#[cfg(windows)]
+const DISABLED_COMMAND: &str = "false";
+#[cfg(not(windows))]
+const DISABLED_COMMAND: &str = "/usr/bin/false";
+
 /// Fixed defensive configuration. Local repository configuration must never be able to spawn an
 /// implicit subprocess (hook, fsmonitor, external diff, textconv, shell filter) or reach a network
 /// transport. Every diff invocation additionally passes `--no-ext-diff --no-textconv`, and the
@@ -62,6 +67,9 @@ const BASE_ARGS: &[&str] = &[
     "-c",
     "core.logAllRefUpdates=false",
     "-c",
+    #[cfg(windows)]
+    "core.sshCommand=false",
+    #[cfg(not(windows))]
     "core.sshCommand=/usr/bin/false",
     "-c",
     "color.ui=false",
@@ -96,6 +104,9 @@ const BASE_ARGS: &[&str] = &[
     "-c",
     "credential.helper=",
     "-c",
+    #[cfg(windows)]
+    "diff.external=false",
+    #[cfg(not(windows))]
     "diff.external=/usr/bin/false",
     "-c",
     "diff.trustExitCode=false",
@@ -111,31 +122,60 @@ const BASE_ARGS: &[&str] = &[
     "maintenance.auto=false",
 ];
 
-static GIT_BINARY: LazyLock<String> = LazyLock::new(|| {
-    for candidate in [
-        "/opt/homebrew/bin/git",
-        "/usr/local/bin/git",
-        "/usr/bin/git",
-    ] {
-        if Path::new(candidate).is_file() {
-            return candidate.to_string();
-        }
-    }
-    "git".to_string()
-});
+static GIT_BINARY: LazyLock<String> = LazyLock::new(crate::platform::resolve_git_binary);
 
 pub fn git_binary() -> &'static str {
     GIT_BINARY.as_str()
 }
 
-fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, String)> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-    let mut environment = vec![
-        (
+fn push_os_git_base_env(environment: &mut Vec<(String, String)>) {
+    #[cfg(windows)]
+    {
+        environment.push(("PATH".to_string(), crate::platform::default_system_path()));
+        if let Some(home) = crate::platform::home_dir() {
+            let home_string = home.to_string_lossy().into_owned();
+            environment.push(("USERPROFILE".to_string(), home_string.clone()));
+            environment.push(("HOME".to_string(), home_string));
+        }
+        let system_root = std::env::var("SystemRoot")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| r"C:\Windows".to_string());
+        environment.push(("SystemRoot".to_string(), system_root));
+        if let Ok(comspec) = std::env::var("ComSpec") {
+            if !comspec.is_empty() {
+                environment.push(("ComSpec".to_string(), comspec));
+            }
+        }
+        let temp = std::env::var("TEMP")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+        environment.push(("TEMP".to_string(), temp.clone()));
+        let tmp = std::env::var("TMP")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(temp);
+        environment.push(("TMP".to_string(), tmp));
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        environment.push((
             "PATH".to_string(),
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
-        ),
-        ("HOME".to_string(), home),
+            crate::platform::default_system_path(),
+        ));
+        environment.push(("HOME".to_string(), home));
+        if let Ok(tmpdir) = std::env::var("TMPDIR") {
+            environment.push(("TMPDIR".to_string(), tmpdir));
+        }
+    }
+}
+
+fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, String)> {
+    let mut environment = Vec::new();
+    push_os_git_base_env(&mut environment);
+    environment.extend([
         ("LC_ALL".to_string(), "C".to_string()),
         ("LANG".to_string(), "C".to_string()),
         ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
@@ -149,14 +189,17 @@ fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, 
         ("GIT_ALLOW_PROTOCOL".to_string(), String::new()),
         ("GIT_PROTOCOL_FROM_USER".to_string(), "0".to_string()),
         ("GIT_NO_LAZY_FETCH".to_string(), "1".to_string()),
-        ("GIT_SSH_COMMAND".to_string(), "/usr/bin/false".to_string()),
-        ("GIT_SSH".to_string(), "/usr/bin/false".to_string()),
-        ("GIT_ASKPASS".to_string(), "/usr/bin/false".to_string()),
-        ("SSH_ASKPASS".to_string(), "/usr/bin/false".to_string()),
-        ("GIT_EDITOR".to_string(), "/usr/bin/false".to_string()),
+        (
+            "GIT_SSH_COMMAND".to_string(),
+            DISABLED_COMMAND.to_string(),
+        ),
+        ("GIT_SSH".to_string(), DISABLED_COMMAND.to_string()),
+        ("GIT_ASKPASS".to_string(), DISABLED_COMMAND.to_string()),
+        ("SSH_ASKPASS".to_string(), DISABLED_COMMAND.to_string()),
+        ("GIT_EDITOR".to_string(), DISABLED_COMMAND.to_string()),
         (
             "GIT_SEQUENCE_EDITOR".to_string(),
-            "/usr/bin/false".to_string(),
+            DISABLED_COMMAND.to_string(),
         ),
         ("GIT_MERGE_AUTOEDIT".to_string(), "no".to_string()),
         (
@@ -167,7 +210,7 @@ fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, 
             "GIT_DISCOVERY_ACROSS_FILESYSTEM".to_string(),
             "0".to_string(),
         ),
-    ];
+    ]);
     if let Some(parent) = repo.parent() {
         environment.push((
             "GIT_CEILING_DIRECTORIES".to_string(),
@@ -186,20 +229,13 @@ fn git_environment(repo: &Path, metadata: Option<&GitMetadata>) -> Vec<(String, 
             metadata.common_dir.to_string_lossy().into_owned(),
         ));
     }
-    if let Ok(tmpdir) = std::env::var("TMPDIR") {
-        environment.push(("TMPDIR".to_string(), tmpdir));
-    }
     environment
 }
 
 fn config_environment() -> Vec<(String, String)> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-    let mut environment = vec![
-        (
-            "PATH".to_string(),
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
-        ),
-        ("HOME".to_string(), home),
+    let mut environment = Vec::new();
+    push_os_git_base_env(&mut environment);
+    environment.extend([
         ("LC_ALL".to_string(), "C".to_string()),
         ("LANG".to_string(), "C".to_string()),
         ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
@@ -210,12 +246,10 @@ fn config_environment() -> Vec<(String, String)> {
         ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
         ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
         ("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string()),
-        ("GIT_CEILING_DIRECTORIES".to_string(), "/".to_string()),
         ("GIT_NO_LAZY_FETCH".to_string(), "1".to_string()),
-    ];
-    if let Ok(tmpdir) = std::env::var("TMPDIR") {
-        environment.push(("TMPDIR".to_string(), tmpdir));
-    }
+    ]);
+    #[cfg(not(windows))]
+    environment.push(("GIT_CEILING_DIRECTORIES".to_string(), "/".to_string()));
     environment
 }
 
@@ -518,7 +552,7 @@ async fn status_output(repo: &Path, metadata: Option<&GitMetadata>) -> Result<St
         let root = match root.as_deref() {
             Some(root) => root,
             None => {
-                fallback = fs::canonicalize(&path)
+                fallback = crate::platform::canonicalize_path(&path)
                     .map_err(|_| AppError::new("Could not resolve repository working tree"))?;
                 &fallback
             }
@@ -1324,7 +1358,7 @@ pub async fn resolve_repository_path(
         if !info.file_type().is_symlink() {
             continue;
         }
-        let target = match fs::canonicalize(&current) {
+        let target = match crate::platform::canonicalize_path(&current) {
             Ok(target) => target,
             Err(_) => return Ok(normalized),
         };
@@ -1537,7 +1571,7 @@ fn validate_config_file(path: &Path, boundary: &Path) -> Result<Option<PathBuf>,
             "Repository configuration is not a regular file",
         ));
     }
-    let canonical = fs::canonicalize(path)
+    let canonical = crate::platform::canonicalize_path(path)
         .map_err(|_| AppError::new("Could not read repository configuration"))?;
     if !crate::metadata::is_contained(boundary, &canonical) {
         return Err(AppError::new(

@@ -232,7 +232,7 @@ pub struct Discovery {
 }
 
 pub fn is_contained(root: &Path, target: &Path) -> bool {
-    target == root || target.starts_with(root)
+    crate::platform::path_is_within(root, target)
 }
 
 fn is_missing(error: &io::Error) -> bool {
@@ -258,7 +258,7 @@ fn read_contained_marker(file: &Path, root: &Path) -> MarkerRead {
     if !info.is_file() && !info.file_type().is_symlink() {
         return MarkerRead::Unsafe;
     }
-    let target = match fs::canonicalize(file) {
+    let target = match crate::platform::canonicalize_path(file) {
         Ok(target) => target,
         Err(_) => return MarkerRead::Unsafe,
     };
@@ -284,7 +284,7 @@ fn resolve_metadata_directory(base: &Path, raw: &str, root: &Path) -> Option<Pat
     if raw.is_empty() || raw.contains('\0') {
         return None;
     }
-    let target = fs::canonicalize(base.join(raw)).ok()?;
+    let target = crate::platform::canonicalize_path(base.join(raw)).ok()?;
     (is_contained(root, &target) && target.is_dir()).then_some(target)
 }
 
@@ -314,7 +314,7 @@ fn validate_contained_tree(
         Err(_) => return false,
     };
     let current = if info.file_type().is_symlink() {
-        let target = match fs::canonicalize(path) {
+        let target = match crate::platform::canonicalize_path(path) {
             Ok(target) => target,
             Err(_) => return false,
         };
@@ -360,7 +360,7 @@ fn validate_contained_tree(
 
 fn validate_contained_metadata_path(path: &Path, boundary: &Path) -> bool {
     match fs::symlink_metadata(path) {
-        Ok(_) => match fs::canonicalize(path) {
+        Ok(_) => match crate::platform::canonicalize_path(path) {
             Ok(target) => is_contained(boundary, &target),
             Err(_) => false,
         },
@@ -415,7 +415,7 @@ fn validate_object_directory(
     if depth > MAX_ALTERNATES_DEPTH {
         return false;
     }
-    let real = match fs::canonicalize(objects_dir) {
+    let real = match crate::platform::canonicalize_path(objects_dir) {
         Ok(real) => real,
         Err(_) => return false,
     };
@@ -450,7 +450,7 @@ fn validate_object_directory(
                 } else {
                     real.join(value)
                 };
-                let target = match fs::canonicalize(target_path) {
+                let target = match crate::platform::canonicalize_path(target_path) {
                     Ok(target) => target,
                     Err(_) => return false,
                 };
@@ -473,7 +473,7 @@ fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool
     let mut marker_path = marker;
     let mut marker_info = marker_info;
     if marker_info.file_type().is_symlink() {
-        marker_path = fs::canonicalize(&marker_path).ok()?;
+        marker_path = crate::platform::canonicalize_path(&marker_path).ok()?;
         if !is_contained(root, &marker_path) {
             return None;
         }
@@ -481,7 +481,7 @@ fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool
     }
 
     if marker_info.is_dir() {
-        let git_dir = fs::canonicalize(marker_path).ok()?;
+        let git_dir = crate::platform::canonicalize_path(marker_path).ok()?;
         is_contained(root, &git_dir).then_some((git_dir, false))
     } else if marker_info.is_file() {
         let MarkerRead::Text(text) = read_contained_marker(&marker_path, root) else {
@@ -497,7 +497,7 @@ fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool
 /// Validates the `.git` marker, worktree gitdir, commondir, object directory, object symlinks and
 /// alternates against the selected root. Any unsafe metadata fails closed.
 pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<GitMetadata> {
-    let directory = fs::canonicalize(directory).ok()?;
+    let directory = crate::platform::canonicalize_path(directory).ok()?;
     if !is_contained(root, &directory) {
         return None;
     }
@@ -664,7 +664,7 @@ fn read_small_contained_file(path: &Path, root: &Path, max_bytes: u64) -> Option
     if !info.file_type().is_file() && !info.file_type().is_symlink() {
         return None;
     }
-    let canonical = fs::canonicalize(path).ok()?;
+    let canonical = crate::platform::canonicalize_path(path).ok()?;
     if !is_contained(root, &canonical) {
         return None;
     }
@@ -680,7 +680,7 @@ fn read_small_contained_file(path: &Path, root: &Path, max_bytes: u64) -> Option
 /// Directories ignored by simple non-negated `.gitignore` rules are skipped because `git status`
 /// without `--ignored` never descends into them for untracked files.
 pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'static str> {
-    let repo = fs::canonicalize(repo).map_err(|_| STATUS_SCAN_ERROR)?;
+    let repo = crate::platform::canonicalize_path(repo).map_err(|_| STATUS_SCAN_ERROR)?;
     if !is_contained(root, &repo) {
         return Err(STATUS_SCAN_ERROR);
     }
@@ -784,7 +784,7 @@ impl Builder<'_> {
         if self.excluded.matches_path(self.root, &lexical) {
             return None;
         }
-        let canonical = match fs::canonicalize(candidate) {
+        let canonical = match crate::platform::canonicalize_path(candidate) {
             Ok(canonical) => canonical,
             Err(_) => {
                 self.warnings.push(format!(
@@ -1004,12 +1004,12 @@ pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -
         depth_limit_warned: false,
     };
     builder.walk(root);
-    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = crate::platform::canonicalize_path(root).unwrap_or_else(|_| root.to_path_buf());
     let mut non_git_folders: Vec<NonGitFolder> = builder
         .top_level_candidates
         .into_iter()
         .filter_map(|candidate| {
-            let canonical = fs::canonicalize(&candidate).ok()?;
+            let canonical = crate::platform::canonicalize_path(&candidate).ok()?;
             if !is_contained(&canonical_root, &canonical) || !canonical.is_dir() {
                 return None;
             }
@@ -1019,7 +1019,7 @@ pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -
             if builder
                 .found
                 .keys()
-                .any(|repo| *repo == canonical || repo.starts_with(&canonical))
+                .any(|repo| crate::platform::path_is_within(&canonical, repo))
             {
                 return None;
             }

@@ -178,7 +178,7 @@ async fn linked_worktree_branch_association_and_unborn_head() {
             &path_string(&worktree_path),
         ],
     );
-    let canonical_wt = std::fs::canonicalize(&worktree_path).unwrap();
+    let canonical_wt = repo_observatory::platform::canonicalize_path(&worktree_path).unwrap();
 
     let binding = metadata_for(&fixture, &repo);
     let detail = git_engine::repository_detail(&repo, &binding)

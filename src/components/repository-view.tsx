@@ -61,6 +61,7 @@ import {
 } from "@/lib/activity";
 import { agentSessionKey } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
+import { FILE_MANAGER_LABEL } from "@/lib/platform";
 import type {
   ActiveAgentSession,
   DiffMode,
@@ -489,7 +490,7 @@ export function RepositoryView({
               onClick={() => onOpenFinder(repository.path)}
             >
               <FolderOpenIcon data-icon="inline-start" />
-              Finder
+              {FILE_MANAGER_LABEL}
             </Button>
             <Button
               type="button"
@@ -736,7 +737,7 @@ export function RepositoryView({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="Open worktree in Finder"
+                      aria-label={`Open worktree in ${FILE_MANAGER_LABEL}`}
                       onClick={() => onOpenFinder(worktree.path)}
                     >
                       <FolderOpenIcon />

@@ -381,8 +381,29 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    #[cfg(target_os = "macos")]
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let keep_in_tray = window
+                            .app_handle()
+                            .try_state::<Arc<AppState>>()
+                            .and_then(|state| {
+                                state
+                                    .settings
+                                    .try_read()
+                                    .ok()
+                                    .map(|settings| settings.show_tray_icon)
+                            })
+                            .unwrap_or(false);
+                        if keep_in_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
                 }
             }
         })
