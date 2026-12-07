@@ -37,6 +37,7 @@ import type {
   RepositorySummary,
   UnversionedAgentSession,
 } from "@/lib/contracts";
+import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
 import { useRadarShortcuts } from "@/hooks/use-radar-shortcuts";
@@ -145,7 +146,7 @@ export function App() {
     observatory.settings?.activityThreshold ?? "24h";
   const radarSort: RadarSort = observatory.settings?.radarSort ?? "priority";
   const playbookTarget: PlaybookTarget =
-    observatory.settings?.playbookTarget ?? "tern";
+    observatory.settings?.playbookTarget ?? DEFAULT_PLAYBOOK_TARGET;
   const recentRoots = observatory.settings?.recentRoots ?? [];
   const editorLabel = useMemo(
     () =>

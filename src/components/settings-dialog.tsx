@@ -45,6 +45,8 @@ import { PLAYBOOK_TARGET_OPTIONS } from "@/lib/agents";
 import {
   EDITOR_SCAN_DESCRIPTION,
   formatShortcut,
+  IS_MACOS,
+  PLATFORM_LABEL,
   TRAY_SETTING_LABEL,
 } from "@/lib/platform";
 import type {
@@ -198,8 +200,8 @@ export function SettingsDialog({
         <DialogHeader>
           <DialogTitle className="text-base">Settings</DialogTitle>
           <DialogDescription className="text-[11.5px] leading-relaxed">
-            Native preferences persisted locally on this Mac. No data is sent
-            over the network.
+            Native preferences persisted locally on this machine. No data is
+            sent over the network.
           </DialogDescription>
         </DialogHeader>
 
@@ -254,7 +256,7 @@ export function SettingsDialog({
                 })}
               </ToggleGroup>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                System follows the macOS preference live.
+                System follows the {PLATFORM_LABEL} preference live.
               </p>
             </section>
 
@@ -382,9 +384,9 @@ export function SettingsDialog({
                 ))}
               </ToggleGroup>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Choose how {formatShortcut("K")} playbooks run: launch omp in
-                Tern, copy a structured Markdown prompt for any agent, or open
-                Terminal with the prompt copied.
+                {IS_MACOS
+                  ? `Choose how ${formatShortcut("K")} playbooks run: launch omp in Tern, copy a structured Markdown prompt for any agent, or open Terminal with the prompt copied.`
+                  : `Choose how ${formatShortcut("K")} playbooks run: copy a structured Markdown prompt for any agent, or open Terminal with the prompt copied. Tern / omp is macOS-only.`}
               </p>
             </section>
 

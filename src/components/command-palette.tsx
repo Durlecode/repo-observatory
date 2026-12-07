@@ -38,7 +38,7 @@ import {
   type PlaybookDefinition,
 } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
-import { FILE_MANAGER_LABEL, formatShortcut } from "@/lib/platform";
+import { FILE_MANAGER_LABEL, formatShortcut, IS_MACOS } from "@/lib/platform";
 import type {
   ActiveAgents,
   LaunchPlaybookRequest,
@@ -114,8 +114,11 @@ function playbookLabel(playbook: PlaybookId): string {
 }
 
 function workspaceRootName(root: string): string {
-  const normalized = root.length > 1 ? root.replace(/\/+$/, "") : root;
-  const slashIndex = normalized.lastIndexOf("/");
+  const normalized = root.length > 1 ? root.replace(/[/\\]+$/, "") : root;
+  const slashIndex = Math.max(
+    normalized.lastIndexOf("/"),
+    normalized.lastIndexOf("\\"),
+  );
   if (slashIndex === -1 || slashIndex === normalized.length - 1) {
     return normalized;
   }
@@ -568,7 +571,9 @@ export function CommandPalette({
       ? "Tern active"
       : totalAgentCount > 0
         ? "Local agents"
-        : "Tern unavailable"
+        : IS_MACOS
+          ? "Tern unavailable"
+          : "Local scan ready"
     : agentsError
       ? "Agents: error"
       : "Agents: unknown";
@@ -865,7 +870,9 @@ export function CommandPalette({
             <span>Esc close</span>
             <span className="ml-auto">
               {playbookTarget === "tern" && agents && !agents.ternAvailable
-                ? `Tern unavailable · switch target in Settings (${formatShortcut(",")})`
+                ? IS_MACOS
+                  ? `Tern unavailable · switch target in Settings (${formatShortcut(",")})`
+                  : `Tern / omp is macOS-only · switch target in Settings (${formatShortcut(",")})`
                 : target
                   ? `${PLAYBOOKS.length} repo · ${WORKSPACE_PLAYBOOKS.length} workspace playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
                   : root

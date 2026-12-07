@@ -1,13 +1,20 @@
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(dead_code)
+)]
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::harness::HarnessKind;
 
 const MAX_PIDS: usize = 8_192;
+#[cfg(target_os = "macos")]
 const MAX_PROCARGS_BYTES: usize = 256 * 1024;
 const MAX_ARGV_HEAD: usize = 3;
+#[cfg(target_os = "windows")]
+const MAX_WIN_PATH_CHARS: usize = 4_096;
+#[cfg(target_os = "windows")]
+const MAX_WIN_CMDLINE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedLocalAgent {
@@ -16,10 +23,10 @@ pub struct DetectedLocalAgent {
     pub cwd: PathBuf,
 }
 
-/// Scans running local processes (macOS `libproc` + bounded `KERN_PROCARGS2` head only) and
-/// returns recognized coding agent processes whose canonical working directory stays strictly
-/// inside `root`. Never invokes a shell, never reads session or transcript files, and never
-/// inspects process environment variables.
+/// Scans running local processes (macOS `libproc` + bounded `KERN_PROCARGS2` head, or Windows
+/// Win32/PEB `CurrentDirectory` + bounded `CommandLine` head) and returns recognized coding agent
+/// processes whose canonical working directory stays strictly inside `root`. Never invokes a shell,
+/// never reads session or transcript files, and never inspects process environment variables.
 pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
     let Ok(canonical_root) = crate::platform::canonicalize_path(root) else {
         return Vec::new();
@@ -27,7 +34,10 @@ pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
     scan_local_agents_platform(&canonical_root)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_pointer_width = "64")
+)))]
 fn scan_local_agents_platform(_canonical_root: &Path) -> Vec<DetectedLocalAgent> {
     Vec::new()
 }
@@ -91,6 +101,296 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
             .then_with(|| left.pid.cmp(&right.pid))
     });
     detected
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+    let self_pid = std::process::id();
+    let pids = list_pids_windows();
+    let mut detected = Vec::new();
+
+    for pid in pids {
+        if pid <= 4 || pid == self_pid {
+            continue;
+        }
+        let Some(exec_path) = process_exec_path_windows(pid) else {
+            continue;
+        };
+
+        if let Some(harness) = classify_executable(&exec_path) {
+            let Some(peb_info) = read_process_peb_info(pid, Some(canonical_root), false) else {
+                continue;
+            };
+            detected.push(DetectedLocalAgent {
+                pid,
+                harness,
+                cwd: peb_info.cwd,
+            });
+            continue;
+        }
+
+        let Some(runtime_name) = script_runtime_name(&exec_path) else {
+            continue;
+        };
+        let Some(peb_info) = read_process_peb_info(pid, Some(canonical_root), true) else {
+            continue;
+        };
+        let Some(argv_head) = peb_info.argv_head else {
+            continue;
+        };
+        let argv_refs: Vec<&str> = argv_head.iter().map(String::as_str).collect();
+        if let Some(harness) = classify_runtime_argv(&runtime_name, &argv_refs) {
+            detected.push(DetectedLocalAgent {
+                pid,
+                harness,
+                cwd: peb_info.cwd,
+            });
+        }
+    }
+
+    detected.sort_by(|left, right| {
+        left.cwd
+            .cmp(&right.cwd)
+            .then_with(|| left.harness.cmp(&right.harness))
+            .then_with(|| left.pid.cmp(&right.pid))
+    });
+    detected
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+struct WinProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+impl WinProcessHandle {
+    fn open(access: u32, pid: u32) -> Option<Self> {
+        let handle = unsafe { windows_sys::Win32::System::Threading::OpenProcess(access, 0, pid) };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+
+    fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0
+    }
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+impl Drop for WinProcessHandle {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Prefix of the 64-bit Windows `RTL_USER_PROCESS_PARAMETERS` up to and including `CommandLine`,
+/// intentionally stopping before the `Environment` pointer at offset `0x80` so process environment
+/// blocks are never addressed or read.
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+#[repr(C)]
+struct WinProcessParametersPrefix {
+    reserved1: [u8; 16],
+    console_and_stdio: [usize; 5],
+    current_dir_dos_path: windows_sys::Win32::Foundation::UNICODE_STRING,
+    current_dir_handle: usize,
+    dll_path: windows_sys::Win32::Foundation::UNICODE_STRING,
+    image_path_name: windows_sys::Win32::Foundation::UNICODE_STRING,
+    command_line: windows_sys::Win32::Foundation::UNICODE_STRING,
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+struct WinProcessPebInfo {
+    cwd: PathBuf,
+    argv_head: Option<Vec<String>>,
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn list_pids_windows() -> Vec<u32> {
+    let mut capacity = 1_024_usize;
+    loop {
+        let mut pids = vec![0_u32; capacity];
+        let mut bytes_returned = 0_u32;
+        let buffer_bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
+        let ok = unsafe {
+            windows_sys::Win32::System::ProcessStatus::K32EnumProcesses(
+                pids.as_mut_ptr(),
+                buffer_bytes,
+                &mut bytes_returned,
+            )
+        };
+        if ok == 0 {
+            return Vec::new();
+        }
+        let count = (bytes_returned as usize) / std::mem::size_of::<u32>();
+        if count < pids.len() || capacity >= MAX_PIDS {
+            pids.truncate(count.min(pids.len()));
+            return pids;
+        }
+        capacity = (capacity * 2).min(MAX_PIDS);
+    }
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn process_exec_path_windows(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Threading::{
+        QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let handle = WinProcessHandle::open(PROCESS_QUERY_LIMITED_INFORMATION, pid)?;
+    let mut buffer = vec![0_u16; MAX_WIN_PATH_CHARS];
+    let mut len = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle.raw(), 0, buffer.as_mut_ptr(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let slice = &buffer[..(len as usize).min(buffer.len())];
+    let text = String::from_utf16_lossy(slice);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn read_process_peb_info(
+    pid: u32,
+    canonical_root: Option<&Path>,
+    read_cmdline_head: bool,
+) -> Option<WinProcessPebInfo> {
+    use std::ffi::c_void;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::System::Threading::{
+        IsWow64Process, PEB, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_VM_READ,
+    };
+
+    let handle = WinProcessHandle::open(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, pid)?;
+
+    // Skip 32-bit WoW64 processes because their native PEB layout differs from 64-bit.
+    let mut is_wow64 = 0_i32;
+    if unsafe { IsWow64Process(handle.raw(), &mut is_wow64) } == 0 || is_wow64 != 0 {
+        return None;
+    }
+
+    let mut pbi: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut return_len = 0_u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.raw(),
+            ProcessBasicInformation,
+            (&mut pbi as *mut PROCESS_BASIC_INFORMATION).cast::<c_void>(),
+            std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            &mut return_len,
+        )
+    };
+    if status < 0 || pbi.PebBaseAddress.is_null() {
+        return None;
+    }
+
+    let peb: PEB = read_remote_struct(handle.raw(), pbi.PebBaseAddress.cast::<c_void>())?;
+    if peb.ProcessParameters.is_null() {
+        return None;
+    }
+
+    let params: WinProcessParametersPrefix =
+        read_remote_struct(handle.raw(), peb.ProcessParameters.cast::<c_void>())?;
+
+    let cwd_text = read_remote_unicode_string(
+        handle.raw(),
+        params.current_dir_dos_path,
+        MAX_WIN_PATH_CHARS * 2,
+    )?;
+    let cwd_trimmed = cwd_text.trim();
+    if cwd_trimmed.is_empty() {
+        return None;
+    }
+    let raw_cwd = PathBuf::from(cwd_trimmed);
+    // Confine CWD before reading remote CommandLine so out-of-root processes never have their
+    // command line inspected.
+    let cwd = match canonical_root {
+        Some(root) => confined_canonical_cwd(&raw_cwd, root)?,
+        None => raw_cwd,
+    };
+
+    let argv_head = if read_cmdline_head {
+        read_remote_unicode_string(handle.raw(), params.command_line, MAX_WIN_CMDLINE_BYTES).map(
+            |mut raw| {
+                let parsed = parse_windows_cmdline_head(&raw, MAX_ARGV_HEAD);
+                // Wipe raw command-line bytes immediately so trailing arguments never linger.
+                unsafe {
+                    raw.as_bytes_mut().fill(0);
+                }
+                parsed
+            },
+        )
+    } else {
+        None
+    };
+
+    Some(WinProcessPebInfo { cwd, argv_head })
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn read_remote_struct<T>(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    remote_addr: *const std::ffi::c_void,
+) -> Option<T> {
+    let mut value: T = unsafe { std::mem::zeroed() };
+    let expected = std::mem::size_of::<T>();
+    let mut bytes_read = 0_usize;
+    let ok = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            handle,
+            remote_addr,
+            (&mut value as *mut T).cast::<std::ffi::c_void>(),
+            expected,
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read < expected {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+fn read_remote_unicode_string(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    unicode: windows_sys::Win32::Foundation::UNICODE_STRING,
+    max_bytes: usize,
+) -> Option<String> {
+    if unicode.Length == 0 || unicode.Buffer.is_null() {
+        return None;
+    }
+    let capped_bytes = ((unicode.Length as usize).min(max_bytes)) & !1;
+    if capped_bytes == 0 {
+        return None;
+    }
+    let mut wide = vec![0_u16; capped_bytes / 2];
+    let mut bytes_read = 0_usize;
+    let ok = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            handle,
+            unicode.Buffer.cast::<std::ffi::c_void>(),
+            wide.as_mut_ptr().cast::<std::ffi::c_void>(),
+            capped_bytes,
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read < 2 {
+        wide.fill(0);
+        return None;
+    }
+    let valid_u16 = (bytes_read / 2).min(wide.len());
+    let slice = &wide[..valid_u16];
+    let nul_pos = slice.iter().position(|ch| *ch == 0).unwrap_or(slice.len());
+    let decoded = String::from_utf16_lossy(&slice[..nul_pos]);
+    wide.fill(0);
+    Some(decoded)
 }
 
 fn confined_canonical_cwd(cwd: &Path, canonical_root: &Path) -> Option<PathBuf> {
@@ -226,6 +526,7 @@ fn process_argv_head(pid: i32) -> Option<Vec<String>> {
 /// Parses strictly the first `max_args` entries of `argv` from a macOS `KERN_PROCARGS2` buffer,
 /// stopping immediately after `max_args` (or `argc`) so process environment variables are never
 /// read or returned.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn parse_procargs2_argv_head(bytes: &[u8], max_args: usize) -> Vec<String> {
     if bytes.len() < 4 || max_args == 0 {
         return Vec::new();
@@ -265,27 +566,139 @@ pub(crate) fn parse_procargs2_argv_head(bytes: &[u8], max_args: usize) -> Vec<St
     argv
 }
 
-/// Classifies a direct executable path as a known local coding agent CLI.
-/// macOS `.app` GUI bundles (e.g. Claude Desktop) are intentionally ignored.
-pub(crate) fn classify_executable(exec_path: &str) -> Option<HarnessKind> {
-    let trimmed = exec_path.trim();
-    if trimmed.is_empty() || trimmed.contains(".app/Contents/MacOS/") {
+/// Parses strictly the first `max_args` tokens of a Windows process `CommandLine` using standard
+/// Win32 quoting rules (`argv[0]` toggles quotes directly; subsequent tokens honor backslash
+/// escapes before quotes) so trailing prompt arguments are never parsed or returned.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_windows_cmdline_head(cmdline: &str, max_args: usize) -> Vec<String> {
+    if max_args == 0 {
+        return Vec::new();
+    }
+    let bytes = cmdline.as_bytes();
+    let mut cursor = 0_usize;
+    let mut args = Vec::with_capacity(max_args);
+
+    while cursor < bytes.len() && args.len() < max_args {
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            break;
+        }
+
+        let is_program_name = args.is_empty();
+        let mut token = String::new();
+        let mut in_quotes = false;
+
+        if is_program_name {
+            while cursor < bytes.len() {
+                let ch = cmdline[cursor..].chars().next().unwrap();
+                if ch == '"' {
+                    in_quotes = !in_quotes;
+                    cursor += ch.len_utf8();
+                } else if !in_quotes && matches!(ch, ' ' | '\t') {
+                    break;
+                } else {
+                    token.push(ch);
+                    cursor += ch.len_utf8();
+                }
+            }
+        } else {
+            while cursor < bytes.len() {
+                let ch = cmdline[cursor..].chars().next().unwrap();
+                if ch == '\\' {
+                    let mut slashes = 0_usize;
+                    while cursor < bytes.len() && bytes[cursor] == b'\\' {
+                        slashes += 1;
+                        cursor += 1;
+                    }
+                    if cursor < bytes.len() && bytes[cursor] == b'"' {
+                        for _ in 0..(slashes / 2) {
+                            token.push('\\');
+                        }
+                        if slashes % 2 == 1 {
+                            token.push('"');
+                        } else {
+                            in_quotes = !in_quotes;
+                        }
+                        cursor += 1;
+                    } else {
+                        for _ in 0..slashes {
+                            token.push('\\');
+                        }
+                    }
+                } else if ch == '"' {
+                    cursor += 1;
+                    if in_quotes && cursor < bytes.len() && bytes[cursor] == b'"' {
+                        token.push('"');
+                        cursor += 1;
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                } else if !in_quotes && matches!(ch, ' ' | '\t') {
+                    break;
+                } else {
+                    token.push(ch);
+                    cursor += ch.len_utf8();
+                }
+            }
+        }
+
+        args.push(token);
+    }
+
+    args
+}
+
+fn path_basename(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
         return None;
     }
-    let base = Path::new(trimmed).file_name().and_then(OsStr::to_str)?;
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|segment| !segment.is_empty())
+}
+
+/// Classifies a direct executable path as a known local coding agent CLI.
+/// Desktop GUI bundles (e.g. macOS `.app` or Windows Claude Desktop installs) are intentionally
+/// ignored.
+pub(crate) fn classify_executable(exec_path: &str) -> Option<HarnessKind> {
+    let trimmed = exec_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/").to_ascii_lowercase();
+    if normalized.contains(".app/contents/macos/")
+        || normalized.contains("/anthropicclaude/")
+        || normalized.contains("/windowsapps/claude_")
+    {
+        return None;
+    }
+    let base = path_basename(trimmed)?;
     classify_agent_token(base)
 }
 
 fn script_runtime_name(exec_path: &str) -> Option<String> {
-    let base = Path::new(exec_path.trim())
-        .file_name()
-        .and_then(OsStr::to_str)?;
-    let lower = base.to_ascii_lowercase();
+    let base = path_basename(exec_path)?;
+    let lower = strip_executable_extension(base).to_ascii_lowercase();
     let is_runtime = matches!(lower.as_str(), "node" | "bun" | "deno" | "python" | "python3")
         || lower
             .strip_prefix("python3.")
             .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()));
     is_runtime.then_some(lower)
+}
+
+fn strip_executable_extension(name: &str) -> &str {
+    for ext in [".exe", ".cmd", ".bat"] {
+        if name.len() > ext.len()
+            && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
 }
 
 /// Classifies a script-runtime invocation (`node`, `bun`, `deno`, `python*`) from its `argv` head
@@ -316,15 +729,14 @@ fn classify_script_target(arg: &str) -> Option<HarnessKind> {
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return None;
     }
-    let path = Path::new(trimmed);
-    if let Some(base) = path.file_name().and_then(OsStr::to_str) {
+    if let Some(base) = path_basename(trimmed) {
         if let Some(kind) = classify_agent_token(base) {
             return Some(kind);
         }
     }
     // Check well-known JS package paths when the entrypoint filename is generic (e.g. `cli.js`,
     // `index.js`, `main.mjs`) such as `@anthropic-ai/claude-code/cli.js` or `@openai/codex/bin/codex.js`.
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.replace('\\', "/").to_ascii_lowercase();
     if lower.contains("/@anthropic-ai/claude-code/") || lower.ends_with("/claude-code/cli.js") {
         return Some(HarnessKind::Claude);
     }
@@ -358,7 +770,7 @@ fn classify_agent_token(token: &str) -> Option<HarnessKind> {
 }
 
 fn strip_script_extension(name: &str) -> &str {
-    for ext in [".exe", ".mjs", ".cjs", ".js", ".ts", ".py"] {
+    for ext in [".exe", ".cmd", ".bat", ".ps1", ".mjs", ".cjs", ".js", ".ts", ".py"] {
         if name.len() > ext.len()
             && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
         {
@@ -492,6 +904,151 @@ mod tests {
             expected_cwd
         );
         let argv = process_argv_head(self_pid).expect("process_argv_head for self");
+        assert!(!argv.is_empty());
+    }
+
+    #[test]
+    fn classifies_windows_executables_runtimes_and_script_paths() {
+        assert_eq!(
+            classify_executable(r"C:\Users\dev\.local\bin\claude.exe"),
+            Some(HarnessKind::Claude)
+        );
+        assert_eq!(
+            classify_executable(r"C:\Users\dev\AppData\Roaming\npm\codex.cmd"),
+            Some(HarnessKind::Codex)
+        );
+        assert_eq!(
+            classify_executable(r"C:\Users\dev\.opencode\bin\opencode.exe"),
+            Some(HarnessKind::OpenCode)
+        );
+        assert_eq!(
+            classify_executable(r"C:\Users\dev\AppData\Local\AnthropicClaude\app-0.9.0\claude.exe"),
+            None
+        );
+        assert_eq!(
+            classify_executable(r"C:\Program Files\WindowsApps\Claude_0.9.0_x64\app\Claude.exe"),
+            None
+        );
+
+        assert_eq!(
+            script_runtime_name(r"C:\Program Files\nodejs\node.exe"),
+            Some("node".to_string())
+        );
+        assert_eq!(
+            script_runtime_name(r"C:\Users\dev\.bun\bin\bun.exe"),
+            Some("bun".to_string())
+        );
+        assert_eq!(
+            script_runtime_name(r"C:\Python312\python.exe"),
+            Some("python".to_string())
+        );
+        assert_eq!(
+            script_runtime_name(r"C:\Python312\python3.12.exe"),
+            Some("python3.12".to_string())
+        );
+
+        assert_eq!(
+            classify_runtime_argv(
+                "node",
+                &[
+                    r"C:\Program Files\nodejs\node.exe",
+                    r"C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+                ]
+            ),
+            Some(HarnessKind::Claude)
+        );
+        assert_eq!(
+            classify_runtime_argv(
+                "node",
+                &[
+                    r"C:\Program Files\nodejs\node.exe",
+                    r"C:\Users\dev\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+                ]
+            ),
+            Some(HarnessKind::Codex)
+        );
+        assert_eq!(
+            classify_runtime_argv(
+                "bun",
+                &[
+                    r"C:\Users\dev\.bun\bin\bun.exe",
+                    r"C:\Users\dev\AppData\Roaming\npm\node_modules\opencode-ai\bin\index.js",
+                ]
+            ),
+            Some(HarnessKind::OpenCode)
+        );
+        assert_eq!(
+            classify_runtime_argv("python", &[r"C:\Python312\python.exe", "-m", "aider.main"]),
+            Some(HarnessKind::Aider)
+        );
+    }
+
+    #[test]
+    fn parses_windows_cmdline_head_with_quotes_and_bounds() {
+        let cmdline = concat!(
+            r#""C:\Program Files\nodejs\node.exe" "#,
+            r#""C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js" "#,
+            r#"--model "claude-sonnet" --secret "never-read""#
+        );
+        assert_eq!(
+            parse_windows_cmdline_head(cmdline, 2),
+            vec![
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+            ]
+        );
+        assert_eq!(
+            parse_windows_cmdline_head(cmdline, 3),
+            vec![
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+                "--model",
+            ]
+        );
+        assert_eq!(
+            parse_windows_cmdline_head(r#"python.exe -m aider "quoted \"arg\"""#, 3),
+            vec!["python.exe", "-m", "aider"]
+        );
+        assert_eq!(
+            parse_windows_cmdline_head(r#"node "a \"quoted\" path""#, 2),
+            vec!["node", r#"a "quoted" path"#]
+        );
+        assert!(parse_windows_cmdline_head(cmdline, 0).is_empty());
+    }
+
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    #[test]
+    fn windows_peb_reads_self_pid_exec_cwd_and_cmdline_head() {
+        use windows_sys::Win32::System::Threading::RTL_USER_PROCESS_PARAMETERS;
+
+        assert_eq!(
+            std::mem::offset_of!(WinProcessParametersPrefix, image_path_name),
+            std::mem::offset_of!(RTL_USER_PROCESS_PARAMETERS, ImagePathName)
+        );
+        assert_eq!(
+            std::mem::offset_of!(WinProcessParametersPrefix, command_line),
+            std::mem::offset_of!(RTL_USER_PROCESS_PARAMETERS, CommandLine)
+        );
+
+        let self_pid = std::process::id();
+        let pids = list_pids_windows();
+        assert!(
+            pids.contains(&self_pid),
+            "expected list_pids_windows() to contain current process PID {self_pid}"
+        );
+        let exec_path =
+            process_exec_path_windows(self_pid).expect("process_exec_path_windows for self");
+        assert!(!exec_path.is_empty());
+
+        let peb_info =
+            read_process_peb_info(self_pid, None, true).expect("read_process_peb_info for self");
+        let expected_cwd =
+            crate::platform::canonicalize_path(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(
+            crate::platform::canonicalize_path(&peb_info.cwd).unwrap(),
+            expected_cwd
+        );
+        let argv = peb_info.argv_head.expect("cmdline head for self");
         assert!(!argv.is_empty());
     }
 }

@@ -1,3 +1,5 @@
+import type { PlaybookTarget } from "@/lib/contracts";
+
 /** Lightweight runtime OS detection for native chrome, shortcut labels, and path formatting. */
 
 function detectIsMacOS(): boolean {
@@ -10,6 +12,12 @@ function detectIsMacOS(): boolean {
 }
 
 export const IS_MACOS: boolean = detectIsMacOS();
+
+export const PLATFORM_LABEL: string = IS_MACOS ? "macOS" : "Windows";
+
+export const DEFAULT_PLAYBOOK_TARGET: PlaybookTarget = IS_MACOS
+  ? "tern"
+  : "clipboard";
 
 export const FILE_MANAGER_LABEL: string = IS_MACOS ? "Finder" : "Explorer";
 

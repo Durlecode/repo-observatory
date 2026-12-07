@@ -7,23 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and attach artifacts for (e.g. v0.2.0)"
+        description: "Existing release tag to build and attach artifacts for (e.g. v0.4.0)"
         required: true
         type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release-macos:
-    name: Build & Publish (macOS Apple Silicon)
-    runs-on: macos-latest
+  prepare:
+    name: Validate release tag & metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Resolve and validate release tag
         id: resolve
@@ -66,6 +67,16 @@ jobs:
             exit 1
           fi
 
+  release-macos:
+    name: Build & Package (macOS Apple Silicon)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -101,13 +112,13 @@ jobs:
           pnpm build:cli
           pnpm tauri build --bundles app
 
-      - name: Package DMG, CLI tarball, and SHA256SUMS
+      - name: Package DMG and CLI tarball
         shell: bash
         env:
-          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          OUT_DIR="$PWD/release-artifacts"
+          OUT_DIR="$PWD/release-artifacts-macos"
           STAGE_DMG="$RUNNER_TEMP/dmg-stage"
           STAGE_CLI="$RUNNER_TEMP/cli-stage"
           APP_SRC="$PWD/src-tauri/target/release/bundle/macos/Repo Observatory.app"
@@ -138,12 +149,158 @@ jobs:
           CLI_TAR="repo-observatory-cli-${VERSION}-aarch64-apple-darwin.tar.gz"
           tar -C "$STAGE_CLI" -czf "$OUT_DIR/$CLI_TAR" "$CLI_DIR"
 
-          (
-            cd "$OUT_DIR"
-            shasum -a 256 "$DMG_NAME" "$CLI_TAR" > SHA256SUMS.txt
-          )
           ls -lh "$OUT_DIR"
-          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-artifacts-macos/*
+          retention-days: 1
+
+  release-windows:
+    name: Build & Package (Windows x64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify before packaging
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm test:parser
+          pnpm test:activity
+          pnpm build
+          pnpm test:rust
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Build release CLI and Windows NSIS installer
+        run: |
+          pnpm build:cli
+          pnpm tauri build --bundles nsis
+
+      - name: Smoke test Windows CLI and MCP stdio handshake
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cli = Join-Path $PWD "src-tauri\target\release\repo-observatory-cli.exe"
+          $parent = Split-Path -Parent $PWD
+          $reportJson = & $cli report --root $parent --no-agents --json
+          if ($LASTEXITCODE -ne 0) { throw "CLI report failed with exit code $LASTEXITCODE" }
+          $report = $reportJson | ConvertFrom-Json
+          if ($report.totalRepositories -lt 1) { throw "Expected at least 1 repository, got $($report.totalRepositories)" }
+
+          node -e '
+            const { execFileSync } = require("child_process");
+            const input = [
+              JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "release-win", version: "1.0" } } }),
+              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+            ].join("\n") + "\n";
+            const out = execFileSync(process.argv[1], ["mcp"], { input, encoding: "utf8" });
+            const lines = out.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+            if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses, got " + lines.length);
+            const tools = lines[1].result.tools.map((t) => t.name);
+            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+          ' $cli
+
+      - name: Package Windows installer, portable ZIP, and CLI ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:VERSION
+          $outDir = Join-Path $PWD "release-artifacts-windows"
+          $portableDir = Join-Path $env:RUNNER_TEMP "win-portable-stage"
+          $cliDir = Join-Path $env:RUNNER_TEMP "win-cli-stage"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $outDir, $portableDir, $cliDir
+          New-Item -ItemType Directory -Force -Path $outDir, $portableDir, $cliDir | Out-Null
+
+          $nsis = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer was not produced" }
+          Copy-Item $nsis.FullName (Join-Path $outDir "Repo-Observatory-$version-x86_64-pc-windows-msvc-setup.exe")
+
+          Copy-Item "src-tauri\target\release\repo-observatory.exe" $portableDir
+          Copy-Item "src-tauri\target\release\repo-observatory-cli.exe" $portableDir
+          Copy-Item "LICENSE", "README.md" $portableDir
+          Compress-Archive -Path (Join-Path $portableDir "*") -DestinationPath (Join-Path $outDir "Repo-Observatory-$version-x86_64-pc-windows-msvc-portable.zip") -Force
+
+          Copy-Item "src-tauri\target\release\repo-observatory-cli.exe" $cliDir
+          Copy-Item "LICENSE", "README.md" $cliDir
+          Compress-Archive -Path (Join-Path $cliDir "*") -DestinationPath (Join-Path $outDir "repo-observatory-cli-$version-x86_64-pc-windows-msvc.zip") -Force
+
+          Get-ChildItem $outDir
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-artifacts-windows/*
+          retention-days: 1
+
+  publish-release:
+    name: Attest & Publish GitHub Release
+    needs: [prepare, release-macos, release-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download macOS and Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-artifacts
+
+      - name: Verify expected artifacts and generate unified SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          EXPECTED=(
+            "Repo-Observatory-${VERSION}-aarch64-apple-darwin.dmg"
+            "repo-observatory-cli-${VERSION}-aarch64-apple-darwin.tar.gz"
+            "Repo-Observatory-${VERSION}-x86_64-pc-windows-msvc-setup.exe"
+            "Repo-Observatory-${VERSION}-x86_64-pc-windows-msvc-portable.zip"
+            "repo-observatory-cli-${VERSION}-x86_64-pc-windows-msvc.zip"
+          )
+          for file in "${EXPECTED[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "Missing expected release artifact: $file" >&2
+              exit 1
+            fi
+          done
+          LC_ALL=C sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -151,23 +308,28 @@ jobs:
           subject-path: |
             release-artifacts/*.dmg
             release-artifacts/*.tar.gz
+            release-artifacts/*.exe
+            release-artifacts/*.zip
 
       - name: Upload assets to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.resolve.outputs.tag }}
-          VERSION: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          DMG="release-artifacts/Repo-Observatory-${VERSION}-aarch64-apple-darwin.dmg"
-          CLI="release-artifacts/repo-observatory-cli-${VERSION}-aarch64-apple-darwin.tar.gz"
-          SUMS="release-artifacts/SHA256SUMS.txt"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" "$CLI" "$SUMS" --clobber
+          shopt -s nullglob
+          ASSETS=(release-artifacts/*)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
           else
-            gh release create "$TAG" "$DMG" "$CLI" "$SUMS" \
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --repo "$REPO" \
               --title "Repo Observatory $TAG" \
               --generate-notes
           fi

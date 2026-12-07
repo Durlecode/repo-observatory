@@ -1,6 +1,6 @@
 # Repo Observatory — Architecture
 
-Repo Observatory is a native macOS Tauri v2 application for inspecting the Git repositories inside one local project folder. The Git engine, FSEvents watcher, activity history, settings, CLI, and MCP server live in Rust; the interface is a Vite + React 19 + strict TypeScript + Tailwind CSS v4 + Radix UI SPA loaded by Tauri.
+Repo Observatory is a native macOS and Windows Tauri v2 application for inspecting the Git repositories inside one local project folder. The Git engine, native filesystem watcher (FSEvents on macOS, `ReadDirectoryChangesW` on Windows), activity history, settings, CLI, and MCP server live in Rust; the interface is a Vite + React 19 + strict TypeScript + Tailwind CSS v4 + Radix UI SPA loaded by Tauri.
 
 There is no local HTTP server, no development port, no network request, and no HMR. The application does not contact GitLab or any remote service, and it executes no Git write command: no `fetch`, `pull`, `checkout`, `commit`, `push`, index mutation, merge, or worktree creation. Git operations remain in an external Terminal opened by the user.
 
@@ -8,8 +8,8 @@ This document is the complete technical reference. The shorter project overview 
 
 ## Runtime and boundaries
 
-- **Native first.** Tauri v2 app, bundle identifier `dev.durlecode.repo-observatory`, custom macOS window (`titleBarStyle: Overlay`, `hiddenTitle`), minimum window 680 × 460, default 980 × 680, `minimumSystemVersion` 13.3.
-- **Rust owns state.** Git, FSEvents, activity persistence, settings, path confinement, Tern integration, the CLI, MCP, and macOS lifecycle are Rust.
+- **Native first.** Tauri v2 app, bundle identifier `dev.durlecode.repo-observatory`, custom macOS overlay window (`tauri.macos.conf.json`: `titleBarStyle: Overlay`, `hiddenTitle`, `minimumSystemVersion` 13.3) and standard Windows decorated window (`tauri.windows.conf.json`: NSIS `currentUser`), minimum window 680 × 460, default 980 × 680.
+- **Rust owns state.** Git, filesystem watching, activity persistence, settings, path confinement, platform abstraction (`platform.rs`), local agent scanning, Tern integration (macOS), the CLI, MCP, and OS lifecycle are Rust.
 - **React owns presentation.** Screen state, filters, selection, the radar, the inspector, the command palette, and keyboard interaction are frontend concerns.
 - **Explicit IPC.** The contract is camelCase and defined in `src/lib/contracts.ts`; errors crossing IPC are safe strings for the user.
 - **No embedded web server.** `pnpm dev` is `tauri dev --no-dev-server`; `beforeDevCommand` runs `pnpm build`; production loads `frontendDist: ../dist`. No port is opened and no HMR connection exists.
@@ -48,7 +48,8 @@ src/
     repository-context.ts     escaped local Markdown context
     clipboard.ts              local copy with WKWebView fallback
     diff.ts                   unified patch parser
-    format.ts                 compact dates, deltas, English formats
+    format.ts                 compact dates, deltas, separator normalization, English formats
+    platform.ts               runtime OS detection, shortcut formatting, default playbook target
     utils.ts                  cn()
   styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion
 
@@ -59,30 +60,33 @@ src-tauri/
     agents.rs                 AgentRegistry, telemetry polling, focus_agent_session, launch_agent_playbook
     commands.rs               #[tauri::command] handlers, settings updates, confined open helpers
     tests.rs                  AppState unit & integration tests
-  src/editor.rs               read-only macOS editor detection and confined open
+  src/editor.rs               read-only macOS/Windows editor detection and confined open
   src/branches.rs             bounded read-only local branch inspection (`for-each-ref`, conditional `--merged`)
   src/git.rs                  read-only Git engine, diffs, commits, worktrees
+  src/platform.rs             cross-platform canonicalization (Win32 `\\?\` handling), containment, Git/env resolution, `CREATE_NO_WINDOW`
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
   src/metadata.rs             validated scan exclusions and non-Git top-level folder discovery
-  src/harness/                optional Tern integration, multi-agent merge, omp playbooks
+  src/harness/                optional Tern integration (macOS), multi-agent merge, omp playbooks
     mod.rs                    HarnessKind, AgentSource, PlaybookId, ActiveAgents normalization
     tern.rs                   Tern binary resolution, JSON inspect parsing, local agent merge, focus_block
     playbooks.rs              workspace context formatting, private 0600 briefs, block proof, launch
     tests.rs                  harness unit tests
-  src/local_agents.rs         read-only macOS libproc local agent cwd detection (no shell)
-  src/watcher.rs              FSEvents, debounce, Tauri events
-  src/tray.rs                 menu bar and macOS lifecycle
+  src/local_agents.rs         read-only macOS `libproc` & Windows x64 Win32/PEB local agent detection (no shell, no env reads)
+  src/watcher.rs              FSEvents / ReadDirectoryChangesW, debounce, Tauri events
+  src/tray.rs                 menu bar (macOS) and system tray (Windows) lifecycle
   src/query.rs                headless read-only query context and report formatting
   src/mcp.rs                  MCP JSON-RPC stdio server
   src/contracts.rs            serialized IPC types
   src/local_modification.rs   mtime-based local estimate
   src/process.rs              bounded Git subprocess execution
-  src/fs_util.rs              filesystem helpers
+  src/fs_util.rs              filesystem helpers (atomic write with Windows rename retry)
   src/time_util.rs            timestamp helpers
   src/bin/repo-observatory-cli.rs   headless CLI
   src/lib.rs, src/main.rs     library and GUI entry points
-  tauri.conf.json             window, bundle, frontendDist ../dist
+  tauri.conf.json             shared Tauri base config (`frontendDist: ../dist`)
+  tauri.macos.conf.json       macOS Overlay window, `.app`/`.dmg` bundle overrides
+  tauri.windows.conf.json     Windows NSIS `currentUser` bundle overrides
 ```
 
 ## Build and runtime model
@@ -234,9 +238,10 @@ The underlying Git status uses `git status --ignore-submodules=all`: changes ins
 
 ### Persistence
 
-The native app writes into its data folder:
+The native app writes into its OS data folder:
 
-`~/Library/Application Support/dev.durlecode.repo-observatory/`
+- **macOS:** `~/Library/Application Support/dev.durlecode.repo-observatory/`
+- **Windows:** `%APPDATA%\dev.durlecode.repo-observatory\`
 
 - `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename.
 - `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
@@ -335,13 +340,13 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 | `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`), prioritized lists (including `staleBranches`), and unversioned folders |
 | `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | omp sessions observed through Tern |
+| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
 Each tool declares `additionalProperties: false`, `required` fields where needed, string bounds, property descriptions, and enumerations in its `inputSchema`, with the exact annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Unknown arguments, `null`, wrong types, out-of-bounds values, out-of-enumeration values, and an unknown tool produce `-32602`. A successful call returns `content: [{ type: "text", text: <JSON> }]`, `structuredContent` with **the same object**, and `isError: false`. A business error (repository missing or ambiguous, invalid reference, impossible diff) returns `isError: true` with the engine's sanitized and bounded error message, without leaking raw arguments.
 
 ### Resolution, data, and read-only behavior
 
-- **Root**: explicit `--root` (CLI) or `root` (MCP), otherwise the root from `settings.json`, otherwise no root. `--data-dir` replaces the default data folder `~/Library/Application Support/dev.durlecode.repo-observatory`.
+- **Root**: explicit `--root` (CLI) or `root` (MCP), otherwise the root from `settings.json`, otherwise no root. `--data-dir` replaces the default OS data folder (`~/Library/Application Support/dev.durlecode.repo-observatory` on macOS, `%APPDATA%\dev.durlecode.repo-observatory` on Windows).
 - **Repository**: stable identifier, then path relative to the root (including `./name` to force the first level), then exact name, then case-insensitive name when unique. An ambiguous name requires a relative path or the identifier.
 - **Read-only**: every command or `tools/call` re-reads settings and, when relevant, activity history in read-only mode, then produces a **fresh snapshot**. It performs no write, no history expansion, and no creation of `settings.json`/`activity.json`; no data-file access occurs for `initialize`, `ping`, or `tools/list`.
 - **Local scope**: the same discovery bounds (depth 12, 300 repositories), bounded concurrency, Git protections, no `fetch`, and no network. Tern remains optional: without it, sessions are empty. Diffs stay bounded and report binary/truncated payloads.
