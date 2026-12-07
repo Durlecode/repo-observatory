@@ -73,7 +73,7 @@ src-tauri/
     tern.rs                   Tern binary resolution, JSON inspect parsing, local agent merge, focus_block
     playbooks.rs              workspace context formatting, private 0600 briefs, block proof, launch
     tests.rs                  harness unit tests
-  src/local_agents.rs         read-only macOS `libproc` & Windows x64 Win32/PEB local agent detection (no shell, no env reads)
+  src/local_agents.rs         read-only macOS `libproc`, Windows x64 Win32/PEB, and Linux `/proc` local agent detection (no shell, no env reads)
   src/watcher.rs              FSEvents / ReadDirectoryChangesW, debounce, Tauri events
   src/tray.rs                 menu bar (macOS) and system tray (Windows) lifecycle
   src/query.rs                headless read-only query context and report formatting
@@ -338,16 +338,17 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted overview |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`, `outsideRootWorktrees`, `prunableWorktrees`), prioritized lists (including `staleBranches`), and unversioned folders |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`, `dirtySubmodules`, `driftedSubmodules`, `uninitializedSubmodules`, `outsideRootWorktrees`, `prunableWorktrees`), prioritized lists (including `staleBranches`, `submoduleIssues`), and unversioned folders |
 | `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), submodules (`submodules`, `submodulesTruncated` with intra-workspace links), references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
+| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
 Each tool declares `additionalProperties: false`, `required` fields where needed, string bounds, property descriptions, and enumerations in its `inputSchema`, with the exact annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Unknown arguments, `null`, wrong types, out-of-bounds values, out-of-enumeration values, and an unknown tool produce `-32602`. A successful call returns `content: [{ type: "text", text: <JSON> }]`, `structuredContent` with **the same object**, and `isError: false`. A business error (repository missing or ambiguous, invalid reference, impossible diff) returns `isError: true` with the engine's sanitized and bounded error message, without leaking raw arguments.
 
 ### Resolution, data, and read-only behavior
 
-- **Root**: explicit `--root` (CLI) or `root` (MCP), otherwise the root from `settings.json`, otherwise no root. `--data-dir` replaces the default OS data folder (`~/Library/Application Support/dev.durlecode.repo-observatory` on macOS, `%APPDATA%\dev.durlecode.repo-observatory` on Windows).
+- **Root**: explicit `--root` (CLI) or `root` (MCP), otherwise the root from `settings.json`, otherwise no root. `--data-dir` replaces the default OS data folder (`~/Library/Application Support/dev.durlecode.repo-observatory` on macOS, `%APPDATA%\dev.durlecode.repo-observatory` on Windows, `$XDG_DATA_HOME/dev.durlecode.repo-observatory` or `~/.local/share/dev.durlecode.repo-observatory` on Linux).
+- **Headless Cargo build**: `desktop` is enabled by default (`tauri`, `tauri-plugin-dialog`, `notify`, `app`, `tray`, `watcher`). Passing `--no-default-features --bin repo-observatory-cli` builds and tests the headless CLI and MCP server with zero GUI/WebKitGTK dependencies.
 - **Repository**: stable identifier, then path relative to the root (including `./name` to force the first level), then exact name, then case-insensitive name when unique. An ambiguous name requires a relative path or the identifier.
 - **Read-only**: every command or `tools/call` re-reads settings and, when relevant, activity history in read-only mode, then produces a **fresh snapshot**. It performs no write, no history expansion, and no creation of `settings.json`/`activity.json`; no data-file access occurs for `initialize`, `ping`, or `tools/list`.
 - **Local scope**: the same discovery bounds (depth 12, 300 repositories), bounded concurrency, Git protections, no `fetch`, and no network. Tern remains optional: without it, sessions are empty. Diffs stay bounded and report binary/truncated payloads.

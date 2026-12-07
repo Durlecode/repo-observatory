@@ -217,6 +217,7 @@ export function workspacePlaybookPromptMarkdown(
     const detached: string[] = [];
     const dirty: string[] = [];
     const staleBranches: string[] = [];
+    const submoduleIssues: string[] = [];
     const outsideRootWorktrees: string[] = [];
     const prunableWorktrees: string[] = [];
     const missingAgentsDoc: string[] = [];
@@ -252,6 +253,24 @@ export function workspacePlaybookPromptMarkdown(
         staleBranches.push(
           `${rel} (merged ${repository.branches.mergedCount}, gone ${repository.branches.goneCount})`,
         );
+      }
+      if (
+        repository.submodules &&
+        (repository.submodules.dirty > 0 ||
+          repository.submodules.drifted > 0 ||
+          repository.submodules.uninitialized > 0)
+      ) {
+        const subDetails: string[] = [];
+        if (repository.submodules.dirty > 0) {
+          subDetails.push(`dirty ${repository.submodules.dirty}`);
+        }
+        if (repository.submodules.drifted > 0) {
+          subDetails.push(`drifted ${repository.submodules.drifted}`);
+        }
+        if (repository.submodules.uninitialized > 0) {
+          subDetails.push(`uninit ${repository.submodules.uninitialized}`);
+        }
+        submoduleIssues.push(`${rel} (${subDetails.join(", ")})`);
       }
       if (!repository.hygiene.hasAgentsDoc) {
         missingAgentsDoc.push(rel);
@@ -296,6 +315,7 @@ export function workspacePlaybookPromptMarkdown(
       formatCappedList("Unversioned folders with live agents", unversionedAgentList),
       formatCappedList("Modified", dirty),
       formatCappedList("Stale branches", staleBranches),
+      formatCappedList("Submodule issues", submoduleIssues),
       formatCappedList("Outside-root worktrees", outsideRootWorktrees),
       formatCappedList("Prunable worktrees", prunableWorktrees),
       formatCappedList("Missing AGENTS.md", missingAgentsDoc),

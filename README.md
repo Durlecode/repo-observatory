@@ -5,6 +5,7 @@
 [![CI](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml/badge.svg)](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml)
 ![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6)
+![Linux CLI & MCP](https://img.shields.io/badge/Linux-CLI%20%26%20MCP-E95420)
 ![Tauri v2 + Rust](https://img.shields.io/badge/Tauri%20v2%20%2B%20Rust-24C8DB)
 ![Read-Only & Offline](https://img.shields.io/badge/Read--Only%20%26%20Offline-2f855a)
 ![MCP Ready](https://img.shields.io/badge/MCP-Ready-6b46c1)
@@ -21,7 +22,7 @@
 ## Highlights
 
 - **Live Native Radar (macOS & Windows)** — a stable four-column grid with state dots, nested-path disambiguation, branch, counters, compact dates, pins, `Priority / Recent / Name` sorting, recent roots switcher, keyboard navigation, and targeted refreshes via FSEvents (macOS) or `ReadDirectoryChangesW` (Windows) when repositories change on disk.
-- **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc` or Windows Win32/PEB (no shell, no transcript reads, no environment reads), with optional Tern priority on macOS for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked worktrees, and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
+- **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc`, Windows Win32/PEB, or Linux `/proc` (no shell, no transcript reads, no environment reads), with optional Tern priority on macOS for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked/outside-root/prunable worktrees, submodule status (`clean`/`dirty`/`drifted`/`uninitialized`), and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
 - **Diff, Commit, Branch & Submodule Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), a read-only **Submodules** section (clean/dirty/drifted/uninitialized + white-label intra-workspace link to shared root repositories), **Worktrees** with `outside root` / `prunable` hygiene badges, and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Explorer and Terminal hand-offs.
 - **⌘K / Ctrl+K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp** (macOS default), **Copy prompt** (Windows default, universal Markdown brief + escaped context), or **Terminal**.
 - **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
@@ -93,10 +94,10 @@ Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, 
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted workspace overview and non-Git top-level folders |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches and outside-root/prunable worktrees), and unversioned folders |
+| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches, dirty/drifted/uninitialized submodules, and outside-root/prunable worktrees), and unversioned folders |
 | `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, local branches, submodules (with white-label root links), references, and bounded commit preview |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
+| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
 Every tool is read-only, reloads settings and activity only for a call, and returns a fresh snapshot. stdout carries one JSON-RPC 2.0 response per line; diagnostics go to stderr. No HTTP transport, no network, and no Git writes.
 
@@ -136,7 +137,7 @@ scripts/create-demo-workspace.sh
 
 The script is for screenshots, the README report sample, and manual exploration. It is isolated from real project folders by default. The target's parent must already exist. Both the target and its sibling remotes directory are guarded: `--force` only regenerates a non-empty directory that the script recognizes as its own generated demo workspace; it refuses an unrelated non-empty directory. Keep personal paths out of screenshots and prefer the demo root when recording the UI.
 
-## Install (macOS & Windows)
+## Install (macOS, Windows & Linux)
 
 ### macOS — Homebrew (recommended)
 
@@ -155,7 +156,29 @@ brew install durlecode/tap/repo-observatory-cli
 
 Upgrade later with `brew upgrade --cask durlecode/tap/repo-observatory && xattr -cr "/Applications/Repo Observatory.app"` (or `brew upgrade durlecode/tap/repo-observatory-cli`). See [Durlecode/homebrew-tap](https://github.com/Durlecode/homebrew-tap).
 
-### Prebuilt GitHub Releases (macOS & Windows)
+### Windows — Scoop (recommended)
+
+```powershell
+scoop bucket add durlecode https://github.com/Durlecode/scoop-bucket
+
+# Desktop app + repo-observatory-cli shimmed in PATH (no admin rights required)
+scoop install durlecode/repo-observatory
+
+# Or headless CLI & MCP server only
+scoop install durlecode/repo-observatory-cli
+```
+
+Upgrade later with `scoop update && scoop update repo-observatory`. See [Durlecode/scoop-bucket](https://github.com/Durlecode/scoop-bucket).
+
+### Linux — Headless CLI & MCP (`x86_64` & `aarch64`)
+
+Linux releases ship the standalone headless binary `repo-observatory-cli` (no GUI, GTK, or WebKitGTK dependencies) — ideal for WSL2, remote SSH devboxes, and containers with Claude Code, Codex, OpenCode, Aider, or omp. Download `repo-observatory-cli-<version>-x86_64-unknown-linux-gnu.tar.gz` or `repo-observatory-cli-<version>-aarch64-unknown-linux-gnu.tar.gz` from [GitHub Releases](https://github.com/Durlecode/repo-observatory/releases), or build directly from source with:
+
+```bash
+cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
+```
+
+### Prebuilt GitHub Releases (macOS, Windows & Linux)
 
 Download the latest release from [GitHub Releases](https://github.com/Durlecode/repo-observatory/releases):
 
@@ -166,7 +189,10 @@ Download the latest release from [GitHub Releases](https://github.com/Durlecode/
   - `Repo-Observatory-<version>-x86_64-pc-windows-msvc-setup.exe` — per-user NSIS installer (`currentUser`).
   - `Repo-Observatory-<version>-x86_64-pc-windows-msvc-portable.zip` — portable bundle containing both `repo-observatory.exe` and `repo-observatory-cli.exe` (extract anywhere and run).
   - `repo-observatory-cli-<version>-x86_64-pc-windows-msvc.zip` — standalone Windows CLI & MCP stdio server.
-- `SHA256SUMS.txt` — unified SHA-256 checksums for all macOS and Windows archives.
+- **Linux (`x86_64` & `aarch64`, headless CLI & MCP):**
+  - `repo-observatory-cli-<version>-x86_64-unknown-linux-gnu.tar.gz`
+  - `repo-observatory-cli-<version>-aarch64-unknown-linux-gnu.tar.gz`
+- `SHA256SUMS.txt` — unified SHA-256 checksums for all macOS, Windows, and Linux archives.
 
 Every release artifact is built publicly on GitHub Actions from the tagged commit and signed with GitHub Build Provenance Attestations. You can verify both the checksum and provenance before opening:
 

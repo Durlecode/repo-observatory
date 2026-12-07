@@ -31,6 +31,7 @@ import {
   pluralize,
   repositoryRelativePath,
   staleBranchBadge,
+  submoduleBadge,
   visibleLineDelta,
 } from "../src/lib/format";
 import { abbreviateRoot } from "../src/lib/platform";
@@ -1169,4 +1170,66 @@ test("align_workspace brief surfaces outside-root and prunable worktrees", () =>
   });
   assert.match(prompt, /Outside-root worktrees \(1\): example \\\(1\\\)/);
   assert.match(prompt, /Prunable worktrees \(1\): example \\\(1\\\)/);
+});
+
+test("submoduleBadge formats clean/dirty/drifted/uninit pills and align_workspace surfaces submodule issues", () => {
+  assert.equal(submoduleBadge(undefined, 0), null);
+  assert.equal(
+    submoduleBadge({ total: 0, dirty: 0, drifted: 0, uninitialized: 0 }),
+    null,
+  );
+
+  const clean = submoduleBadge({
+    total: 1,
+    dirty: 0,
+    drifted: 0,
+    uninitialized: 0,
+  });
+  assert.equal(clean?.label, "1 sub");
+  assert.equal(clean?.severity, "neutral");
+
+  const dirty = submoduleBadge({
+    total: 2,
+    dirty: 1,
+    drifted: 1,
+    uninitialized: 0,
+  });
+  assert.equal(dirty?.label, "2 sub · dirty");
+  assert.equal(dirty?.severity, "warning");
+
+  const drifted = submoduleBadge({
+    total: 1,
+    dirty: 0,
+    drifted: 1,
+    uninitialized: 0,
+  });
+  assert.equal(drifted?.label, "1 sub · drifted");
+  assert.equal(drifted?.severity, "info");
+
+  const uninit = submoduleBadge({
+    total: 1,
+    dirty: 0,
+    drifted: 0,
+    uninitialized: 1,
+  });
+  assert.equal(uninit?.label, "1 sub · uninit");
+  assert.equal(uninit?.severity, "neutral");
+
+  const align = WORKSPACE_PLAYBOOKS.find((item) => item.id === "align_workspace")!;
+  const prompt = workspacePlaybookPromptMarkdown(align, {
+    root: "/tmp/ws",
+    repositories: [
+      repo("client-portal", {
+        path: "/tmp/ws/client-portal",
+        submoduleCount: 2,
+        submodules: { total: 2, dirty: 1, drifted: 1, uninitialized: 0 },
+      }),
+    ],
+    nonGitFolders: [],
+    agents: null,
+  });
+  assert.match(
+    prompt,
+    /Submodule issues \(1\): client\\-portal \\\(dirty 1, drifted 1\\\)/,
+  );
 });

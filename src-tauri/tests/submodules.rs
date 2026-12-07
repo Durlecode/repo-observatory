@@ -116,6 +116,19 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
         .find(|sub| sub.path == "libs/core")
         .unwrap();
     assert_eq!(core_dirty.state, SubmoduleState::Dirty);
+    assert_eq!(detail_dirty.repository.submodules.total, 2);
+    assert_eq!(detail_dirty.repository.submodules.dirty, 1);
+    assert_eq!(detail_dirty.repository.submodules.uninitialized, 1);
+
+    let report_dirty = ctx.report(false).await.unwrap();
+    assert_eq!(report_dirty.counts.dirty_submodules, 1);
+    assert_eq!(report_dirty.counts.drifted_submodules, 0);
+    assert_eq!(report_dirty.counts.uninitialized_submodules, 1);
+    assert_eq!(report_dirty.submodule_issues.len(), 1);
+    assert_eq!(report_dirty.submodule_issues[0].name, "project-a");
+    let report_md = format_report(&report_dirty);
+    assert!(report_md.contains("- Submodule issues: 1 dirty, 0 drifted, 1 uninitialized"));
+    assert!(report_md.contains("## Submodule issues (1)"));
 
     // 6. Commit inside the submodule without committing the gitlink in project-a -> Drifted.
     common::git(&sub_dir, &["add", "local-edit.txt"]);
@@ -139,6 +152,13 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
         .unwrap();
     assert_eq!(core_drifted.state, SubmoduleState::Drifted);
     assert_ne!(core_drifted.checked_out_commit, core_drifted.expected_commit);
+    assert_eq!(detail_drifted.repository.submodules.drifted, 1);
+    assert_eq!(detail_drifted.repository.submodules.dirty, 0);
+
+    let report_drifted = ctx.report(false).await.unwrap();
+    assert_eq!(report_drifted.counts.dirty_submodules, 0);
+    assert_eq!(report_drifted.counts.drifted_submodules, 1);
+    assert_eq!(report_drifted.counts.uninitialized_submodules, 1);
 }
 
 #[tokio::test]

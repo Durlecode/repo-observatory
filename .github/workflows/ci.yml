@@ -69,7 +69,7 @@ jobs:
           ./bin/repo-observatory-cli report --root /tmp/repo-observatory-demo --no-agents --json > /tmp/demo-report.json
           node -e '
             const report = JSON.parse(require("fs").readFileSync("/tmp/demo-report.json", "utf8"));
-            if (report.totalRepositories !== 10) throw new Error("Expected 10 demo entries, got " + report.totalRepositories);
+            if (report.totalRepositories !== 11) throw new Error("Expected 11 demo entries, got " + report.totalRepositories);
             if (report.counts.conflictsOrErrors !== 1 || report.counts.legacyMaster !== 1 || report.counts.behindUpstream !== 1 || report.counts.detachedHead !== 1 || report.counts.agentBranches !== 2 || report.counts.linkedWorktrees !== 1 || report.counts.dirty !== 4) {
               throw new Error("Unexpected demo hygiene counts: " + JSON.stringify(report.counts));
             }
@@ -249,7 +249,7 @@ jobs:
           with open("/tmp/demo-report.json", "r", encoding="utf-8") as fh:
               report = json.load(fh)
           total = report["totalRepositories"]
-          assert total == 10, f"Expected 10 demo entries, got {total}"
+          assert total == 11, f"Expected 11 demo entries, got {total}"
           counts = report["counts"]
           assert counts["conflictsOrErrors"] == 1 and counts["legacyMaster"] == 1 and counts["behindUpstream"] == 1 and counts["detachedHead"] == 1 and counts["agentBranches"] == 2 and counts["linkedWorktrees"] == 1 and counts["dirty"] == 4, f"Unexpected counts: {counts}"
           '

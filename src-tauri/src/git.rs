@@ -1167,6 +1167,8 @@ pub(crate) async fn inspect_observed_repository(
         has_agents_doc: has_agents_doc(repo),
     };
 
+    let submodule_summary = crate::submodules::inspect_submodule_summary(repo, metadata).await;
+
     let summary = RepositorySummary {
         id: repository_id(repo),
         name,
@@ -1191,7 +1193,8 @@ pub(crate) async fn inspect_observed_repository(
         worktrees,
         hygiene,
         branches: branch_inspection.summary,
-        submodule_count: crate::submodules::count_submodules(repo),
+        submodule_count: submodule_summary.total,
+        submodules: submodule_summary,
     };
     Ok(Inspection {
         summary,
@@ -1233,6 +1236,7 @@ pub fn failed_summary(
         hygiene: RepositoryHygiene::default(),
         branches: BranchHygieneSummary::default(),
         submodule_count: 0,
+        submodules: crate::contracts::SubmoduleHygieneSummary::default(),
     }
 }
 
@@ -2056,6 +2060,7 @@ pub(crate) async fn assemble_repository_detail(
         ));
     }
     summary.submodule_count = submodule_inspection.submodules.len();
+    summary.submodules = crate::submodules::summarize_submodules(&submodule_inspection.submodules);
     Ok(RepositoryDetail {
         repository: summary,
         files: inspection.files,

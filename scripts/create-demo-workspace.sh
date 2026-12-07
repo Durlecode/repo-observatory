@@ -1,7 +1,8 @@
 #!/bin/sh
-# Build a disposable Repo Observatory demo workspace: nine small fictional
-# repositories, one linked worktree, and one unversioned top-level folder. Bare
-# origins live outside the scanned root in <TARGET>-remotes. No network is used.
+# Build a disposable Repo Observatory demo workspace: ten small fictional
+# repositories (including a shared white-label submodule root), one linked
+# worktree, and one unversioned top-level folder. Bare origins live outside the
+# scanned root in <TARGET>-remotes. No network is used.
 #
 # Usage: create-demo-workspace.sh [TARGET_DIR] [--force]
 # Safety: parent must exist; /, HOME, final symlinks, files, control characters and unsafe components are refused;
@@ -225,12 +226,25 @@ publish_initial() {
   git_at "$TARGET/$name" push --quiet --set-upstream origin "$branch"
 }
 
-# aurora-api: main, clean, ahead 2, AGENTS.md, plus 1 merged and 1 [gone] local branch.
+# shared-core: clean white-label root repository referenced as a submodule by aurora-api.
+repo=$TARGET/shared-core
+make_repo shared-core main
+printf '# shared-core — agent notes\n\n- Keep shared tokens and schemas backwards-compatible across white-label consumers.\n' > "$repo/AGENTS.md"
+printf 'export const CORE_SCHEMA_VERSION = 1;\n' > "$repo/schema.ts"
+commit_all "$repo" "feat(core): initial white-label schema"
+publish_initial shared-core main
+
+# aurora-api: main, clean, ahead 3, AGENTS.md, 1 white-label submodule (linked to shared-core), plus 1 merged and 1 [gone] local branch.
 repo=$TARGET/aurora-api
 make_repo aurora-api main
 printf 'export function health() {\n  return { status: "ok" };\n}\n' > "$repo/health.ts"
 commit_all "$repo" "chore: scaffold aurora api"
 publish_initial aurora-api main
+git_at "$repo" submodule add --quiet ../shared-core.git libs/shared-core
+commit_all "$repo" "chore(submodules): pin shared-core white-label module"
+# Advance shared-core root HEAD by one commit so aurora-api surfaces the `≠ root HEAD` link signal.
+printf 'export const CORE_SCHEMA_VERSION = 2;\n' > "$TARGET/shared-core/schema.ts"
+commit_all "$TARGET/shared-core" "feat(core): bump schema to v2"
 git_at "$repo" checkout --quiet -b feature/legacy-metrics
 printf 'export const metricsEnabled = true;\n' > "$repo/metrics.ts"
 commit_all "$repo" "feat(metrics): initial counter"
@@ -410,7 +424,7 @@ printf '# Sandbox notes\n\nScratch pad outside Git tracking.\n' > "$TARGET/sandb
 printf '\nDemo workspace ready.\n'
 printf '  scan root: %s\n' "$TARGET"
 printf '  remotes:   %s (outside the scan root)\n' "$REMOTES"
-printf '  entries:   aurora-api, pulse-web, ledger-core, atlas-cli,\n'
+printf '  entries:   shared-core, aurora-api, pulse-web, ledger-core, atlas-cli,\n'
 printf '             atlas-cli-wt, legacy-billing, beacon-worker, forge-docs,\n'
 printf '             conflict-sandbox, prism-design\n'
 printf '  non-git:   sandbox-notes\n'

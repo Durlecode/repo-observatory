@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::contracts::{SubmoduleInfo, SubmoduleState};
+use crate::contracts::{SubmoduleHygieneSummary, SubmoduleInfo, SubmoduleState};
 use crate::fs_util::{read_bounded_utf8, BoundedRead};
 use crate::git;
 use crate::local_modification::is_safe_relative_path;
@@ -43,6 +43,63 @@ pub struct SubmoduleInspection {
 pub fn count_submodules(repo: &Path) -> usize {
     let (entries, _) = read_gitmodules_entries(repo);
     entries.len()
+}
+
+/// Summarizes an already-inspected list of submodules into factual hygiene counts.
+pub fn summarize_submodules(submodules: &[SubmoduleInfo]) -> SubmoduleHygieneSummary {
+    let mut summary = SubmoduleHygieneSummary {
+        total: submodules.len(),
+        ..SubmoduleHygieneSummary::default()
+    };
+    for submodule in submodules {
+        match submodule.state {
+            SubmoduleState::Clean => {}
+            SubmoduleState::Dirty => summary.dirty += 1,
+            SubmoduleState::Drifted => summary.drifted += 1,
+            SubmoduleState::Uninitialized => summary.uninitialized += 1,
+        }
+    }
+    summary
+}
+
+/// Bounded read-only submodule summary for workspace scans and alignment reports. Returns
+/// immediately with zero subprocesses when `.gitmodules` is absent or empty.
+pub async fn inspect_submodule_summary(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+) -> SubmoduleHygieneSummary {
+    let (entries, _) = read_gitmodules_entries(repo);
+    if entries.is_empty() {
+        return SubmoduleHygieneSummary::default();
+    }
+
+    let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+    let expected_commits = read_gitlinks(repo, metadata, &paths).await;
+    let workspace_root = metadata
+        .map(|meta| meta.workspace_root.clone())
+        .or_else(|| crate::platform::canonicalize_path(repo).ok());
+
+    let mut summary = SubmoduleHygieneSummary {
+        total: entries.len(),
+        ..SubmoduleHygieneSummary::default()
+    };
+    for entry in entries {
+        let expected_commit = expected_commits.get(&entry.path).cloned();
+        let (_, _, state) = inspect_submodule_working_tree(
+            repo,
+            workspace_root.as_deref(),
+            &entry.path,
+            expected_commit.as_deref(),
+        )
+        .await;
+        match state {
+            SubmoduleState::Clean => {}
+            SubmoduleState::Dirty => summary.dirty += 1,
+            SubmoduleState::Drifted => summary.drifted += 1,
+            SubmoduleState::Uninitialized => summary.uninitialized += 1,
+        }
+    }
+    summary
 }
 
 /// Bounded read-only inspection of `.gitmodules`, HEAD gitlinks, local submodule status, and
