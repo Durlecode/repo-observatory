@@ -747,23 +747,27 @@ async fn diff_order_file_and_untracked_nested_git_marker_do_not_probe_outside_ro
     let escaped_objects_nested = repo.join(".hidden").join("nested-obj-escape");
     std::fs::create_dir_all(&escaped_objects_nested).unwrap();
     let escaped_git = escaped_objects_nested.join(".git");
-    std::fs::create_dir_all(escaped_git.join("refs")).unwrap();
-    std::fs::copy(
-        external_repo.join(".git").join("HEAD"),
-        escaped_git.join("HEAD"),
-    )
-    .unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        external_repo.join(".git").join("objects"),
-        escaped_git.join("objects"),
-    )
-    .unwrap();
-    let _ = std::fs::remove_dir_all(&nested_untracked);
-    let error = git::inspect_repository(&repo, Some(&binding))
-        .await
-        .unwrap_err();
-    assert!(error.message().contains("unsafe nested Git metadata"));
+    {
+        std::fs::create_dir_all(escaped_git.join("refs")).unwrap();
+        std::fs::copy(
+            external_repo.join(".git").join("HEAD"),
+            escaped_git.join("HEAD"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            external_repo.join(".git").join("objects"),
+            escaped_git.join("objects"),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&nested_untracked);
+        let error = git::inspect_repository(&repo, Some(&binding))
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("unsafe nested Git metadata"));
+    }
+    #[cfg(not(unix))]
+    let _ = (escaped_git, nested_untracked);
 }
 
 #[tokio::test]

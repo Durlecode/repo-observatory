@@ -14,7 +14,9 @@ fn estimate_uses_metadata_only_and_reports_partial_paths() {
     let file = repo.join("file.txt");
     write(&file, "content\n");
     let two_hours = UNIX_EPOCH + Duration::from_secs(7_200);
-    std::fs::File::open(&file)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
         .unwrap()
         .set_modified(two_hours)
         .unwrap();
@@ -49,7 +51,9 @@ fn estimate_uses_metadata_only_and_reports_partial_paths() {
     let future = repo.join("future.txt");
     write(&future, "future\n");
     let future_time = SystemTime::now() + Duration::from_secs(3_600);
-    std::fs::File::open(&future)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&future)
         .unwrap()
         .set_modified(future_time)
         .unwrap();

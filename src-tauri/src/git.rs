@@ -808,8 +808,15 @@ pub async fn worktree_list(
     )
     .await?;
     let mut worktrees = parse_worktrees(&output);
-    if let Some(workspace_root) = metadata.map(|meta| meta.workspace_root.as_path()) {
-        for wt in &mut worktrees {
+    for wt in &mut worktrees {
+        if let Ok(canonical) = crate::platform::canonicalize_path(Path::new(&wt.path)) {
+            if let Some(canonical_str) = canonical.to_str() {
+                wt.path = canonical_str.to_string();
+            }
+            if let Some(workspace_root) = metadata.map(|meta| meta.workspace_root.as_path()) {
+                wt.outside_root = !crate::platform::path_is_within(workspace_root, &canonical);
+            }
+        } else if let Some(workspace_root) = metadata.map(|meta| meta.workspace_root.as_path()) {
             wt.outside_root = !worktree_is_within_root(workspace_root, Path::new(&wt.path));
         }
     }

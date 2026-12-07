@@ -147,14 +147,16 @@ fn discovery_fails_closed_on_unsafe_git_metadata() {
         "split\n",
     );
 
-    let object_symlink = root.join("object-symlink");
-    fake_repo(&object_symlink);
     #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        external_gitdir.join("objects"),
-        object_symlink.join(".git").join("objects").join("escape"),
-    )
-    .unwrap();
+    {
+        let object_symlink = root.join("object-symlink");
+        fake_repo(&object_symlink);
+        std::os::unix::fs::symlink(
+            external_gitdir.join("objects"),
+            object_symlink.join(".git").join("objects").join("escape"),
+        )
+        .unwrap();
+    }
 
     let discovery = metadata::discover_repositories(&root);
     assert!(!discovery
@@ -173,6 +175,7 @@ fn discovery_fails_closed_on_unsafe_git_metadata() {
         .paths
         .iter()
         .any(|path| path.ends_with("commondir-outside")));
+    #[cfg(unix)]
     assert!(!discovery
         .paths
         .iter()

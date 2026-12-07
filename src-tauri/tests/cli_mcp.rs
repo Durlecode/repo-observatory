@@ -386,9 +386,11 @@ fn report_classifies_real_repositories_and_documents() {
     assert!(counts["agentBranches"].as_u64().unwrap() >= 1);
     assert!(counts["linkedWorktrees"].as_u64().unwrap() >= 1);
     assert!(counts["dirty"].as_u64().unwrap() >= 1);
-    assert!(counts["conflictsOrErrors"].as_u64().unwrap() >= 2);
+    let min_issues = if cfg!(unix) { 2 } else { 1 };
+    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    assert!(counts["conflictsOrErrors"].as_u64().unwrap() >= min_issues);
     assert!(counts["missingAgentsDoc"].as_u64().unwrap() >= 1);
-    assert_eq!(counts["activeOmpSessions"].as_u64(), Some(1));
+    assert_eq!(counts["activeOmpSessions"].as_u64(), Some(expected_sessions));
 
     assert!(relative_paths(&report, "legacyMaster").contains(&"legacy".to_string()));
     assert!(relative_paths(&report, "behindUpstream").contains(&"behind".to_string()));
@@ -402,6 +404,7 @@ fn report_classifies_real_repositories_and_documents() {
     assert!(relative_paths(&report, "missingAgentsDoc").contains(&"nodoc".to_string()));
     let issues = relative_paths(&report, "conflictsOrErrors");
     assert!(issues.contains(&"conflict".to_string()));
+    #[cfg(unix)]
     assert!(issues.contains(&"unsafe".to_string()));
     assert!(!agent_work.contains(&"excluded".to_string()));
     assert!(report["totalRepositories"].as_u64().unwrap() > 0);
@@ -477,6 +480,7 @@ fn overview_filters_search_and_reads_activity_and_tern() {
         .filter_map(|repository| repository["name"].as_str())
         .collect();
     assert!(names.contains(&"conflict"));
+    #[cfg(unix)]
     assert!(names.contains(&"unsafe"));
 
     let searched = workspace.run_common_json(&["overview", "--json", "--query", "-alpha"]);
@@ -1032,21 +1036,22 @@ fn mcp_tool_calls_return_equal_text_and_structured_content() {
     let overview = response_for(&run, 10);
     let structured = &overview["result"]["structuredContent"];
     assert!(structured["repositories"].as_array().unwrap().len() > 0);
-    assert!(
+    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    let min_issues = if cfg!(unix) { 2 } else { 1 };
+    assert_eq!(
         structured["activeAgents"]["sessions"]
             .as_array()
             .unwrap()
-            .len()
-            >= 1
+            .len(),
+        expected_sessions
     );
     let report = &response_for(&run, 11)["result"]["structuredContent"];
-    assert!(report["counts"]["conflictsOrErrors"].as_u64().unwrap() >= 2);
+    assert!(report["counts"]["conflictsOrErrors"].as_u64().unwrap() >= min_issues);
     let detail = &response_for(&run, 12)["result"]["structuredContent"]["repository"];
     assert_eq!(detail["name"], "alpha");
     let diff = &response_for(&run, 13)["result"]["structuredContent"];
     assert!(diff["patch"].as_str().unwrap().contains("README.md"));
     let agents = &response_for(&run, 14)["result"]["structuredContent"];
-    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
     assert_eq!(
         agents["sessions"].as_array().unwrap().len(),
         expected_sessions
