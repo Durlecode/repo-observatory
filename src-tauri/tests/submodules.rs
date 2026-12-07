@@ -119,7 +119,18 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
 
     // 6. Commit inside the submodule without committing the gitlink in project-a -> Drifted.
     common::git(&sub_dir, &["add", "local-edit.txt"]);
-    common::git(&sub_dir, &["commit", "-m", "Local submodule drift"]);
+    common::git(
+        &sub_dir,
+        &[
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "Local submodule drift",
+        ],
+    );
     let detail_drifted = ctx.repo("project-a").await.unwrap();
     let core_drifted = detail_drifted
         .submodules
