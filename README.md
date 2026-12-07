@@ -11,7 +11,7 @@
 ![MCP Ready](https://img.shields.io/badge/MCP-Ready-6b46c1)
 ![MIT License](https://img.shields.io/badge/MIT-License-blue)
 
-![Repo Observatory radar view showing conflicts, agent branches, linked worktrees, and ahead/behind metrics](docs/assets/hero-radar-dark.png)
+![Repo Observatory radar view showing conflicts, agent branches, linked worktrees, stale branches, submodules, and unversioned folders](docs/assets/hero-radar-dark.png)
 
 ## Why Repo Observatory
 
@@ -27,9 +27,11 @@
 - **⌘K / Ctrl+K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp** (macOS default), **Copy prompt** (Windows default, universal Markdown brief + escaped context), or **Terminal**.
 - **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
 
-| Diff inspector (Light mode) | Command palette `⌘K` (Dark mode) |
+| Submodules & Branches inspector (Light mode) | Diff inspector (Light mode) |
 | --- | --- |
-| ![Conflict diff inspector in Light mode](docs/assets/inspector-diff-light.png) | ![Command palette with context-aware playbooks and local actions](docs/assets/command-palette-dark.png) |
+| ![Submodules white-label root link and local Branches tab in Light mode](docs/assets/inspector-submodules-branches-light.png) | ![Conflict diff inspector in Light mode](docs/assets/inspector-diff-light.png) |
+
+![Command palette ⌘K with context-aware playbooks and bounded commit preview in Dark mode](docs/assets/command-palette-dark.png)
 
 ## CLI & MCP
 
@@ -39,14 +41,14 @@ The headless binary is the same read-only engine without Tauri or AppKit:
 ./bin/repo-observatory-cli report --root /private/tmp/repo-observatory-demo --no-agents
 ```
 
-A realistic excerpt from the seeded demo workspace (10 entries: nine repositories plus one linked worktree). The report highlights findings; use `overview` to list all 10 entries. Counts overlap, so they do not sum to 10:
+A realistic excerpt from the seeded demo workspace (11 entries: ten repositories including a shared white-label submodule root plus one linked worktree). The report highlights findings; use `overview` to list all 11 entries. Counts overlap, so they do not sum to 11:
 
 ```text
 # Alignment report
 
 - Root: /private/tmp/repo-observatory-demo
-- Scanned: 2026-12-06T10:42:18.412Z
-- Repositories: 10
+- Scanned: 2026-12-07T20:59:48.000Z
+- Repositories: 11
 - Active agents: not queried
 
 ## Counts
@@ -61,6 +63,8 @@ A realistic excerpt from the seeded demo workspace (10 entries: nine repositorie
 - Modified repositories: 4
 - Missing AGENTS.md: 8
 - Active omp sessions: 0
+- Merged local branches: 1
+- Upstream gone branches: 1
 ```
 
 Register the stdio server with an absolute path and `mcp` as the only argument:
