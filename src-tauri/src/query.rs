@@ -113,6 +113,10 @@ pub struct AlignmentCounts {
     pub non_git_folders: usize,
     #[serde(default)]
     pub unversioned_agent_sessions: usize,
+    #[serde(default)]
+    pub outside_root_worktrees: usize,
+    #[serde(default)]
+    pub prunable_worktrees: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +138,12 @@ pub struct ReportItem {
     #[serde(default)]
     pub branches: BranchHygieneSummary,
     pub worktrees_count: usize,
+    #[serde(default)]
+    pub outside_root_worktrees: usize,
+    #[serde(default)]
+    pub prunable_worktrees: usize,
+    #[serde(default)]
+    pub submodule_count: usize,
     pub is_agent_branch: bool,
     pub is_worktree: bool,
     pub pinned: bool,
@@ -294,31 +304,59 @@ impl QueryContext {
         let pins = pin_ranks(&self.settings.pinned_repos);
         let sessions = count_sessions(agents.as_ref());
 
+        let mut unique_outside_root_worktrees = std::collections::HashSet::new();
+        let mut unique_prunable_worktrees = std::collections::HashSet::new();
+        for summary in &summaries {
+            for worktree in &summary.worktrees {
+                if worktree.outside_root {
+                    unique_outside_root_worktrees.insert(worktree.path.clone());
+                }
+                if worktree.prunable {
+                    unique_prunable_worktrees.insert(worktree.path.clone());
+                }
+            }
+        }
+
         let items: Vec<ReportItem> = summaries
             .into_iter()
-            .map(|summary| ReportItem {
-                relative_path: root_path
-                    .map(|root| relative_path(root, Path::new(&summary.path)))
-                    .unwrap_or_default(),
-                pinned: pins.contains_key(&summary.id),
-                active_agents: sessions.get(&summary.id).copied().unwrap_or(0),
-                worktrees_count: summary.worktrees.len(),
-                id: summary.id,
-                name: summary.name,
-                path: summary.path,
-                branch: summary.branch,
-                upstream: summary.upstream,
-                ahead: summary.ahead,
-                behind: summary.behind,
-                staged: summary.staged,
-                unstaged: summary.unstaged,
-                untracked: summary.untracked,
-                conflicts: summary.conflicts,
-                hygiene: summary.hygiene,
-                branches: summary.branches,
-                is_agent_branch: summary.is_agent_branch,
-                is_worktree: summary.is_worktree,
-                error: summary.error,
+            .map(|summary| {
+                let outside_root_worktrees = summary
+                    .worktrees
+                    .iter()
+                    .filter(|worktree| worktree.outside_root)
+                    .count();
+                let prunable_worktrees = summary
+                    .worktrees
+                    .iter()
+                    .filter(|worktree| worktree.prunable)
+                    .count();
+                ReportItem {
+                    relative_path: root_path
+                        .map(|root| relative_path(root, Path::new(&summary.path)))
+                        .unwrap_or_default(),
+                    pinned: pins.contains_key(&summary.id),
+                    active_agents: sessions.get(&summary.id).copied().unwrap_or(0),
+                    worktrees_count: summary.worktrees.len(),
+                    outside_root_worktrees,
+                    prunable_worktrees,
+                    submodule_count: summary.submodule_count,
+                    id: summary.id,
+                    name: summary.name,
+                    path: summary.path,
+                    branch: summary.branch,
+                    upstream: summary.upstream,
+                    ahead: summary.ahead,
+                    behind: summary.behind,
+                    staged: summary.staged,
+                    unstaged: summary.unstaged,
+                    untracked: summary.untracked,
+                    conflicts: summary.conflicts,
+                    hygiene: summary.hygiene,
+                    branches: summary.branches,
+                    is_agent_branch: summary.is_agent_branch,
+                    is_worktree: summary.is_worktree,
+                    error: summary.error,
+                }
             })
             .collect();
 
@@ -399,6 +437,8 @@ impl QueryContext {
             unversioned_agent_sessions: agents
                 .as_ref()
                 .map_or(0, |agents| agents.unversioned_sessions.len()),
+            outside_root_worktrees: unique_outside_root_worktrees.len(),
+            prunable_worktrees: unique_prunable_worktrees.len(),
         };
 
         Ok(AlignmentReport {
@@ -426,7 +466,25 @@ impl QueryContext {
         let candidate = resolve_candidate(&candidates, repository)?;
         // The headless detail entry point owns the configuration preflight, so it runs once.
         let validated = resolve_discovered_metadata(&candidate.path, &root)?;
-        let mut detail = git::repository_detail(&candidate.path, &validated).await?;
+        let workspace_repos = if crate::submodules::count_submodules(&candidate.path) > 0 {
+            candidates
+                .iter()
+                .filter_map(|other| {
+                    let meta = metadata::validate_repository_metadata(&other.path, &root)?;
+                    Some(crate::submodules::WorkspaceRepoRef {
+                        id: other.id.clone(),
+                        name: other.name.clone(),
+                        path: other.path.clone(),
+                        common_dir: meta.common_dir,
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let mut detail =
+            git::repository_detail_with_workspace(&candidate.path, &validated, &workspace_repos)
+                .await?;
         let (activity, warnings) = activity::load_readonly_records(&self.data_dir);
         if let Some(snapshot) = activity.get(&detail.repository.path) {
             detail.repository.activity = Some(snapshot.clone());
@@ -1371,6 +1429,16 @@ pub fn format_report(report: &AlignmentReport) -> String {
         "- Upstream gone branches: {}",
         counts.gone_branches
     );
+    if counts.outside_root_worktrees > 0 {
+        let _ = writeln!(
+            output,
+            "- Outside-root worktrees: {}",
+            counts.outside_root_worktrees
+        );
+    }
+    if counts.prunable_worktrees > 0 {
+        let _ = writeln!(output, "- Prunable worktrees: {}", counts.prunable_worktrees);
+    }
 
     write_report_list(
         &mut output,
@@ -1442,6 +1510,12 @@ fn write_report_list(output: &mut String, title: &str, items: &[ReportItem]) {
         }
         if item.worktrees_count > 1 {
             let _ = write!(line, " — {} worktrees", item.worktrees_count);
+        }
+        if item.outside_root_worktrees > 0 {
+            let _ = write!(line, " ({} outside root)", item.outside_root_worktrees);
+        }
+        if item.prunable_worktrees > 0 {
+            let _ = write!(line, " ({} prunable)", item.prunable_worktrees);
         }
         if item.active_agents > 0 {
             let _ = write!(line, " — {} agent session(s)", item.active_agents);
@@ -1597,6 +1671,48 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
     } else {
         for reference in &detail.refs {
             let _ = writeln!(output, "- `{}`", clean_text(reference));
+        }
+    }
+
+    if !detail.submodules.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Submodules ({}{})\n",
+            detail.submodules.len(),
+            if detail.submodules_truncated { "+" } else { "" }
+        );
+        for submodule in &detail.submodules {
+            let state = match submodule.state {
+                crate::contracts::SubmoduleState::Clean => "clean",
+                crate::contracts::SubmoduleState::Dirty => "dirty",
+                crate::contracts::SubmoduleState::Drifted => "drifted",
+                crate::contracts::SubmoduleState::Uninitialized => "uninitialized",
+            };
+            let mut line = format!("- `{}` [{}]", clean_text(&submodule.path), state);
+            if let Some(commit) = submodule
+                .checked_out_commit
+                .as_deref()
+                .or(submodule.expected_commit.as_deref())
+            {
+                let short: String = commit.chars().take(7).collect();
+                let _ = write!(line, " (`{short}`)");
+            }
+            if let Some(branch) = submodule.branch.as_deref() {
+                let _ = write!(line, " on `{}`", clean_text(branch));
+            }
+            if let Some(linked_name) = submodule.linked_repository_name.as_deref() {
+                let _ = write!(
+                    line,
+                    " — linked to workspace repo `{}`{}",
+                    clean_text(linked_name),
+                    if submodule.behind_linked_head {
+                        " (differs from root HEAD)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            let _ = writeln!(output, "{line}");
         }
     }
 

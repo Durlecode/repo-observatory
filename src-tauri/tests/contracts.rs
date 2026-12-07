@@ -102,7 +102,10 @@ fn settings_and_watcher_status_match_frontend_contract() {
     assert_eq!(value["theme"], json!("system"));
     assert_eq!(value["radarSort"], json!("priority"));
     assert_eq!(value["preferredEditor"], json!("auto"));
+    #[cfg(target_os = "macos")]
     assert_eq!(value["playbookTarget"], json!("tern"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(value["playbookTarget"], json!("clipboard"));
     assert_eq!(value["recentRoots"], json!([]));
     assert_eq!(value["root"], Value::Null);
     assert_eq!(value["excludedFolders"], json!(["node_modules"]));
@@ -125,11 +128,15 @@ fn worktree_info_allows_null_branch_when_detached() {
         is_main: false,
         is_bare: false,
         is_detached: true,
+        prunable: false,
+        outside_root: false,
     };
     let value = serde_json::to_value(info).unwrap();
     assert_eq!(value["branch"], Value::Null);
     assert_eq!(value["isMain"], json!(false));
     assert_eq!(value["isDetached"], json!(true));
+    assert_eq!(value["prunable"], json!(false));
+    assert_eq!(value["outsideRoot"], json!(false));
 }
 
 #[test]

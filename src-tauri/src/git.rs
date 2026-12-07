@@ -807,7 +807,37 @@ pub async fn worktree_list(
         1024 * 1024,
     )
     .await?;
-    Ok(parse_worktrees(&output))
+    let mut worktrees = parse_worktrees(&output);
+    if let Some(workspace_root) = metadata.map(|meta| meta.workspace_root.as_path()) {
+        for wt in &mut worktrees {
+            wt.outside_root = !worktree_is_within_root(workspace_root, Path::new(&wt.path));
+        }
+    }
+    Ok(worktrees)
+}
+
+/// Checks whether a worktree path stays inside `workspace_root`. When a prunable worktree directory
+/// has already been deleted from disk, canonicalizes its longest existing ancestor and rejoins the
+/// remaining components so macOS `/var` -> `/private/var` and Windows `\\?\` prefixes match.
+fn worktree_is_within_root(workspace_root: &Path, candidate: &Path) -> bool {
+    if let Ok(canonical) = crate::platform::canonicalize_path(candidate) {
+        return crate::platform::path_is_within(workspace_root, &canonical);
+    }
+    let mut current = candidate;
+    let mut suffix = Vec::new();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(mut base) = crate::platform::canonicalize_path(parent) {
+            for part in suffix.into_iter().rev() {
+                base.push(part);
+            }
+            return crate::platform::path_is_within(workspace_root, &base);
+        }
+        current = parent;
+    }
+    crate::platform::path_is_within(workspace_root, candidate)
 }
 
 pub fn parse_worktrees(output: &str) -> Vec<WorktreeInfo> {
@@ -838,6 +868,7 @@ pub fn parse_worktrees(output: &str) -> Vec<WorktreeInfo> {
         let mut branch: Option<String> = None;
         let mut is_bare = false;
         let mut detached = false;
+        let mut prunable = false;
         for line in block {
             if let Some(value) = line.strip_prefix("worktree ") {
                 path = Some(value.to_string());
@@ -854,6 +885,8 @@ pub fn parse_worktrees(output: &str) -> Vec<WorktreeInfo> {
                 is_bare = true;
             } else if *line == "detached" {
                 detached = true;
+            } else if *line == "prunable" || line.starts_with("prunable ") {
+                prunable = true;
             }
         }
         let Some(path) = path else {
@@ -867,6 +900,8 @@ pub fn parse_worktrees(output: &str) -> Vec<WorktreeInfo> {
             is_main: index == 0,
             is_bare,
             is_detached,
+            prunable,
+            outside_root: false,
         });
     }
     worktrees
@@ -1149,6 +1184,7 @@ pub(crate) async fn inspect_observed_repository(
         worktrees,
         hygiene,
         branches: branch_inspection.summary,
+        submodule_count: crate::submodules::count_submodules(repo),
     };
     Ok(Inspection {
         summary,
@@ -1189,6 +1225,7 @@ pub fn failed_summary(
         worktrees: Vec::new(),
         hygiene: RepositoryHygiene::default(),
         branches: BranchHygieneSummary::default(),
+        submodule_count: 0,
     }
 }
 
@@ -1974,15 +2011,17 @@ pub(crate) async fn assemble_repository_detail(
     inspection: Inspection,
     repo: &Path,
     metadata: Option<&GitMetadata>,
+    workspace_repos: &[crate::submodules::WorkspaceRepoRef],
 ) -> Result<RepositoryDetail, AppError> {
     let mut summary = inspection.summary;
     let upstream = summary.upstream.clone();
     let ahead = summary.ahead;
     let behind = summary.behind;
 
-    let (refs_result, (commits, commit_warnings)) = tokio::join!(
+    let (refs_result, (commits, commit_warnings), submodule_inspection) = tokio::join!(
         repository_refs(repo, metadata),
         repository_commits(repo, metadata, upstream.as_deref(), ahead, behind),
+        crate::submodules::inspect_submodules(repo, metadata, workspace_repos),
     );
     let (refs, truncated) = refs_result?;
     if truncated {
@@ -2002,6 +2041,13 @@ pub(crate) async fn assemble_repository_detail(
             branch_inspection.branches.len()
         ));
     }
+    if submodule_inspection.truncated {
+        summary.warnings.push(format!(
+            "Submodules are limited to the first {} entries",
+            submodule_inspection.submodules.len()
+        ));
+    }
+    summary.submodule_count = submodule_inspection.submodules.len();
     Ok(RepositoryDetail {
         repository: summary,
         files: inspection.files,
@@ -2010,6 +2056,8 @@ pub(crate) async fn assemble_repository_detail(
         branches: branch_inspection.branches,
         branches_base_ref: branch_inspection.base_ref,
         branches_truncated: branch_inspection.truncated,
+        submodules: submodule_inspection.submodules,
+        submodules_truncated: submodule_inspection.truncated,
     })
 }
 
@@ -2020,7 +2068,15 @@ pub async fn repository_detail(
     repo: &Path,
     metadata: &GitMetadata,
 ) -> Result<RepositoryDetail, AppError> {
+    repository_detail_with_workspace(repo, metadata, &[]).await
+}
+
+pub async fn repository_detail_with_workspace(
+    repo: &Path,
+    metadata: &GitMetadata,
+    workspace_repos: &[crate::submodules::WorkspaceRepoRef],
+) -> Result<RepositoryDetail, AppError> {
     ensure_config_safe(Some(metadata)).await?;
     let inspection = inspect_repository(repo, Some(metadata)).await?;
-    assemble_repository_detail(inspection, repo, Some(metadata)).await
+    assemble_repository_detail(inspection, repo, Some(metadata), workspace_repos).await
 }

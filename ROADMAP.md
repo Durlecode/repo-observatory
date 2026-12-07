@@ -25,7 +25,7 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - Stable four-track radar grid at 680 and 980 px: state dot, name/nested parent badge/micro-badges, branch, non-zero counters and deltas, compact tabular date with exact tooltip, pins, and overlay actions.
 - Six filters with counts: All / Active / Modified / Agents / Align / Conflicts, plus a compact `Priority / Recent / Name` sort selector. Align covers legacy `master`, behind upstream, and detached HEAD; fast-forward is a hint, not an align signal.
 - Unversioned top-level folder signals: folders with a live agent surface in a highlighted banner at the top of the radar; quiet non-Git folders stay collapsed at the bottom with Open in Editor/Finder/Terminal and one-click exclusion.
-- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details, bounded read-only **Commits** preview (`↑` / `↓` ahead/behind + last 15 commits), read-only **Branches** tab (`merged`, `upstream gone`, `agent`, `worktree`, commit age), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Terminal shortcuts confined to the root.
+- Compact inspector with observed activity, local estimate, hygiene (`master`, detached, behind, fast-forward, `AGENTS.md`/`CLAUDE.md`), worktree details (including `outside root` and `prunable` badges with guarded open actions), read-only **Submodules** visibility (`clean`/`dirty`/`drifted`/`uninitialized` + white-label intra-workspace root link), bounded read-only **Commits** preview (`↑` / `↓` ahead/behind + last 15 commits), read-only **Branches** tab (`merged`, `upstream gone`, `agent`, `worktree`, commit age), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Explorer and Terminal shortcuts confined to the root.
 - Keyboard navigation, radar search over name/branch/path/upstream/worktree branches, and an exact 1h / 24h / 7d activity threshold.
 - Settings for theme, activity threshold, preferred editor, `⌘K` playbook target (`Tern / omp`, `Copy prompt`, `Terminal`), optional menu bar, root, excluded folders (with one-click exclusion for unversioned folders), and up to 100 pins. Failed exclusion drafts are preserved; accepted settings trigger an authoritative rescan; frontend writes are serialized.
 - `⌘K` command palette (Playbooks → Workspace → Actions → Repositories on open) with 7 repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and 2 global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*), escaped Markdown context, pins, Editor/Finder/Terminal, and repositories; Tern and omp are optional external tools.
@@ -65,12 +65,11 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 2. **Multi-agent detection & unversioned folder visibility (PR #4)** — read-only macOS `libproc` local agent scanner (`claude`, `codex`, `opencode`, `aider`, `omp`) merged with optional Tern `omp` telemetry, non-Git top-level folder visibility with live-agent banner and one-click exclusion, and configurable `⌘K` playbook targets (`Tern / omp`, `Copy prompt`, `Terminal`).
 3. **Global hygiene playbooks & `v0.2.0` release** — workspace-scoped playbooks (*Align workspace*, *Initialize standardized repo*) plus *Create isolated worktree*, nested repository path disambiguation in the radar, inspector, and command palette, and `v0.2.0` documentation and metadata.
 
-## Planned beyond v0.3
+## Planned beyond v0.4
 
-- Cross-platform **white-label submodule visibility** (read-only `.gitmodules` inspection and intra-workspace correlation with root repositories) and **outside-root / prunable worktree** hygiene signals.
 - Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
 
-*(Native Windows x64 parity — desktop app, headless CLI, MCP server, Win32/PEB local agent detection, NSIS `currentUser` installer + portable ZIP, and unified multi-OS GitHub Releases with `SHA256SUMS.txt` and Build Provenance Attestations — is now part of the shared trunk alongside macOS Apple Silicon and `Durlecode/homebrew-tap`.)*
+*(Native Windows x64 parity — desktop app, headless CLI, MCP server, Win32/PEB local agent detection, NSIS `currentUser` installer + portable ZIP, unified multi-OS GitHub Releases with `SHA256SUMS.txt` and Build Provenance Attestations — plus cross-platform white-label submodule visibility and outside-root/prunable worktree hygiene signals are now part of the shared trunk alongside macOS Apple Silicon and `Durlecode/homebrew-tap`.)*
 
 ## Open follow-ups
 

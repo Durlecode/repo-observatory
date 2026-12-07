@@ -45,6 +45,42 @@ pub struct WorktreeInfo {
     pub is_main: bool,
     pub is_bare: bool,
     pub is_detached: bool,
+    #[serde(default)]
+    pub prunable: bool,
+    #[serde(default)]
+    pub outside_root: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SubmoduleState {
+    Clean,
+    Dirty,
+    Drifted,
+    Uninitialized,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmoduleInfo {
+    pub name: String,
+    pub path: String,
+    pub expected_commit: Option<String>,
+    pub checked_out_commit: Option<String>,
+    pub branch: Option<String>,
+    pub state: SubmoduleState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repository_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repository_name: Option<String>,
+    #[serde(default)]
+    pub behind_linked_head: bool,
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +146,8 @@ pub struct RepositorySummary {
     pub hygiene: RepositoryHygiene,
     #[serde(default)]
     pub branches: BranchHygieneSummary,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub submodule_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -161,6 +199,10 @@ pub struct RepositoryDetail {
     pub branches_base_ref: Option<String>,
     #[serde(default)]
     pub branches_truncated: bool,
+    #[serde(default)]
+    pub submodules: Vec<SubmoduleInfo>,
+    #[serde(default)]
+    pub submodules_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

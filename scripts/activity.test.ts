@@ -1122,3 +1122,51 @@ test("Windows paths work for root abbreviation and nested repository display", (
     null,
   );
 });
+
+test("align_workspace brief surfaces outside-root and prunable worktrees", () => {
+  const align = WORKSPACE_PLAYBOOKS.find((item) => item.id === "align_workspace")!;
+  const prompt = workspacePlaybookPromptMarkdown(align, {
+    root: "C:\\Data\\Projects",
+    repositories: [
+      repo("example", {
+        path: "C:\\Data\\Projects\\example",
+        worktrees: [
+          {
+            path: "C:\\Data\\Projects\\example",
+            branch: "main",
+            head: "a".repeat(40),
+            isMain: true,
+            isBare: false,
+            isDetached: false,
+            outsideRoot: false,
+            prunable: false,
+          },
+          {
+            path: "C:\\Users\\dev\\Temp\\OpenCode\\example",
+            branch: "agent/fix",
+            head: "b".repeat(40),
+            isMain: false,
+            isBare: false,
+            isDetached: false,
+            outsideRoot: true,
+            prunable: false,
+          },
+          {
+            path: "C:\\Data\\Projects\\hotfix\\example",
+            branch: "hotfix",
+            head: "c".repeat(40),
+            isMain: false,
+            isBare: false,
+            isDetached: false,
+            outsideRoot: false,
+            prunable: true,
+          },
+        ],
+      }),
+    ],
+    nonGitFolders: [],
+    agents: null,
+  });
+  assert.match(prompt, /Outside-root worktrees \(1\): example \\\(1\\\)/);
+  assert.match(prompt, /Prunable worktrees \(1\): example \\\(1\\\)/);
+});

@@ -39,7 +39,8 @@ fn activity_baseline_change_and_reload() {
     let fixture = Fixture::new();
     let (clock_value, now) = clock();
     let store = ActivityStore::with_clock(fixture.root.clone(), now);
-    let repo = "/tmp/repo-observatory-activity";
+    let repo_path = fixture.root.join("repo-observatory-activity");
+    let repo = repo_path.to_str().unwrap();
 
     let baseline = store.observe(repo, &fingerprint('a')).unwrap();
     assert_eq!(baseline.last_changed_at, None);
@@ -81,8 +82,9 @@ fn activity_prunes_to_five_hundred_records() {
     let fixture = Fixture::new();
     let mut repositories = serde_json::Map::new();
     for index in 0..501 {
+        let entry_path = fixture.root.join(format!("repo-observatory-prune-{index}"));
         repositories.insert(
-            format!("/tmp/repo-observatory-prune-{index}"),
+            entry_path.to_string_lossy().into_owned(),
             json!({
                 "firstObservedAt": "2026-01-01T00:00:00.000Z",
                 "lastObservedAt": format!("2026-01-01T00:00:{:02}.000Z", index % 60),
@@ -97,8 +99,9 @@ fn activity_prunes_to_five_hundred_records() {
     );
 
     let store = ActivityStore::new(fixture.root.clone());
+    let new_repo = fixture.root.join("repo-observatory-new");
     store
-        .observe("/tmp/repo-observatory-new", &fingerprint('b'))
+        .observe(new_repo.to_str().unwrap(), &fingerprint('b'))
         .unwrap();
     assert!(store
         .warnings()
@@ -121,8 +124,9 @@ fn activity_reports_unreadable_and_oversized_files() {
     let fixture = Fixture::new();
     common::write(&fixture.root.join("activity.json"), "not json");
     let store = ActivityStore::new(fixture.root.clone());
+    let corrupt_repo = fixture.root.join("repo-observatory-corrupt");
     store
-        .observe("/tmp/repo-observatory-corrupt", &fingerprint('a'))
+        .observe(corrupt_repo.to_str().unwrap(), &fingerprint('a'))
         .unwrap();
     assert!(store
         .warnings()
@@ -131,8 +135,9 @@ fn activity_reports_unreadable_and_oversized_files() {
 
     common::write(&fixture.root.join("activity.json"), &" ".repeat(600_000));
     let oversized = ActivityStore::new(fixture.root.clone());
+    let large_repo = fixture.root.join("repo-observatory-large");
     oversized
-        .observe("/tmp/repo-observatory-large", &fingerprint('b'))
+        .observe(large_repo.to_str().unwrap(), &fingerprint('b'))
         .unwrap();
     assert!(oversized
         .warnings()

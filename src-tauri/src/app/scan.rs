@@ -377,9 +377,32 @@ impl<R: Runtime> AppState<R> {
         id: &str,
     ) -> Result<RepositoryDetail, AppError> {
         let _ = self.get_workspace().await;
-        let revision = {
+        let (revision, workspace_repos) = {
             let inner = self.inner.lock().await;
-            inner.snapshot.as_ref().map(|snapshot| snapshot.revision)
+            let revision = inner.snapshot.as_ref().map(|snapshot| snapshot.revision);
+            let repos = inner
+                .metadata
+                .iter()
+                .map(|(repo_id, meta)| {
+                    let name = inner
+                        .repositories
+                        .get(repo_id)
+                        .map(|summary| summary.name.clone())
+                        .unwrap_or_else(|| {
+                            meta.path
+                                .file_name()
+                                .map(|value| value.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| meta.path.to_string_lossy().into_owned())
+                        });
+                    crate::submodules::WorkspaceRepoRef {
+                        id: repo_id.clone(),
+                        name,
+                        path: meta.path.clone(),
+                        common_dir: meta.common_dir.clone(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            (revision, repos)
         };
         let (path, binding) = self.lookup_metadata(id).await?;
         git::ensure_config_safe(Some(&binding)).await?;
@@ -390,8 +413,13 @@ impl<R: Runtime> AppState<R> {
         } = git::observe_status(&path, Some(&binding)).await?;
         let inspection =
             git::inspect_observed_repository(&path, Some(&binding), status).await?;
-        let mut detail =
-            git::assemble_repository_detail(inspection, &path, Some(&binding)).await?;
+        let mut detail = git::assemble_repository_detail(
+            inspection,
+            &path,
+            Some(&binding),
+            &workspace_repos,
+        )
+        .await?;
         detail.repository.activity = self
             .activity
             .observe(&detail.repository.path, &activity_fingerprint);

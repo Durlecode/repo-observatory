@@ -217,6 +217,8 @@ export function workspacePlaybookPromptMarkdown(
     const detached: string[] = [];
     const dirty: string[] = [];
     const staleBranches: string[] = [];
+    const outsideRootWorktrees: string[] = [];
+    const prunableWorktrees: string[] = [];
     const missingAgentsDoc: string[] = [];
     let agentBranches = 0;
     let linkedWorktrees = 0;
@@ -260,6 +262,18 @@ export function workspacePlaybookPromptMarkdown(
       if (repository.isWorktree) {
         linkedWorktrees += 1;
       }
+      const outsideCount = repository.worktrees.filter(
+        (worktree) => worktree.outsideRoot,
+      ).length;
+      if (outsideCount > 0) {
+        outsideRootWorktrees.push(`${rel} (${outsideCount})`);
+      }
+      const prunableCount = repository.worktrees.filter(
+        (worktree) => worktree.prunable,
+      ).length;
+      if (prunableCount > 0) {
+        prunableWorktrees.push(`${rel} (${prunableCount})`);
+      }
     }
 
     const activeRepoSessions = agents?.sessions.length ?? 0;
@@ -282,6 +296,8 @@ export function workspacePlaybookPromptMarkdown(
       formatCappedList("Unversioned folders with live agents", unversionedAgentList),
       formatCappedList("Modified", dirty),
       formatCappedList("Stale branches", staleBranches),
+      formatCappedList("Outside-root worktrees", outsideRootWorktrees),
+      formatCappedList("Prunable worktrees", prunableWorktrees),
       formatCappedList("Missing AGENTS.md", missingAgentsDoc),
     ]) {
       if (line) {
