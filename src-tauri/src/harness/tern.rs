@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(any(target_os = "macos", test))]
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -482,6 +483,7 @@ pub fn resolve_tern() -> Option<PathBuf> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn resolve_tern_from(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(value) = path_env {
@@ -500,6 +502,7 @@ pub(super) fn resolve_tern_from(path_env: Option<&OsStr>, home: Option<&Path>) -
     candidates.into_iter().find(|candidate| is_executable(candidate))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_executable(path: &Path) -> bool {
     crate::platform::is_executable_file(path)
 }

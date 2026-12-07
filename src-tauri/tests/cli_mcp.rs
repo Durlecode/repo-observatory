@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+#[cfg(unix)]
 use repo_observatory::fs_util::{read_bounded_utf8, BoundedRead};
 use serde_json::{json, Value};
 

@@ -119,8 +119,9 @@ pub fn make_executable(path: &Path) {
     std::fs::set_permissions(path, permissions).expect("script mode");
 }
 
-#[cfg(unix)]
 pub fn script(path: &Path, marker: &Path) {
-    write(path, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+    let marker_path = marker.to_string_lossy().replace('\\', "/");
+    write(path, &format!("#!/bin/sh\ntouch '{marker_path}'\n"));
+    #[cfg(unix)]
     make_executable(path);
 }

@@ -24,6 +24,7 @@ fn repository(id: &str, path: &Path) -> (String, PathBuf) {
 }
 
 /// Keeps a deliberately symlinked or otherwise non-canonical path for boundary tests.
+#[cfg(unix)]
 fn raw_repository(id: &str, path: &Path) -> (String, PathBuf) {
     (id.to_string(), path.to_path_buf())
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
