@@ -285,7 +285,14 @@ pub enum PlaybookTarget {
 
 impl Default for PlaybookTarget {
     fn default() -> Self {
-        Self::Tern
+        #[cfg(target_os = "macos")]
+        {
+            Self::Tern
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Clipboard
+        }
     }
 }
 
@@ -313,7 +320,7 @@ impl Default for Settings {
             theme: Theme::System,
             radar_sort: RadarSort::Priority,
             preferred_editor: EditorPreference::Auto,
-            playbook_target: PlaybookTarget::Tern,
+            playbook_target: PlaybookTarget::default(),
             recent_roots: Vec::new(),
             excluded_folders: Vec::new(),
             pinned_repos: Vec::new(),

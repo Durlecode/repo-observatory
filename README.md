@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml/badge.svg)](https://github.com/Durlecode/repo-observatory/actions/workflows/ci.yml)
 ![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black)
+![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6)
 ![Tauri v2 + Rust](https://img.shields.io/badge/Tauri%20v2%20%2B%20Rust-24C8DB)
 ![Read-Only & Offline](https://img.shields.io/badge/Read--Only%20%26%20Offline-2f855a)
 ![MCP Ready](https://img.shields.io/badge/MCP-Ready-6b46c1)
@@ -19,10 +20,10 @@
 
 ## Highlights
 
-- **Live FSEvents Radar** — a stable four-column grid with state dots, nested-path disambiguation, branch, counters, compact dates, pins, `Priority / Recent / Name` sorting, recent roots switcher, keyboard navigation, and targeted refreshes when repositories change on disk.
-- **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc` (no shell, no transcript reads), with optional Tern priority for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked worktrees, and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
-- **Diff, Commit & Branch Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code).
-- **⌘K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp**, **Copy prompt** (universal Markdown brief + escaped context), or **Terminal**.
+- **Live Native Radar (macOS & Windows)** — a stable four-column grid with state dots, nested-path disambiguation, branch, counters, compact dates, pins, `Priority / Recent / Name` sorting, recent roots switcher, keyboard navigation, and targeted refreshes via FSEvents (macOS) or `ReadDirectoryChangesW` (Windows) when repositories change on disk.
+- **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc` or Windows Win32/PEB (no shell, no transcript reads, no environment reads), with optional Tern priority on macOS for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked worktrees, and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
+- **Diff, Commit & Branch Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Explorer and Terminal hand-offs.
+- **⌘K / Ctrl+K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp** (macOS default), **Copy prompt** (Windows default, universal Markdown brief + escaped context), or **Terminal**.
 - **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
 
 | Diff inspector (Light mode) | Command palette `⌘K` (Dark mode) |
@@ -74,6 +75,19 @@ Register the stdio server with an absolute path and `mcp` as the only argument:
 }
 ```
 
+On Windows (portable ZIP or installed CLI), point directly to `repo-observatory-cli.exe` — it shares the same `%APPDATA%\dev.durlecode.repo-observatory\` settings and root as the desktop app:
+
+```json
+{
+  "mcpServers": {
+    "repo-observatory": {
+      "command": "C:\\Tools\\RepoObservatory\\repo-observatory-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, Cursor (`.cursor/mcp.json`), and Codex (`~/.codex/config.toml`) all support stdio MCP servers. File locations, scopes, and field names vary by client and version; use the same absolute command and `mcp` argument shown above.
 
 | Tool | Parameters | Result |
@@ -82,7 +96,7 @@ Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, 
 | `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches), and unversioned folders |
 | `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, local branches, references, and bounded commit preview |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` + read-only `libproc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
+| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
 
 Every tool is read-only, reloads settings and activity only for a call, and returns a fresh snapshot. stdout carries one JSON-RPC 2.0 response per line; diagnostics go to stderr. No HTTP transport, no network, and no Git writes.
 
@@ -122,9 +136,9 @@ scripts/create-demo-workspace.sh
 
 The script is for screenshots, the README report sample, and manual exploration. It is isolated from real project folders by default. The target's parent must already exist. Both the target and its sibling remotes directory are guarded: `--force` only regenerates a non-empty directory that the script recognizes as its own generated demo workspace; it refuses an unrelated non-empty directory. Keep personal paths out of screenshots and prefer the demo root when recording the UI.
 
-## Install (macOS Apple Silicon)
+## Install (macOS & Windows)
 
-### Homebrew (recommended)
+### macOS — Homebrew (recommended)
 
 ```bash
 # Tap and trust once (Homebrew 5 third-party tap trust)
@@ -141,13 +155,18 @@ brew install durlecode/tap/repo-observatory-cli
 
 Upgrade later with `brew upgrade --cask durlecode/tap/repo-observatory && xattr -cr "/Applications/Repo Observatory.app"` (or `brew upgrade durlecode/tap/repo-observatory-cli`). See [Durlecode/homebrew-tap](https://github.com/Durlecode/homebrew-tap).
 
-### Prebuilt GitHub Releases
+### Prebuilt GitHub Releases (macOS & Windows)
 
 Download the latest release from [GitHub Releases](https://github.com/Durlecode/repo-observatory/releases):
 
-- `Repo-Observatory-<version>-aarch64-apple-darwin.dmg` — macOS app bundle (also embeds `repo-observatory-cli` inside `Repo Observatory.app/Contents/MacOS/repo-observatory-cli`).
-- `repo-observatory-cli-<version>-aarch64-apple-darwin.tar.gz` — standalone headless CLI & MCP stdio server.
-- `SHA256SUMS.txt` — SHA-256 checksums for both archives.
+- **macOS (Apple Silicon):**
+  - `Repo-Observatory-<version>-aarch64-apple-darwin.dmg` — app bundle (also embeds `repo-observatory-cli` inside `Repo Observatory.app/Contents/MacOS/repo-observatory-cli`).
+  - `repo-observatory-cli-<version>-aarch64-apple-darwin.tar.gz` — standalone headless CLI & MCP stdio server.
+- **Windows (x64, no admin rights required):**
+  - `Repo-Observatory-<version>-x86_64-pc-windows-msvc-setup.exe` — per-user NSIS installer (`currentUser`).
+  - `Repo-Observatory-<version>-x86_64-pc-windows-msvc-portable.zip` — portable bundle containing both `repo-observatory.exe` and `repo-observatory-cli.exe` (extract anywhere and run).
+  - `repo-observatory-cli-<version>-x86_64-pc-windows-msvc.zip` — standalone Windows CLI & MCP stdio server.
+- `SHA256SUMS.txt` — unified SHA-256 checksums for all macOS and Windows archives.
 
 Every release artifact is built publicly on GitHub Actions from the tagged commit and signed with GitHub Build Provenance Attestations. You can verify both the checksum and provenance before opening:
 
@@ -156,23 +175,23 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 gh attestation verify Repo-Observatory-<version>-aarch64-apple-darwin.dmg --repo Durlecode/repo-observatory
 ```
 
-> **Gatekeeper note (no Apple Developer ID notarization yet):** Release bundles are ad-hoc signed, not Apple-notarized. When downloaded through a browser, macOS attaches a quarantine flag and may block the first launch. After verifying the checksum/attestation above and dragging `Repo Observatory.app` to `/Applications`, clear the quarantine attribute if macOS warns:
+> **Gatekeeper / SmartScreen note (unsigned builds):** Release bundles are ad-hoc signed on macOS and unsigned on Windows. When downloaded through a browser, macOS attaches a quarantine flag and Windows SmartScreen may show a first-run prompt. After verifying the checksum/attestation above, on macOS clear the quarantine attribute if prompted:
 >
 > ```bash
 > xattr -cr "/Applications/Repo Observatory.app"
 > ```
 >
-> Settings (`settings.json`) and observed history (`activity.json`) live in `~/Library/Application Support/dev.durlecode.repo-observatory/` and are preserved across updates.
+> Settings (`settings.json`) and observed history (`activity.json`) live in `~/Library/Application Support/dev.durlecode.repo-observatory/` on macOS and `%APPDATA%\dev.durlecode.repo-observatory\` on Windows, and are preserved across updates (including when switching between the Windows portable ZIP and installer).
 
 ## Build From Source & Trust
 
 ### Prerequisites
 
-- macOS 13.3 or later, tested on Apple Silicon;
-- Xcode Command Line Tools;
+- **macOS:** macOS 13.3+ (Apple Silicon), Xcode Command Line Tools;
+- **Windows:** Windows 10/11 x64, WebView2 runtime (preinstalled on Windows 11), Visual Studio C++ Build Tools;
 - Rust stable (`rustc`, `cargo`);
 - Node.js `^22.12.0` or `>=24`, and pnpm 10;
-- Git available in `PATH`.
+- Git available in `PATH` (or Git for Windows).
 
 ### Build
 

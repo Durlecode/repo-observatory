@@ -4,21 +4,21 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 
 ## Principles
 
-- **Native first.** macOS Tauri v2 app. No local HTTP server, no port, no network exposure, no telemetry.
+- **Native first.** macOS & Windows Tauri v2 app. No local HTTP server, no port, no network exposure, no telemetry.
 - **Read-only by default.** No Git write operation. Any future write would require an explicit scope and a separate security review.
 - **Honest observation.** Missing, stale, or unobserved data stays explicitly unknown. Activity describes an observed Git state change, never an author, commit, or completed work; the local mtime estimate remains separate.
-- **Clear boundary.** Rust owns Git, FSEvents, activity, settings, and macOS lifecycle; React owns screen state, filters, and rendering. The IPC contract is explicit and camelCase.
+- **Clear boundary.** Rust owns Git, native file watching (FSEvents / `ReadDirectoryChangesW`), activity, settings, and OS lifecycle; React owns screen state, filters, and rendering. The IPC contract is explicit and camelCase.
 
 ## Current capability
 
 ### Desktop and discovery
 
-- Tauri v2 app `Repo Observatory` (`v0.3.0`), identifier `dev.durlecode.repo-observatory`, custom macOS window (`titleBarStyle: Overlay`, native title-bar drag), minimum 680 × 460, `minimumSystemVersion` 13.3.
-- Bounded discovery: depth 12, 100 repositories, 100 top-level non-Git folders, 800 visited directories, 500 entries per directory, concurrency 6, symlinks not followed, dependency and artifact folders ignored.
-- Persisted optional root, with a first-run default of `$HOME/Projects` when it exists, plus a recent roots switcher (`recentRoots`, capped at 5) in the title bar. Clearing the root does not touch files.
+- Tauri v2 app `Repo Observatory`, identifier `dev.durlecode.repo-observatory`, custom macOS overlay window (`titleBarStyle: Overlay`, `minimumSystemVersion` 13.3) and standard Windows decorated window (`tauri.windows.conf.json`, NSIS `currentUser` + portable ZIP), minimum 680 × 460.
+- Bounded discovery: depth 12, 300 repositories, 100 top-level non-Git folders, 800 visited directories, 500 entries per directory, concurrency 6, symlinks not followed, dependency and artifact folders ignored.
+- Persisted optional root, with a first-run default of `$HOME/Projects` / `%USERPROFILE%\Projects` when it exists, plus a recent roots switcher (`recentRoots`, capped at 5) in the title bar. Clearing the root does not touch files.
 - Repository summaries with branch or detached label, upstream, ahead/behind, index/worktree/untracked/conflict counters, last fetch, hygiene, warnings, `agent/*` detection, linked worktrees, nested-path disambiguation, and pins.
-- Generic read-only local agent detection (`claude`, `codex`, `opencode`, `aider`, `omp`) via macOS `libproc`/`KERN_PROCARGS2` (no shell, no transcript reads, argv head wiped after parsing), merged with optional Tern `omp` telemetry across both Git repositories and unversioned top-level folders.
-- Bounded FSEvents watcher with artifact filtering, `.git/objects/pack` burst suppression, ~350 ms debounce, targeted reinspection, and rediscovery on `.git` add/remove.
+- Generic read-only local agent detection (`claude`, `codex`, `opencode`, `aider`, `omp`) via macOS `libproc`/`KERN_PROCARGS2` and Windows x64 Win32/PEB (`CurrentDirectory` + bounded `CommandLine` head; no shell, no transcript or environment reads, temporary buffers wiped after parsing), merged with optional Tern `omp` telemetry on macOS across both Git repositories and unversioned top-level folders.
+- Bounded native watcher (FSEvents on macOS, `ReadDirectoryChangesW` on Windows) with artifact filtering, `.git/objects/pack` burst suppression, ~350 ms debounce, targeted reinspection, and rediscovery on `.git` add/remove.
 
 ### Radar and inspector
 
@@ -35,8 +35,8 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - Unstaged (including conflicts), staged, untracked, and `ref...HEAD` compare modes; unified and side-by-side views with Git line numbers; explicit "working copy vs. ours (`--ours`)" conflict label; binary and truncation reporting.
 - Observed activity fields `firstObservedAt`, `lastObservedAt`, and `lastChangedAt`, with strict revision and fingerprint semantics. No retroactive attribution.
 - Local mtime estimate from currently diffed paths, capped at 1000 examined entries, marked partial for exclusions or ignored future dates, and never persisted as activity.
-- Atomic, bounded persistence in `~/Library/Application Support/dev.durlecode.repo-observatory/`: 500 repositories / 512 KiB for activity; `0600` settings and history.
-- Light/dark/system theme, optional menu-bar icon, window-close hides, Dock reopen, and clean `Cmd+Q` lifecycle.
+- Atomic, bounded persistence in `~/Library/Application Support/dev.durlecode.repo-observatory/` (macOS) or `%APPDATA%\dev.durlecode.repo-observatory\` (Windows): 500 repositories / 512 KiB for activity; `0600` settings and history on Unix.
+- Light/dark/system theme, optional menu-bar / system-tray icon, hide-to-tray behavior, and clean quit lifecycle.
 
 ### Read-only security
 
@@ -67,9 +67,10 @@ All three v0.2 milestones are implemented while preserving every read-only, offl
 
 ## Planned beyond v0.3
 
+- Cross-platform **white-label submodule visibility** (read-only `.gitmodules` inspection and intra-workspace correlation with root repositories) and **outside-root / prunable worktree** hygiene signals.
 - Linux build support for the headless CLI and stdio MCP server (`repo-observatory-cli`).
 
-*(Automated GitHub Releases packaging with `.dmg`, CLI tarball, `SHA256SUMS.txt`, and Build Provenance Attestations via `.github/workflows/release.yml`, plus Homebrew distribution via `Durlecode/homebrew-tap`, are now live.)*
+*(Native Windows x64 parity — desktop app, headless CLI, MCP server, Win32/PEB local agent detection, NSIS `currentUser` installer + portable ZIP, and unified multi-OS GitHub Releases with `SHA256SUMS.txt` and Build Provenance Attestations — is now part of the shared trunk alongside macOS Apple Silicon and `Durlecode/homebrew-tap`.)*
 
 ## Open follow-ups
 

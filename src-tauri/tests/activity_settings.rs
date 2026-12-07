@@ -388,7 +388,11 @@ fn settings_sanitize_and_cap_recent_roots_and_parse_v02_patch_fields() {
 
     // SettingsPatch parses radarSort, preferredEditor, and playbookTarget and rejects invalid enums.
     use repo_observatory::contracts::PlaybookTarget;
+    #[cfg(target_os = "macos")]
     assert_eq!(loaded.playbook_target, PlaybookTarget::Tern);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(loaded.playbook_target, PlaybookTarget::Clipboard);
+    assert_eq!(loaded.playbook_target, PlaybookTarget::default());
     let patch: SettingsPatch = serde_json::from_str(
         r#"{"radarSort":"recent","preferredEditor":"zed","playbookTarget":"clipboard"}"#,
     )
