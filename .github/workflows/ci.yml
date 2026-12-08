@@ -82,7 +82,7 @@ jobs:
             const lines = require("fs").readFileSync("/tmp/mcp-out.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
             if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses");
             const tools = lines[1].result.tools.map((t) => t.name);
-            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+            if (tools.length !== 6) throw new Error("Expected 6 MCP tools, got " + tools.length);
           '
 
   verify-windows:
@@ -178,7 +178,7 @@ jobs:
             const lines = out.trim().split(/\r?\n/).map((line) => JSON.parse(line));
             if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses, got " + lines.length);
             const tools = lines[1].result.tools.map((t) => t.name);
-            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+            if (tools.length !== 6) throw new Error("Expected 6 MCP tools, got " + tools.length);
           ' $cli
 
       - name: Stage Windows NSIS installer and portable ZIP
@@ -263,5 +263,5 @@ jobs:
               lines = [json.loads(line) for line in fh if line.strip()]
           assert len(lines) == 2, f"Expected 2 JSON-RPC responses, got {len(lines)}"
           tools = [t["name"] for t in lines[1]["result"]["tools"]]
-          assert len(tools) == 5, f"Expected 5 MCP tools, got {len(tools)}"
+          assert len(tools) == 6, f"Expected 6 MCP tools, got {len(tools)}"
           '

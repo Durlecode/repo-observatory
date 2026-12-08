@@ -13,6 +13,7 @@ import {
   ClipboardCopyIcon,
   Code2Icon,
   FolderOpenIcon,
+  LayersIcon,
   SearchIcon,
   SquareTerminalIcon,
   StarIcon,
@@ -31,10 +32,12 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   PLAYBOOKS,
   WORKSPACE_PLAYBOOKS,
+  groupAlignCustomPrompt,
   playbookPromptMarkdown,
   playbookTargetShortLabel,
   preferredPlaybookOrder,
   workspacePlaybookPromptMarkdown,
+  type ActiveGroupPlaybookContext,
   type PlaybookDefinition,
 } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
@@ -45,6 +48,7 @@ import type {
   NonGitFolder,
   PlaybookId,
   PlaybookTarget,
+  RepoGroup,
   RepositorySummary,
 } from "@/lib/contracts";
 import { nestedRepositoryParent, repositoryRelativePath } from "@/lib/format";
@@ -54,10 +58,15 @@ import { cn } from "@/lib/utils";
 
 type UtilityKind = "copy" | "pin" | "editor" | "finder" | "terminal";
 
+type GroupPaletteAction =
+  | { action: "select"; groupId: string | null; label: string; meta?: string }
+  | { action: "manage"; label: string; meta?: string };
+
 type PaletteItem =
   | { kind: "repository"; repository: RepositorySummary; key: string }
   | { kind: "playbook"; playbook: PlaybookDefinition; key: string }
   | { kind: "workspace"; playbook: PlaybookDefinition; key: string }
+  | { kind: "group"; group: GroupPaletteAction; key: string }
   | { kind: "utility"; utility: UtilityKind; label: string; key: string };
 
 type Feedback = {
@@ -130,12 +139,18 @@ export function CommandPalette({
   onOpenChange,
   root,
   repositories,
+  scopedRepositories,
   nonGitFolders,
+  groups,
+  activeGroupId,
+  activeGroupContext,
   initialRepositoryId,
   pinnedRepos,
   agents,
   agentsError,
   onSelectRepository,
+  onSelectGroup,
+  onOpenGroupManager,
   onTogglePin,
   onOpenFinder,
   onOpenTerminal,
@@ -149,12 +164,18 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void;
   root: string | null;
   repositories: readonly RepositorySummary[];
+  scopedRepositories?: readonly RepositorySummary[];
   nonGitFolders: readonly NonGitFolder[];
+  groups: readonly RepoGroup[];
+  activeGroupId: string | null;
+  activeGroupContext: ActiveGroupPlaybookContext | null;
   initialRepositoryId: string | null;
   pinnedRepos: readonly string[];
   agents: ActiveAgents | null;
   agentsError: string | null;
   onSelectRepository: (id: string) => void;
+  onSelectGroup: (id: string | null) => void;
+  onOpenGroupManager: (groupId?: string | null) => void;
   onTogglePin: (id: string) => Promise<boolean>;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => Promise<boolean> | void;
@@ -242,18 +263,81 @@ export function CommandPalette({
       : [];
 
     const workspaceItems: PaletteItem[] = root
-      ? WORKSPACE_PLAYBOOKS.filter(
-          (playbook) =>
-            !needle ||
-            normalizeSearch(playbook.label).includes(needle) ||
-            normalizeSearch(playbook.description).includes(needle) ||
-            playbook.id.includes(needle),
-        ).map((playbook) => ({
-          kind: "workspace",
-          playbook,
-          key: `workspace:${playbook.id}`,
-        }))
+      ? WORKSPACE_PLAYBOOKS.map((playbook) =>
+          playbook.id === "align_workspace" && activeGroupContext
+            ? {
+                ...playbook,
+                label: `Align group: ${activeGroupContext.name}`,
+                description: `Review alignment and submodule signals for group "${activeGroupContext.name}" (${activeGroupContext.configuredRepos.length} repos).`,
+              }
+            : playbook,
+        )
+          .filter(
+            (playbook) =>
+              !needle ||
+              normalizeSearch(playbook.label).includes(needle) ||
+              normalizeSearch(playbook.description).includes(needle) ||
+              playbook.id.includes(needle),
+          )
+          .map((playbook) => ({
+            kind: "workspace",
+            playbook,
+            key: `workspace:${playbook.id}`,
+          }))
       : [];
+
+    const groupItems: PaletteItem[] = [];
+    if (root) {
+      if (activeGroupId !== null) {
+        const label = "Show all repositories";
+        if (!needle || normalizeSearch(label).includes(needle) || "group".includes(needle)) {
+          groupItems.push({
+            kind: "group",
+            group: { action: "select", groupId: null, label },
+            key: "group:all",
+          });
+        }
+      }
+      for (const group of groups) {
+        const label =
+          group.id === activeGroupId
+            ? `Group: ${group.name} (active)`
+            : `Switch to group: ${group.name}`;
+        if (
+          needle &&
+          !normalizeSearch(label).includes(needle) &&
+          !normalizeSearch(group.id).includes(needle) &&
+          !(group.note && normalizeSearch(group.note).includes(needle))
+        ) {
+          continue;
+        }
+        groupItems.push({
+          kind: "group",
+          group: {
+            action: "select",
+            groupId: group.id,
+            label,
+            meta: `${group.repos.length} · ${group.id}`,
+          },
+          key: `group:${group.id}`,
+        });
+      }
+      const manageLabel =
+        groups.length > 0
+          ? "Manage repository groups…"
+          : "Create repository group…";
+      if (
+        !needle ||
+        normalizeSearch(manageLabel).includes(needle) ||
+        "group".includes(needle)
+      ) {
+        groupItems.push({
+          kind: "group",
+          group: { action: "manage", label: manageLabel },
+          key: "group:manage",
+        });
+      }
+    }
 
     const utilityItems: PaletteItem[] = [];
     if (target) {
@@ -279,8 +363,25 @@ export function CommandPalette({
       }
     }
 
-    return [...playbookItems, ...workspaceItems, ...utilityItems, ...repoItems];
-  }, [editorLabel, pinned, playbooks, query, repositories, root, target]);
+    return [
+      ...playbookItems,
+      ...workspaceItems,
+      ...groupItems,
+      ...utilityItems,
+      ...repoItems,
+    ];
+  }, [
+    activeGroupContext,
+    activeGroupId,
+    editorLabel,
+    groups,
+    pinned,
+    playbooks,
+    query,
+    repositories,
+    root,
+    target,
+  ]);
 
   const activeItem = items[activeIndex] ?? null;
 
@@ -334,12 +435,19 @@ export function CommandPalette({
       setBusyKey(key);
       setFeedback(null);
       try {
+        const isGroupAlign =
+          isWorkspace &&
+          playbook.id === "align_workspace" &&
+          activeGroupContext !== null;
         const promptText = isWorkspace
           ? workspacePlaybookPromptMarkdown(playbook, {
               root: root!,
-              repositories,
+              repositories: isGroupAlign
+                ? (scopedRepositories ?? repositories)
+                : repositories,
               nonGitFolders,
               agents,
+              group: isGroupAlign ? activeGroupContext : null,
             })
           : playbookPromptMarkdown(playbook, target!);
         const targetPath = isWorkspace ? root! : target!.path;
@@ -390,6 +498,9 @@ export function CommandPalette({
           repositoryId: isWorkspace ? null : target!.id,
           playbook: playbook.id,
           harness: "omp",
+          ...(isGroupAlign && activeGroupContext
+            ? { customPrompt: groupAlignCustomPrompt(activeGroupContext) }
+            : {}),
         });
         if (openingRef.current === opening) {
           setFeedback({
@@ -410,6 +521,7 @@ export function CommandPalette({
       }
     },
     [
+      activeGroupContext,
       agents,
       nonGitFolders,
       onLaunchPlaybook,
@@ -417,6 +529,7 @@ export function CommandPalette({
       playbookTarget,
       repositories,
       root,
+      scopedRepositories,
       target,
     ],
   );
@@ -508,9 +621,26 @@ export function CommandPalette({
         void runPlaybook(item.playbook);
         return;
       }
+      if (item.kind === "group") {
+        if (item.group.action === "select") {
+          onSelectGroup(item.group.groupId);
+        } else {
+          onOpenGroupManager(activeGroupId);
+        }
+        closePalette();
+        return;
+      }
       void runUtility(item.utility);
     },
-    [closePalette, onSelectRepository, runPlaybook, runUtility],
+    [
+      activeGroupId,
+      closePalette,
+      onOpenGroupManager,
+      onSelectGroup,
+      onSelectRepository,
+      runPlaybook,
+      runUtility,
+    ],
   );
 
   const handleKeyDown = useCallback(
@@ -705,10 +835,14 @@ export function CommandPalette({
                 item.kind === "playbook"
                   ? "Playbooks"
                   : item.kind === "workspace"
-                    ? "Workspace"
-                    : item.kind === "utility"
-                      ? "Actions"
-                      : "Repositories";
+                    ? activeGroupContext
+                      ? "Group & Workspace"
+                      : "Workspace"
+                    : item.kind === "group"
+                      ? "Groups"
+                      : item.kind === "utility"
+                        ? "Actions"
+                        : "Repositories";
               const sectionHeader = showSectionHeader ? (
                 <div
                   role="presentation"
@@ -769,6 +903,41 @@ export function CommandPalette({
                       >
                         {branch || "no branch"}
                       </span>
+                    </button>
+                  </Fragment>
+                );
+              }
+
+              if (item.kind === "group") {
+                return (
+                  <Fragment key={item.key}>
+                    {sectionHeader}
+                    <button
+                      id={itemId}
+                      ref={(node) => setItemRef(item.key, node)}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onClick={() => activate(item)}
+                      className={cn(
+                        "flex w-full min-w-0 items-center gap-2 px-4 py-1.5 text-left outline-none",
+                        active ? "bg-accent/80" : "hover:bg-accent/40",
+                      )}
+                    >
+                      <LayersIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[12px]">
+                        {item.group.label}
+                      </span>
+                      {item.group.meta ? (
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular">
+                          {item.group.meta}
+                        </span>
+                      ) : null}
                     </button>
                   </Fragment>
                 );

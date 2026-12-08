@@ -47,10 +47,14 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 
 ### Headless CLI and MCP
 
-- `repo-observatory-cli` with `overview`, `report`, `repo`, `diff`, `agents`, and `mcp`; strict per-subcommand options, exit `2` for usage and `1` for runtime errors, human or JSON output.
+- `repo-observatory-cli` with `overview`, `report`, `repo`, `diff`, `agents`, `groups`, and `mcp`; strict per-subcommand options (including `--group` scoping on `overview`, `report`, and `agents`), exit `2` for usage and `1` for runtime errors, human or JSON output.
 - Wrapper resolution through an executable `REPO_OBSERVATORY_CLI_BIN` (a value without a slash is a file relative to the current directory, not a `PATH` lookup), then the repository release binary, with an English stderr message if neither exists.
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
-- Five read-only tools with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
+- Six read-only tools (`observatory_overview`, `observatory_alignment_report`, `observatory_repo_detail`, `observatory_repo_diff`, `observatory_active_agents`, and `observatory_list_groups`) with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
+
+## In progress for v0.7
+
+- **Repository groups (Desktop, CLI, MCP)** — ordered, multi-root repository groups stored in `settings.json` (`repoGroups`, normalized relative paths, optional 1-line note), fast-path scoped inspection without walking unrelated workspace repositories, explicit `missingRepos`/`excludedRepos` reporting, offline `GroupConsistencySummary` (branch alignment + shared/linked submodule mismatches), compact title-bar group switcher, `GroupManagerDialog` (ordering + one-click *Include linked submodules*), Inspector group membership menu, `⌘K` group switching & group-scoped *Align* playbooks, and automatic `--prerelease` detection in `.github/workflows/release.yml`.
 
 ## Shipped in v0.6
 

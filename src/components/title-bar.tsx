@@ -3,6 +3,8 @@ import {
   CheckIcon,
   ChevronDownIcon,
   FolderOpenIcon,
+  LayersIcon,
+  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   Settings2Icon,
@@ -28,13 +30,15 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { LiveStatus } from "@/hooks/use-observatory";
-import type { WatcherStatus } from "@/lib/contracts";
+import type { RepoGroup, WatcherStatus } from "@/lib/contracts";
 import { abbreviateRoot, formatShortcut, IS_MACOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
 export interface TitleBarProps {
   root: string | null;
   recentRoots: readonly string[];
+  groups: readonly RepoGroup[];
+  activeGroupId: string | null;
   busy: boolean;
   settingsBusy: boolean;
   canRefresh: boolean;
@@ -45,6 +49,8 @@ export interface TitleBarProps {
   cursorId: string | null;
   searchRef: RefObject<HTMLInputElement | null>;
   onSelectRecentRoot: (nextRoot: string) => void;
+  onSelectGroup: (id: string | null) => void;
+  onOpenGroupManager: (groupId?: string | null) => void;
   onChooseRoot: () => void;
   onClearRoot: () => void;
   onQueryChange: (value: string) => void;
@@ -57,6 +63,8 @@ export interface TitleBarProps {
 export function TitleBar({
   root,
   recentRoots,
+  groups,
+  activeGroupId,
   busy,
   settingsBusy,
   canRefresh,
@@ -67,6 +75,8 @@ export function TitleBar({
   cursorId,
   searchRef,
   onSelectRecentRoot,
+  onSelectGroup,
+  onOpenGroupManager,
   onChooseRoot,
   onClearRoot,
   onQueryChange,
@@ -76,6 +86,9 @@ export function TitleBar({
   onOpenSettings,
 }: TitleBarProps) {
   const rootLabel = root ? abbreviateRoot(root) : "Choose a root…";
+  const activeGroup = activeGroupId
+    ? (groups.find((group) => group.id === activeGroupId) ?? null)
+    : null;
 
   return (
     <header
@@ -91,7 +104,7 @@ export function TitleBar({
             <button
               type="button"
               title={root ?? "Choose the projects root"}
-              className="flex h-7 min-w-0 max-w-60 items-center gap-1.5 rounded-md border border-transparent px-1.5 text-muted-foreground transition-colors outline-none hover:border-border/60 hover:bg-accent/50 hover:text-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40"
+              className="flex h-7 min-w-0 max-w-44 items-center gap-1.5 rounded-md border border-transparent px-1.5 text-muted-foreground transition-colors outline-none hover:border-border/60 hover:bg-accent/50 hover:text-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40 sm:max-w-56"
             >
               <FolderOpenIcon aria-hidden className="size-3.5 shrink-0" />
               <span className="truncate font-mono text-[11px]">
@@ -149,10 +162,105 @@ export function TitleBar({
           </DropdownMenuContent>
         </DropdownMenu>
         <WatcherLiveDot status={liveStatus} watcher={watcher} />
+        {root !== null ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Filter by repository group"
+                title={
+                  activeGroup
+                    ? `Group: ${activeGroup.name} (--group ${activeGroup.id})`
+                    : "Repository groups"
+                }
+                className={cn(
+                  "flex h-7 min-w-0 max-w-36 items-center gap-1 rounded-md border px-1.5 text-[11px] transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40",
+                  activeGroup
+                    ? "border-foreground/25 bg-accent/80 text-foreground"
+                    : "border-transparent text-muted-foreground hover:border-border/60 hover:bg-accent/50 hover:text-foreground",
+                )}
+              >
+                <LayersIcon aria-hidden className="size-3 shrink-0" />
+                {activeGroup ? (
+                  <>
+                    <span className="truncate font-medium">
+                      {activeGroup.name}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] opacity-70 tabular">
+                      {activeGroup.repos.length}
+                    </span>
+                  </>
+                ) : groups.length > 0 ? (
+                  <span className="hidden truncate min-[760px]:inline">
+                    Groups
+                  </span>
+                ) : null}
+                <ChevronDownIcon
+                  aria-hidden
+                  className="size-3 shrink-0 opacity-50"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-60">
+              <DropdownMenuLabel>Repository groups</DropdownMenuLabel>
+              <DropdownMenuItem
+                onSelect={() => onSelectGroup(null)}
+                className="gap-2 text-xs"
+              >
+                <CheckIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3 shrink-0",
+                    activeGroupId === null ? "opacity-100" : "opacity-0",
+                  )}
+                />
+                <span className="flex-1">All repositories</span>
+              </DropdownMenuItem>
+              {groups.length > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  {groups.map((group) => {
+                    const selected = activeGroupId === group.id;
+                    return (
+                      <DropdownMenuItem
+                        key={group.id}
+                        title={group.note ?? `--group ${group.id}`}
+                        onSelect={() => onSelectGroup(group.id)}
+                        className="gap-2 text-xs"
+                      >
+                        <CheckIcon
+                          aria-hidden
+                          className={cn(
+                            "size-3 shrink-0",
+                            selected ? "opacity-100" : "opacity-0",
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {group.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular">
+                          {group.repos.length}
+                        </span>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              ) : null}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={settingsBusy}
+                onSelect={() => onOpenGroupManager(activeGroupId)}
+              >
+                <PlusIcon aria-hidden />
+                {groups.length > 0 ? "Manage groups…" : "New group…"}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
       </div>
 
       <div className="ml-auto flex min-w-0 items-center justify-end gap-1">
-        <div className="relative w-44 min-w-0 sm:w-64">
+        <div className="relative w-36 min-w-0 sm:w-56">
           <SearchIcon
             aria-hidden
             className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"

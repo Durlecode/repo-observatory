@@ -211,6 +211,8 @@ jobs:
 
       - name: Smoke test Windows CLI and MCP stdio handshake
         shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           $cli = Join-Path $PWD "src-tauri\target\release\repo-observatory-cli.exe"
@@ -222,6 +224,9 @@ jobs:
 
           node -e '
             const { execFileSync } = require("child_process");
+            const versionMatch = /^(\d+)\.(\d+)\.\d+/.exec(process.env.VERSION || "");
+            if (!versionMatch) throw new Error("Unparseable release version: " + process.env.VERSION);
+            const expectedTools = (Number(versionMatch[1]) > 0 || Number(versionMatch[2]) >= 7) ? 6 : 5;
             const input = [
               JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "release-win", version: "1.0" } } }),
               JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
@@ -230,7 +235,7 @@ jobs:
             const lines = out.trim().split(/\r?\n/).map((line) => JSON.parse(line));
             if (lines.length !== 2) throw new Error("Expected 2 JSON-RPC responses, got " + lines.length);
             const tools = lines[1].result.tools.map((t) => t.name);
-            if (tools.length !== 5) throw new Error("Expected 5 MCP tools, got " + tools.length);
+            if (tools.length !== expectedTools) throw new Error("Expected " + expectedTools + " MCP tools, got " + tools.length);
           ' $cli
 
       - name: Package Windows installer, portable ZIP, and CLI ZIP
@@ -305,6 +310,8 @@ jobs:
         run: cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
 
       - name: Smoke test Linux CLI and MCP stdio handshake
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           CLI="$PWD/src-tauri/target/release/repo-observatory-cli"
@@ -314,10 +321,16 @@ jobs:
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             | "$CLI" mcp > /tmp/mcp-out.jsonl
           python3 -c '
-          import json
+          import json, os, re
           with open("/tmp/mcp-out.jsonl", "r", encoding="utf-8") as fh:
               lines = [json.loads(line) for line in fh if line.strip()]
-          assert len(lines) == 2 and len(lines[1]["result"]["tools"]) == 5
+          version = os.environ["VERSION"]
+          match = re.match(r"^(\d+)\.(\d+)\.\d+", version)
+          assert match, f"Unparseable release version: {version}"
+          expected = 6 if (int(match.group(1)), int(match.group(2))) >= (0, 7) else 5
+          assert len(lines) == 2, f"Expected 2 JSON-RPC responses, got {len(lines)}"
+          tools = lines[1]["result"]["tools"]
+          assert len(tools) == expected, f"Expected {expected} MCP tools, got {len(tools)}"
           '
 
       - name: Package Linux CLI tarball
@@ -419,8 +432,13 @@ jobs:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
           else
+            PRERELEASE_FLAG=()
+            if [[ "$TAG" == *-* ]]; then
+              PRERELEASE_FLAG=(--prerelease)
+            fi
             gh release create "$TAG" "${ASSETS[@]}" \
               --repo "$REPO" \
               --title "Repo Observatory $TAG" \
-              --generate-notes
+              --generate-notes \
+              ${PRERELEASE_FLAG[@]+"${PRERELEASE_FLAG[@]}"}
           fi

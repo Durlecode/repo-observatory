@@ -7,6 +7,30 @@ use common::Fixture;
 use repo_observatory::contracts::SubmoduleState;
 use repo_observatory::query::{format_repo, format_report, QueryContext};
 use repo_observatory::{git, metadata};
+use serde_json::json;
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn write_group_settings(data_dir: &Path, group_id: &str, root: &Path, repos: &[&str]) {
+    fs::create_dir_all(data_dir).unwrap();
+    let settings = json!({
+        "root": path_string(root),
+        "repoGroups": [{
+            "id": group_id,
+            "name": group_id,
+            "root": path_string(root),
+            "repos": repos,
+        }],
+        "excludedFolders": [],
+    });
+    fs::write(
+        data_dir.join("settings.json"),
+        serde_json::to_vec_pretty(&settings).unwrap(),
+    )
+    .unwrap();
+}
 
 fn git_with_file_protocol(cwd: &Path, args: &[&str]) {
     let mut full = vec!["-c", "protocol.file.allow=always"];
@@ -120,7 +144,7 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
     assert_eq!(detail_dirty.repository.submodules.dirty, 1);
     assert_eq!(detail_dirty.repository.submodules.uninitialized, 1);
 
-    let report_dirty = ctx.report(false).await.unwrap();
+    let report_dirty = ctx.alignment_report(false, None).await.unwrap();
     assert_eq!(report_dirty.counts.dirty_submodules, 1);
     assert_eq!(report_dirty.counts.drifted_submodules, 0);
     assert_eq!(report_dirty.counts.uninitialized_submodules, 1);
@@ -155,10 +179,181 @@ async fn white_label_submodules_correlate_with_root_repo_and_track_states() {
     assert_eq!(detail_drifted.repository.submodules.drifted, 1);
     assert_eq!(detail_drifted.repository.submodules.dirty, 0);
 
-    let report_drifted = ctx.report(false).await.unwrap();
+    let report_drifted = ctx.alignment_report(false, None).await.unwrap();
     assert_eq!(report_drifted.counts.dirty_submodules, 0);
     assert_eq!(report_drifted.counts.drifted_submodules, 1);
     assert_eq!(report_drifted.counts.uninitialized_submodules, 1);
+}
+
+fn commit_manual_submodules(repo: &Path, gitmodules: &str, links: &[(&str, &str)]) {
+    common::write(&repo.join(".gitmodules"), gitmodules);
+    common::git(repo, &["add", ".gitmodules"]);
+    for (path, oid) in links {
+        let cacheinfo = format!("160000,{oid},{path}");
+        common::git(repo, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
+    }
+    common::git(repo, &["commit", "-q", "-m", "manual submodule links"]);
+}
+
+#[tokio::test]
+async fn unlinked_shared_submodule_mismatch_hides_origin_keys_and_respects_case() {
+    let fixture = Fixture::new();
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let remotes = tempfile::TempDir::new().unwrap();
+    let remotes_root = repo_observatory::platform::canonicalize_path(remotes.path()).unwrap();
+    let private_tree = remotes_root.join("private-tree");
+    fs::create_dir_all(&private_tree).unwrap();
+
+    let seeds = common::init_repo(&remotes_root, "seeds");
+    common::write(&seeds.join("seed.txt"), "one\n");
+    let first = common::commit(&seeds, "first");
+    common::write(&seeds.join("seed.txt"), "two\n");
+    let second = common::commit(&seeds, "second");
+
+    let project_a = common::init_repo(&fixture.root, "project-a");
+    common::write(&project_a.join("README.md"), "# a\n");
+    common::commit(&project_a, "a");
+    let private_origin_a = path_string(&private_tree.join("project-a.git"));
+    common::git(&project_a, &["remote", "add", "origin", &private_origin_a]);
+    let project_b = common::init_repo(&fixture.root, "project-b");
+    common::write(&project_b.join("README.md"), "# b\n");
+    common::commit(&project_b, "b");
+    let private_origin_b = path_string(&private_tree.join("project-b.git"));
+    common::git(&project_b, &["remote", "add", "origin", &private_origin_b]);
+    let project_c = common::init_repo(&fixture.root, "project-c");
+    common::write(&project_c.join("README.md"), "# c\n");
+    common::commit(&project_c, "c");
+
+    let shared_modules = "\
+[submodule \"core\"]
+\tpath = libs/core
+\turl = https://gitlab.example.com/sentinel-private-marker/Shared-Core.git
+[submodule \"private-local\"]
+\tpath = libs/private-local
+\turl = ../local-private-core.git
+";
+    commit_manual_submodules(
+        &project_a,
+        shared_modules,
+        &[("libs/core", &first), ("libs/private-local", &first)],
+    );
+    commit_manual_submodules(
+        &project_b,
+        shared_modules,
+        &[("libs/core", &second), ("libs/private-local", &second)],
+    );
+    // Same repository path with different case: a distinct origin key, not a third consumer.
+    commit_manual_submodules(
+        &project_c,
+        "\
+[submodule \"core\"]
+\tpath = libs/core
+\turl = https://gitlab.example.com/sentinel-private-marker/shared-core.git
+",
+        &[("libs/core", &second)],
+    );
+
+    write_group_settings(
+        data_dir.path(),
+        "unlinked",
+        &fixture.root,
+        &["project-a", "project-b", "project-c"],
+    );
+    let ctx = QueryContext::load(Some(data_dir.path()), Some(&fixture.root)).unwrap();
+    let report = ctx.alignment_report(false, Some("unlinked")).await.unwrap();
+    let consistency = report.group.as_ref().unwrap().consistency.as_ref().unwrap();
+    let mut mismatches: Vec<_> = consistency.shared_submodule_mismatches.iter().collect();
+    mismatches.sort_by(|left, right| left.submodule_key.cmp(&right.submodule_key));
+    assert_eq!(mismatches.len(), 2);
+
+    let core = mismatches
+        .iter()
+        .find(|mismatch| mismatch.submodule_key == "core")
+        .expect("generic HTTPS mismatch");
+    assert!(core.commits_diverge_between_consumers);
+    assert_eq!(core.consumers.len(), 2);
+    assert!(core.linked_repository_id.is_none());
+
+    let local = mismatches
+        .iter()
+        .find(|mismatch| mismatch.submodule_key == "private-local")
+        .expect("relative local mismatch");
+    assert_eq!(local.consumers.len(), 2);
+
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("sentinel-private-marker"));
+    assert!(!json.contains("gitlab.example.com"));
+    assert!(!json.contains(path_string(&remotes_root).as_str()));
+    assert!(!json.contains("local-private-core"));
+}
+
+#[tokio::test]
+async fn uninitialized_and_initialized_same_pin_diverge() {
+    let fixture = Fixture::new();
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let remotes = tempfile::TempDir::new().unwrap();
+    let remotes_root = repo_observatory::platform::canonicalize_path(remotes.path()).unwrap();
+
+    let shared_bare = remotes_root.join("shared-core.git");
+    let project_a_bare = remotes_root.join("project-a.git");
+    let project_b_bare = remotes_root.join("project-b.git");
+    for bare in [&shared_bare, &project_a_bare, &project_b_bare] {
+        fs::create_dir_all(bare).unwrap();
+        common::git(bare, &["init", "--bare", "-b", "main"]);
+    }
+    let shared_url = path_string(&shared_bare);
+
+    let shared = common::init_repo(&fixture.root, "shared-core");
+    common::write(&shared.join("README.md"), "# shared\n");
+    common::commit(&shared, "shared");
+    common::git(&shared, &["remote", "add", "origin", &shared_url]);
+    common::git(&shared, &["push", "-u", "origin", "main"]);
+    let pinned = common::git(&shared, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+
+    for (name, bare) in [
+        ("project-a", &project_a_bare),
+        ("project-b", &project_b_bare),
+    ] {
+        let project = common::init_repo(&fixture.root, name);
+        common::write(&project.join("README.md"), &format!("# {name}\n"));
+        common::commit(&project, name);
+        common::git(&project, &["remote", "add", "origin", &path_string(bare)]);
+        git_with_file_protocol(
+            &project,
+            &["submodule", "add", "../shared-core.git", "libs/core"],
+        );
+        common::commit(&project, "add core");
+        assert_eq!(
+            common::git(&project, &["rev-parse", "HEAD:libs/core"]).trim(),
+            pinned.as_str()
+        );
+    }
+    // Uninitialized: the gitlink pin remains, but the linked working tree is absent.
+    fs::remove_dir_all(fixture.root.join("project-b").join("libs/core")).unwrap();
+
+    write_group_settings(
+        data_dir.path(),
+        "shared",
+        &fixture.root,
+        &["project-a", "project-b", "shared-core"],
+    );
+    let ctx = QueryContext::load(Some(data_dir.path()), Some(&fixture.root)).unwrap();
+    let report = ctx.alignment_report(false, Some("shared")).await.unwrap();
+    let consistency = report.group.as_ref().unwrap().consistency.as_ref().unwrap();
+    assert_eq!(consistency.shared_submodule_mismatches.len(), 1);
+    let mismatch = &consistency.shared_submodule_mismatches[0];
+    assert!(mismatch.commits_diverge_between_consumers);
+    assert!(!mismatch.differs_from_linked_head);
+    assert!(mismatch
+        .consumers
+        .iter()
+        .any(|consumer| consumer.state == SubmoduleState::Uninitialized));
+    assert!(mismatch
+        .consumers
+        .iter()
+        .any(|consumer| consumer.state == SubmoduleState::Clean));
 }
 
 #[tokio::test]
@@ -230,7 +425,7 @@ async fn worktrees_flag_outside_root_and_prunable_entries_in_engine_and_report()
     // Verify AlignmentReport counts and Markdown output.
     let data_dir = tempfile::TempDir::new().unwrap();
     let ctx = QueryContext::load(Some(data_dir.path()), Some(&fixture.root)).unwrap();
-    let report = ctx.report(false).await.unwrap();
+    let report = ctx.alignment_report(false, None).await.unwrap();
     assert_eq!(report.counts.outside_root_worktrees, 1);
     assert_eq!(report.counts.prunable_worktrees, 1);
 

@@ -39,6 +39,8 @@ The headless binary is the same read-only engine without Tauri or AppKit:
 
 ```bash
 ./bin/repo-observatory-cli report --root /private/tmp/repo-observatory-demo --no-agents
+./bin/repo-observatory-cli groups --json
+./bin/repo-observatory-cli report --group core --json
 ```
 
 A realistic excerpt from the seeded demo workspace (11 entries: ten repositories including a shared white-label submodule root plus one linked worktree). The report highlights findings; use `overview` to list all 11 entries. Counts overlap, so they do not sum to 11:
@@ -97,11 +99,14 @@ Claude Code (`.mcp.json` or `claude mcp add`), OpenCode (`opencode.json`), omp, 
 
 | Tool | Parameters | Result |
 | --- | --- | --- |
-| `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted workspace overview and non-Git top-level folders |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches, dirty/drifted/uninitialized submodules, and outside-root/prunable worktrees), and unversioned folders |
+| `observatory_overview` | `root?`, `filter?`, `query?`, `group?`, `includeAgents?` | Filtered, sorted workspace overview and non-Git top-level folders, optionally restricted to a configured group |
+| `observatory_alignment_report` | `root?`, `group?`, `includeAgents?` | Counts, prioritized alignment/hygiene lists (including stale/merged branches, dirty/drifted/uninitialized submodules, and outside-root/prunable worktrees), and unversioned folders, optionally restricted to a configured group |
 | `observatory_repo_detail` | `repository` required, `root?` | Repository summary, files, local branches, submodules (with white-label root links), references, and bounded commit preview |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
+| `observatory_active_agents` | `root?`, `group?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders, optionally restricted to a configured group |
+| `observatory_list_groups` | `root?` | Raw configured repository groups for the root (`id`, `name`, `root`, `repos`, `note`) plus load warnings; reads settings only and runs no Git |
+
+Repository groups are declared in `settings.json` as `repoGroups`, each with `id`, `name`, `root`, `repos` (ordered repository paths relative to that root, always with `/` separators; empty means no members), and an optional `note`. Settings cap this at 50 groups and 100 repository paths per group, with `id` 1–64 characters (`[a-z0-9][a-z0-9_-]*`), unique `name` up to 80 characters, optional `note` up to 240 characters, and an absolute `root`; several groups may share a root. `group` accepts an ID or unique name: the raw value is limited to 128 Unicode characters, any control character rejects it before trimming, and the trimmed value must be non-empty. An unknown group returns a fixed sanitized error that never echoes the submitted value. A scoped result keeps the normal shape and adds a `group` object with the resolved scope, including repositories that are configured but missing or excluded. The `groups` command and `observatory_list_groups` return only the stored definitions plus load warnings; they never classify members or compute shared-submodule consistency, which appear only in a group-scoped `overview`, `report`, or `agents` result. Root and group `root` values are absolute paths in the platform's native form. Groups whose root is unavailable remain stored without being deleted or rewritten, so they reappear when the volume mounts; read-only queries never prune them. If the configured workspace root itself is unavailable, the query reports a warning instead of dropping groups.
 
 Every tool is read-only, reloads settings and activity only for a call, and returns a fresh snapshot. stdout carries one JSON-RPC 2.0 response per line; diagnostics go to stderr. No HTTP transport, no network, and no Git writes.
 
@@ -112,6 +117,7 @@ Once connected, you can query your entire local workspace directly from chat wit
 - **Workspace hygiene audit:** *"Run an alignment report across all my repos and prioritize what needs attention (conflicts, legacy `master`, behind upstream, detached HEAD, missing `AGENTS.md`)."*
 - **Active work & agent branches:** *"Which repositories currently have uncommitted changes, open `agent/*` branches, or linked worktrees?"*
 - **Cross-repo diff review:** *"Inspect the unstaged diff in `pulse-web` (or compare `ledger-core` against `origin/main`) and flag anything risky before I commit."*
+- **Group audit:** *"List my repository groups, then run the alignment report and active agents for the `core` group only."*
 - **Safe realignment plan:** *"List every repo still on `master` or behind `origin/main`, and propose a step-by-step cleanup plan without modifying anything until I approve."*
 
 ## Recommended agent conventions

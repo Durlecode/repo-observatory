@@ -245,6 +245,20 @@ export type InstalledEditor = {
 
 export type PlaybookTarget = "tern" | "clipboard" | "terminal";
 
+/** A named repository group rooted at its own local workspace folder. */
+export type RepoGroup = {
+  /** Stable lowercase id, at most 64 characters. */
+  id: string;
+  /** Trimmed display name, at most 80 characters and case-insensitively unique. */
+  name: string;
+  /** Absolute local workspace root in native platform format. */
+  root: string;
+  /** Ordered repository paths relative to `root`; empty means no members. */
+  repos: string[];
+  /** Optional trimmed note, at most 240 characters. */
+  note?: string;
+};
+
 export type Settings = {
   root: string | null;
   showTrayIcon: boolean;
@@ -259,6 +273,8 @@ export type Settings = {
   excludedFolders: string[];
   /** Stable repository ids (20 lowercase hex), at most 100, in priority order. */
   pinnedRepos: string[];
+  /** Configured multi-root repository groups, at most 50. */
+  repoGroups: RepoGroup[];
 };
 
 export type SettingsPatch = Partial<Omit<Settings, "recentRoots">>;

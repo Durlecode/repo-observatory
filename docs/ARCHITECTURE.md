@@ -173,6 +173,8 @@ The **Branches** tab (also reachable by clicking the branch badge in the inspect
 - scan **excluded folders** (including one-click exclusion of unversioned top-level folders detected in the root);
 - **pinned repository** count.
 
+Repository groups are configuration only in this release (no desktop UI): `repoGroups` in `settings.json` holds objects with `id`, `name`, `root`, `repos`, and optional `note`, and only the CLI/MCP `overview`, `report`, `agents`, and `groups` read it. Limits are 50 groups, 100 repository paths per group, `id` 1–64 characters (`[a-z0-9][a-z0-9_-]*`), unique `name` up to 80 characters per root, optional `note` up to 240 characters, and an absolute `root` up to 4096 characters; several groups may share a root, configured repository paths always use `/` separators, and an empty `repos` list has no members. A group whose `root` is unreachable stays in `settings.json` and is never removed or rewritten, so it reappears when the volume mounts; if the workspace root itself is unavailable, the query reports a warning instead of dropping groups. The read-only query path never prunes or truncates the stored list. Group references passed to the CLI/MCP are validated on the raw value: at most 128 Unicode characters, no control characters anywhere, and non-empty after trimming. Listing groups reads settings only, runs no Git, and returns native absolute roots.
+
 Exclusions are edited one per line — a bare name recognized anywhere, or a relative path under the root, with Unicode accepted — and saved only on explicit action. Failure keeps the draft; success relaunches the Rust scan and fetches the authoritative snapshot. Settings writes are serialized by the frontend: an accepted patch is neither lost nor reclassified as failed because another write started, and an accepted snapshot remains authoritative for the root, including `null`. A change to exclusions triggers an authoritative scan; the frontend also fetches the revision-ordered snapshot rather than relying only on event order. Exclusion-save errors are attached to that attempt, and the previous banner is cleared after success.
 
 Pin order is priority order, capped at 100 stable 20-hex identifiers.
@@ -285,23 +287,28 @@ An invalid or unset override falls back to the repository release binary. If nei
 
 | Command | Options |
 | --- | --- |
-| `overview` | `--root DIR`, `--data-dir DIR`, `--filter all\|dirty\|align\|agents\|conflicts`, `--query TEXT`, `--no-agents`, `--json` |
-| `report` | `--root DIR`, `--data-dir DIR`, `--no-agents`, `--json` |
+| `overview` | `--root DIR`, `--data-dir DIR`, `--filter all\|dirty\|align\|agents\|conflicts`, `--query TEXT`, `--group GROUP`, `--no-agents`, `--json` |
+| `report` | `--root DIR`, `--data-dir DIR`, `--group GROUP`, `--no-agents`, `--json` |
 | `repo <repository>` | `--root DIR`, `--data-dir DIR`, `--json` |
 | `diff <repository>` | `--mode unstaged\|staged\|untracked\|compare`, `--file PATH`, `--ref REFERENCE`, `--root DIR`, `--data-dir DIR`, `--json` |
-| `agents` | `--root DIR`, `--data-dir DIR`, `--json` |
+| `agents` | `--root DIR`, `--data-dir DIR`, `--group GROUP`, `--json` |
+| `groups` | `--root DIR`, `--data-dir DIR`, `--json` |
 | `mcp` | `--data-dir DIR` |
 
 - `-h`/`--help` prints help (global or per subcommand); `-V`/`--version` prints the version.
 - Options are strict per subcommand: any extra option or positional argument prints a message on **stderr**, a short help, and exit code `2`. A runtime error returns `1`.
 - `--mode compare` requires `--ref`; `--ref` is rejected with any other mode.
+- `--group` restricts `overview`, `report`, and `agents` to a group from `settings.json`. The raw value is limited to 128 Unicode characters and any control character rejects it before trimming; the trimmed value must be non-empty, and it resolves by ID or unique name. An unknown group fails with a sanitized error that never echoes the supplied value.
+- `groups` lists the raw configured groups for the active root (`id`, `name`, `root`, ordered `repos`, optional `note`) plus load warnings. It reads settings only, runs no Git, and works offline. It does not classify members: `configuredRepos`, `missingRepos`, `excludedRepos`, and shared-submodule consistency exist only on the `group` scope returned by a `--group`-scoped `overview`, `report`, or `agents` call. Root values use the platform's native path form.
 - In human output, `diff` writes the raw patch to **stdout** and `[Binary diff omitted]` / `[Diff truncated]` notices to **stderr**, without altering the patch. `--json` returns `{ patch, binary, truncated }`.
 
 Examples:
 
 ```bash
+./bin/repo-observatory-cli groups --json
+./bin/repo-observatory-cli report --group core --json
 ./bin/repo-observatory-cli report --json
-./bin/repo-observatory-cli overview --filter dirty --no-agents
+./bin/repo-observatory-cli overview --filter dirty --group core --no-agents
 ./bin/repo-observatory-cli diff my-repo --mode compare --ref origin/main --json
 ./bin/repo-observatory-cli mcp
 ```
@@ -337,11 +344,14 @@ In `mcp` mode, **stdout is reserved** for one JSON-RPC 2.0 response per line; al
 
 | Tool | Parameters | Result |
 | --- | --- | --- |
-| `observatory_overview` | `root?`, `filter?`, `query?`, `includeAgents?` | Filtered, sorted overview |
-| `observatory_alignment_report` | `root?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`, `dirtySubmodules`, `driftedSubmodules`, `uninitializedSubmodules`, `outsideRootWorktrees`, `prunableWorktrees`), prioritized lists (including `staleBranches`, `submoduleIssues`), and unversioned folders |
+| `observatory_overview` | `root?`, `filter?`, `query?`, `group?`, `includeAgents?` | Filtered, sorted overview, optionally scoped to a configured group |
+| `observatory_alignment_report` | `root?`, `group?`, `includeAgents?` | Alignment/hygiene counts (including `mergedBranches`, `goneBranches`, `dirtySubmodules`, `driftedSubmodules`, `uninitializedSubmodules`, `outsideRootWorktrees`, `prunableWorktrees`), prioritized lists (including `staleBranches`, `submoduleIssues`), and unversioned folders, optionally scoped to a configured group |
 | `observatory_repo_detail` | `repository` required, `root?` | Summary, files, local branches (`branches`, `branchesBaseRef`, `branchesTruncated`), submodules (`submodules`, `submodulesTruncated` with intra-workspace links), references, and bounded commit preview for a repository |
 | `observatory_repo_diff` | `repository` required, `mode?`, `filePath?`, `compareRef?`, `root?` | `{ patch, binary, truncated }` |
-| `observatory_active_agents` | `root?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders |
+| `observatory_active_agents` | `root?`, `group?` | Live local agents (Tern `omp` on macOS + read-only `libproc` / Win32 PEB / Linux `/proc` `claude`/`codex`/`opencode`/`aider`/`omp`) across repos and unversioned folders, optionally scoped to a configured group |
+| `observatory_list_groups` | `root?` | Raw configured groups for the root (`id`, `name`, `root`, `repos`, `note`) plus load warnings; reads settings only and runs no Git |
+
+`group` accepts a group ID or unique name from the `repoGroups` array in `settings.json`. The raw value is limited to 128 Unicode characters and any control character rejects it before trimming; the trimmed value must be non-empty. A scoped snapshot keeps its normal shape and adds `group` with the resolved `GroupScope`, including configured, missing, and excluded repositories and shared-submodule consistency. `observatory_list_groups` returns only the stored definitions and warnings, never that classification. Unknown groups produce `isError: true` with a fixed sanitized message that never echoes the supplied name. Groups whose root is unreachable remain stored and are never deleted or rewritten; a workspace whose stored root is unavailable reports a warning instead of dropping its groups.
 
 Each tool declares `additionalProperties: false`, `required` fields where needed, string bounds, property descriptions, and enumerations in its `inputSchema`, with the exact annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Unknown arguments, `null`, wrong types, out-of-bounds values, out-of-enumeration values, and an unknown tool produce `-32602`. A successful call returns `content: [{ type: "text", text: <JSON> }]`, `structuredContent` with **the same object**, and `isError: false`. A business error (repository missing or ambiguous, invalid reference, impossible diff) returns `isError: true` with the engine's sanitized and bounded error message, without leaking raw arguments.
 

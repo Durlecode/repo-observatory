@@ -16,6 +16,7 @@ import {
   GitForkIcon,
   LayersIcon,
   PackageIcon,
+  PlusIcon,
   RefreshCwIcon,
   Rows3Icon,
   SquareTerminalIcon,
@@ -29,6 +30,14 @@ import { StatusDot } from "@/components/status-dot";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyDescription,
@@ -68,7 +77,9 @@ import type {
   ActiveAgentSession,
   DiffMode,
   DiffResult,
+  RepoGroup,
   RepositoryDetail,
+  RepositorySummary,
 } from "@/lib/contracts";
 import { summarizeDiffFiles, type DiffView } from "@/lib/diff";
 import {
@@ -77,9 +88,11 @@ import {
   formatRelativeTime,
   nestedRepositoryParent,
   pluralize,
+  repositoryRelativePath,
   unstagedWithoutConflicts,
   visibleLineDelta,
 } from "@/lib/format";
+import { groupContainsRepo, normalizeGroupRepoPath } from "@/lib/groups";
 import { cn } from "@/lib/utils";
 
 const MODES: readonly { value: DiffMode; label: string }[] = [
@@ -203,7 +216,12 @@ export function RepositoryView({
   agentSessions,
   pinned,
   pinDisabled = false,
+  groups = [],
+  allRepositories = [],
+  groupsDisabled = false,
   onTogglePin,
+  onToggleGroupMembership,
+  onCreateGroupWithRepos,
   onOpenPalette,
   onFocusAgentSession,
   onSelectRepository,
@@ -236,7 +254,15 @@ export function RepositoryView({
   agentSessions: readonly ActiveAgentSession[];
   pinned: boolean;
   pinDisabled?: boolean;
+  groups?: readonly RepoGroup[];
+  allRepositories?: readonly RepositorySummary[];
+  groupsDisabled?: boolean;
   onTogglePin: (id: string) => Promise<boolean>;
+  onToggleGroupMembership?: (
+    groupId: string,
+    relativePath: string,
+  ) => Promise<boolean>;
+  onCreateGroupWithRepos?: (repos: string[]) => void;
   onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
   onFocusAgentSession: (blockId: number) => void;
   onSelectRepository?: (id: string) => void;
@@ -471,6 +497,112 @@ export function RepositoryView({
             >
               <StarIcon className={pinned ? "fill-current text-warning" : undefined} />
             </Button>
+            {root && onToggleGroupMembership && onCreateGroupWithRepos ? (() => {
+              const repoRelPath = normalizeGroupRepoPath(
+                repositoryRelativePath(root, repository.path, repository.name),
+              );
+              const memberGroupCount = groups.filter((group) =>
+                groupContainsRepo(group, repoRelPath),
+              ).length;
+              const linkedSubmoduleRelPaths = Array.from(
+                new Set(
+                  (detail.submodules ?? [])
+                    .map((sub) =>
+                      sub.linkedRepositoryId
+                        ? allRepositories.find(
+                            (candidate) => candidate.id === sub.linkedRepositoryId,
+                          )
+                        : undefined,
+                    )
+                    .filter((candidate): candidate is RepositorySummary =>
+                      candidate !== undefined && candidate.id !== repository.id,
+                    )
+                    .map((candidate) =>
+                      normalizeGroupRepoPath(
+                        repositoryRelativePath(root, candidate.path, candidate.name),
+                      ),
+                    ),
+                ),
+              );
+              return (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={groupsDisabled}
+                      title="Repository groups"
+                    >
+                      <LayersIcon data-icon="inline-start" />
+                      {memberGroupCount > 0 ? (
+                        <span className="font-mono text-[10px] tabular">
+                          {memberGroupCount}
+                        </span>
+                      ) : null}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-60">
+                    <DropdownMenuLabel>Groups</DropdownMenuLabel>
+                    {groups.length === 0 ? (
+                      <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                        No groups yet for this workspace.
+                      </div>
+                    ) : (
+                      groups.map((group) => {
+                        const member = groupContainsRepo(group, repoRelPath);
+                        return (
+                          <DropdownMenuItem
+                            key={group.id}
+                            disabled={groupsDisabled}
+                            onSelect={() => {
+                              void onToggleGroupMembership(group.id, repoRelPath);
+                            }}
+                            className="gap-2 text-xs"
+                          >
+                            <CheckIcon
+                              aria-hidden
+                              className={cn(
+                                "size-3 shrink-0",
+                                member ? "opacity-100" : "opacity-0",
+                              )}
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {group.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular">
+                              {group.repos.length}
+                            </span>
+                          </DropdownMenuItem>
+                        );
+                      })
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => onCreateGroupWithRepos([repoRelPath])}
+                      className="text-xs"
+                    >
+                      <PlusIcon aria-hidden />
+                      New group with this repo…
+                    </DropdownMenuItem>
+                    {linkedSubmoduleRelPaths.length > 0 ? (
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          onCreateGroupWithRepos([
+                            ...linkedSubmoduleRelPaths,
+                            repoRelPath,
+                          ])
+                        }
+                        className="text-xs"
+                      >
+                        <PackageIcon aria-hidden />
+                        New group with linked submodules…
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              );
+            })() : null}
             <Button
               type="button"
               size="xs"

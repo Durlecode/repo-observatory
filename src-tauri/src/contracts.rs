@@ -359,6 +359,93 @@ impl Default for PlaybookTarget {
     }
 }
 
+/// A named repository group rooted at its own local workspace folder. `repos` is the ordered
+/// explicit member list of repository paths relative to `root`; an empty list has no members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoGroup {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSubmoduleConsumer {
+    pub repository_id: String,
+    pub repository_name: String,
+    pub relative_path: String,
+    pub submodule_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_out_commit: Option<String>,
+    pub state: SubmoduleState,
+    #[serde(default)]
+    pub behind_linked_head: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSubmoduleMismatch {
+    pub submodule_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repository_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repository_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_head_commit: Option<String>,
+    #[serde(default)]
+    pub commits_diverge_between_consumers: bool,
+    #[serde(default)]
+    pub differs_from_linked_head: bool,
+    #[serde(default)]
+    pub consumers: Vec<GroupSubmoduleConsumer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupConsistencySummary {
+    #[serde(default)]
+    pub distinct_branches: Vec<String>,
+    #[serde(default)]
+    pub branches_aligned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_submodule_mismatches: Vec<SharedSubmoduleMismatch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupScope {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub configured_repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<GroupConsistencySummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsList {
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<RepoGroup>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -372,6 +459,8 @@ pub struct Settings {
     pub recent_roots: Vec<String>,
     pub excluded_folders: Vec<String>,
     pub pinned_repos: Vec<String>,
+    #[serde(default)]
+    pub repo_groups: Vec<RepoGroup>,
 }
 
 impl Default for Settings {
@@ -387,6 +476,7 @@ impl Default for Settings {
             recent_roots: Vec::new(),
             excluded_folders: Vec::new(),
             pinned_repos: Vec::new(),
+            repo_groups: Vec::new(),
         }
     }
 }
@@ -406,6 +496,8 @@ pub struct SettingsPatch {
     pub excluded_folders: Option<Vec<String>>,
     #[serde(default)]
     pub pinned_repos: Option<Vec<String>>,
+    #[serde(default)]
+    pub repo_groups: Option<Vec<RepoGroup>>,
 }
 
 /// Distinguishes an absent field (outer None) from an explicit JSON null (Some(None)).

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -967,6 +967,8 @@ pub struct Inspection {
     pub summary: RepositorySummary,
     pub files: Vec<FileChange>,
     pub branches: BranchInspection,
+    /// Full same-pass submodule inspection, including workspace-group correlations.
+    pub submodules: crate::submodules::SubmoduleInspection,
 }
 
 struct FileComputation {
@@ -1108,10 +1110,30 @@ pub async fn inspect_repository(
     inspect_observed_repository(repo, metadata, status).await
 }
 
+/// Group-scoped inspection: submodule correlation uses the catalog shared by every member, so
+/// origins are indexed once and each linked HEAD is resolved at most once.
+pub async fn inspect_repository_with_catalog(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    catalog: Option<Arc<crate::submodules::WorkspaceSubmoduleCatalog>>,
+) -> Result<Inspection, AppError> {
+    let status = read_status(repo, metadata).await?;
+    inspect_observed_repository_with_catalog(repo, metadata, status, catalog.as_deref()).await
+}
+
 pub(crate) async fn inspect_observed_repository(
     repo: &Path,
     metadata: Option<&GitMetadata>,
     status: RawStatus,
+) -> Result<Inspection, AppError> {
+    inspect_observed_repository_with_catalog(repo, metadata, status, None).await
+}
+
+async fn inspect_observed_repository_with_catalog(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    status: RawStatus,
+    catalog: Option<&crate::submodules::WorkspaceSubmoduleCatalog>,
 ) -> Result<Inspection, AppError> {
     let (staged_stats, unstaged_stats, last_fetch, worktrees, branch_refs) = tokio::join!(
         read_numstat(repo, metadata, true),
@@ -1167,7 +1189,10 @@ pub(crate) async fn inspect_observed_repository(
         has_agents_doc: has_agents_doc(repo),
     };
 
-    let submodule_summary = crate::submodules::inspect_submodule_summary(repo, metadata).await;
+    let submodule_inspection =
+        crate::submodules::inspect_submodules(repo, metadata, catalog).await;
+    let submodule_summary =
+        crate::submodules::summarize_submodules(&submodule_inspection.submodules);
 
     let summary = RepositorySummary {
         id: repository_id(repo),
@@ -1200,6 +1225,7 @@ pub(crate) async fn inspect_observed_repository(
         summary,
         files: computation.files,
         branches: branch_inspection,
+        submodules: submodule_inspection,
     })
 }
 
@@ -2029,11 +2055,22 @@ pub(crate) async fn assemble_repository_detail(
     let upstream = summary.upstream.clone();
     let ahead = summary.ahead;
     let behind = summary.behind;
+    let catalog = if crate::submodules::count_submodules(repo) > 0 {
+        metadata.and_then(|meta| {
+            crate::submodules::WorkspaceSubmoduleCatalog::new(
+                workspace_repos,
+                meta.workspace_root.clone(),
+            )
+            .map(Arc::new)
+        })
+    } else {
+        None
+    };
 
     let (refs_result, (commits, commit_warnings), submodule_inspection) = tokio::join!(
         repository_refs(repo, metadata),
         repository_commits(repo, metadata, upstream.as_deref(), ahead, behind),
-        crate::submodules::inspect_submodules(repo, metadata, workspace_repos),
+        crate::submodules::inspect_submodules(repo, metadata, catalog.as_deref()),
     );
     let (refs, truncated) = refs_result?;
     if truncated {

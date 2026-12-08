@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use repo_observatory::contracts::{
-    ActivityThreshold, FileChange, RepositorySummary, Settings, Theme, WatcherStatus,
+    ActivityThreshold, FileChange, RepoGroup, RepositorySummary, Settings, Theme, WatcherStatus,
     WorkspaceSnapshot, WorktreeInfo,
 };
 use repo_observatory::git;
@@ -94,6 +94,13 @@ fn settings_and_watcher_status_match_frontend_contract() {
         theme: Theme::System,
         excluded_folders: vec!["node_modules".to_string()],
         pinned_repos: vec!["0123456789abcdef0123".to_string()],
+        repo_groups: vec![RepoGroup {
+            id: "core".to_string(),
+            name: "Core".to_string(),
+            root: "/tmp/core".to_string(),
+            repos: vec!["repo-one".to_string()],
+            note: None,
+        }],
         ..Settings::default()
     };
     let value = serde_json::to_value(settings).unwrap();
@@ -110,6 +117,15 @@ fn settings_and_watcher_status_match_frontend_contract() {
     assert_eq!(value["root"], Value::Null);
     assert_eq!(value["excludedFolders"], json!(["node_modules"]));
     assert_eq!(value["pinnedRepos"], json!(["0123456789abcdef0123"]));
+    assert_eq!(
+        value["repoGroups"],
+        json!([{
+            "id": "core",
+            "name": "Core",
+            "root": "/tmp/core",
+            "repos": ["repo-one"]
+        }])
+    );
 
     let status = WatcherStatus::default();
     let value = serde_json::to_value(status).unwrap();

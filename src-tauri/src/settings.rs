@@ -9,7 +9,7 @@ use crate::git;
 use crate::metadata;
 
 const SETTINGS_FILE: &str = "settings.json";
-const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 const MAX_PINNED_REPOS: usize = 100;
 pub const MAX_RECENT_ROOTS: usize = 5;
 
@@ -21,6 +21,8 @@ const INVALID_EXCLUSIONS_WARNING: &str =
     "Stored excluded folders were sanitized; invalid or duplicate entries were removed";
 const INVALID_PINS_WARNING: &str =
     "Stored pinned repositories were sanitized; invalid or duplicate entries were removed";
+const INVALID_GROUPS_WARNING: &str =
+    "Stored repository groups were sanitized; invalid or duplicate entries were removed";
 const PIN_LIMIT: &str = "Too many pinned repositories";
 const PIN_INVALID: &str = "Pinned repository ids are invalid";
 
@@ -108,7 +110,15 @@ impl SettingsStore {
                 return (Settings::default(), warnings);
             }
         };
-        let mut settings = match serde_json::from_str::<Settings>(&text) {
+        let mut raw = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) => value,
+            Err(_) => {
+                warnings.push(DEFAULT_WARNING.to_string());
+                return (Settings::default(), warnings);
+            }
+        };
+        let malformed_groups = crate::groups::sanitize_raw_repo_groups(&mut raw);
+        let mut settings = match serde_json::from_value::<Settings>(raw) {
             Ok(settings) => settings,
             Err(_) => {
                 warnings.push(DEFAULT_WARNING.to_string());
@@ -146,12 +156,23 @@ impl SettingsStore {
             settings.pinned_repos = pins;
             warnings.push(INVALID_PINS_WARNING.to_string());
         }
+        let (groups, groups_changed) = crate::groups::sanitize_repo_groups(&settings.repo_groups);
+        settings.repo_groups = groups;
+        if malformed_groups || groups_changed {
+            warnings.push(INVALID_GROUPS_WARNING.to_string());
+        }
         (settings, warnings)
     }
 
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
         let mut payload = serde_json::to_string(settings).map_err(io::Error::other)?;
         payload.push('\n');
+        if payload.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "settings exceed the stored size limit",
+            ));
+        }
         write_atomic(&self.directory, &self.file, payload.as_bytes())
     }
 }

@@ -122,6 +122,8 @@ export function SettingsDialog({
   onExcludeFolder,
   onChooseRoot,
   onClearRoot,
+  groupsCount = 0,
+  onOpenGroupManager,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -136,6 +138,8 @@ export function SettingsDialog({
   onExcludeFolder: (folderName: string) => Promise<boolean>;
   onChooseRoot: () => Promise<boolean>;
   onClearRoot: () => Promise<boolean>;
+  groupsCount?: number;
+  onOpenGroupManager?: () => void;
 }) {
   const trayId = useId();
   const exclusionsId = useId();
@@ -584,6 +588,46 @@ export function SettingsDialog({
                       );
                     })}
                   </ul>
+                </div>
+              ) : null}
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <LayersIcon
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                  Repository groups
+                </span>
+                <span className="ml-auto font-mono text-[10px] text-muted-foreground tabular">
+                  {pluralize(groupsCount, "group", "groups")}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Group related repositories (such as a shared submodule and its
+                consumers) in release order for the radar, CLI{" "}
+                <span className="font-mono text-[10.5px]">--group</span>, and
+                MCP agents.
+              </p>
+              {onOpenGroupManager ? (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !settings.root}
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenGroupManager();
+                    }}
+                  >
+                    <LayersIcon data-icon="inline-start" />
+                    Manage groups…
+                  </Button>
                 </div>
               ) : null}
             </section>

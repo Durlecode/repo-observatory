@@ -191,12 +191,42 @@ function formatCappedList(label: string, items: readonly string[]): string | nul
   return `- ${label} (${items.length}): ${shown}${more}`;
 }
 
+export type ActiveGroupPlaybookContext = {
+  id: string;
+  name: string;
+  note?: string;
+  configuredRepos: readonly string[];
+  missingRepos: readonly string[];
+  distinctBranches: readonly string[];
+  branchesAligned: boolean;
+};
+
 export type WorkspacePlaybookContext = {
   root: string;
   repositories: readonly RepositorySummary[];
   nonGitFolders: readonly NonGitFolder[];
   agents: ActiveAgents | null;
+  group?: ActiveGroupPlaybookContext | null;
 };
+
+/** Compact single-paragraph instruction passed as `customPrompt` when launching Tern on an active group. */
+export function groupAlignCustomPrompt(
+  group: ActiveGroupPlaybookContext,
+): string {
+  const parts = [
+    `Scope strictly to repository group "${escapeMarkdown(group.name)}" (id: ${escapeMarkdown(group.id)}).`,
+    `Use observatory_alignment_report(group: "${escapeMarkdown(group.id)}") or repo-observatory-cli report --group ${escapeMarkdown(group.id)} --json to inspect configured order, branches, and shared submodule consistency.`,
+  ];
+  if (group.note) {
+    parts.push(`Group note: ${escapeMarkdown(group.note)}.`);
+  }
+  if (group.missingRepos.length > 0) {
+    parts.push(
+      `Missing configured members (${group.missingRepos.length}): ${group.missingRepos.slice(0, 6).map(escapeMarkdown).join(", ")}.`,
+    );
+  }
+  return parts.join(" ");
+}
 
 /**
  * Universal Markdown brief for workspace-scoped playbooks (`align_workspace`,
@@ -207,8 +237,40 @@ export function workspacePlaybookPromptMarkdown(
   playbook: PlaybookDefinition,
   context: WorkspacePlaybookContext,
 ): string {
-  const { root, repositories, nonGitFolders, agents } = context;
+  const { root, repositories, nonGitFolders, agents, group } = context;
+  const scopedGroup = playbook.id === "align_workspace" ? (group ?? null) : null;
   const summaryLines: string[] = [`- Workspace root: ${escapeMarkdown(root)}`];
+
+  if (scopedGroup) {
+    summaryLines.push(
+      `- Group: ${escapeMarkdown(scopedGroup.name)} (id: ${escapeMarkdown(scopedGroup.id)})`,
+    );
+    if (scopedGroup.note) {
+      summaryLines.push(`- Group note: ${escapeMarkdown(scopedGroup.note)}`);
+    }
+    const orderLine = formatCappedList(
+      "Configured order",
+      scopedGroup.configuredRepos,
+    );
+    if (orderLine) {
+      summaryLines.push(orderLine);
+    }
+    const missingLine = formatCappedList(
+      "Missing configured repositories",
+      scopedGroup.missingRepos,
+    );
+    if (missingLine) {
+      summaryLines.push(missingLine);
+    }
+    if (scopedGroup.distinctBranches.length > 0) {
+      const status = scopedGroup.branchesAligned ? "aligned" : "diverged";
+      summaryLines.push(
+        `- Branches (${status}): ${scopedGroup.distinctBranches.map(escapeMarkdown).join(", ")}`,
+      );
+    } else if (!scopedGroup.branchesAligned && repositories.length > 0) {
+      summaryLines.push("- Branches: not aligned (detached HEAD or read error)");
+    }
+  }
 
   if (playbook.id === "align_workspace") {
     const conflicts: string[] = [];
@@ -295,8 +357,14 @@ export function workspacePlaybookPromptMarkdown(
       }
     }
 
-    const activeRepoSessions = agents?.sessions.length ?? 0;
-    const unversionedSessions = agents?.unversionedSessions ?? [];
+    const repoIds = new Set(repositories.map((repository) => repository.id));
+    const activeRepoSessions = scopedGroup
+      ? (agents?.sessions.filter((session) => repoIds.has(session.repositoryId))
+          .length ?? 0)
+      : (agents?.sessions.length ?? 0);
+    const unversionedSessions = scopedGroup
+      ? []
+      : (agents?.unversionedSessions ?? []);
     const unversionedAgentList = unversionedSessions.map(
       (session) => `${session.folderName} (${session.harness})`,
     );
@@ -304,9 +372,11 @@ export function workspacePlaybookPromptMarkdown(
     summaryLines.push(
       `- Repositories: ${repositories.length} (modified ${dirty.length}, agent branches ${agentBranches}, linked worktrees ${linkedWorktrees}, active agent sessions ${activeRepoSessions})`,
     );
-    summaryLines.push(
-      `- Unversioned top-level folders: ${nonGitFolders.length} (with live agents: ${unversionedSessions.length})`,
-    );
+    if (!scopedGroup) {
+      summaryLines.push(
+        `- Unversioned top-level folders: ${nonGitFolders.length} (with live agents: ${unversionedSessions.length})`,
+      );
+    }
     for (const line of [
       formatCappedList("Conflicts or errors", conflicts),
       formatCappedList("Legacy master", legacyMaster),
@@ -338,11 +408,19 @@ export function workspacePlaybookPromptMarkdown(
     summaryLines.push(folderLine ?? "- Unversioned top-level folders: none");
   }
 
+  const title = scopedGroup
+    ? `Align group: ${escapeMarkdown(scopedGroup.name)}`
+    : playbook.label;
+  const objective = scopedGroup
+    ? `Inspect and align ONLY the repositories in group "${escapeMarkdown(scopedGroup.name)}" (id: ${escapeMarkdown(scopedGroup.id)}) in their configured order, checking branch alignment, submodule pointers, and hygiene before proposing any command. Use observatory_alignment_report(group: "${escapeMarkdown(scopedGroup.id)}") if the Repo Observatory MCP server is connected.`
+    : playbook.objective;
+  const summaryHeading = scopedGroup ? "## Group summary" : "## Workspace summary";
+
   return [
-    `# Playbook brief — ${playbook.label}`,
+    `# Playbook brief — ${title}`,
     "",
     "## Objective",
-    playbook.objective,
+    objective,
     "",
     "## Constraints",
     "- Start with inspection and planning only: do not modify any file, branch, or remote state.",
@@ -353,7 +431,7 @@ export function workspacePlaybookPromptMarkdown(
     "## Validation",
     playbook.validation,
     "",
-    "## Workspace summary",
+    summaryHeading,
     ...summaryLines,
     "",
     "Context generated locally by Repo Observatory. No file contents, diff, secret, or agent session is included.",

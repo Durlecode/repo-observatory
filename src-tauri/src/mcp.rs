@@ -7,6 +7,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use crate::contracts::DiffMode;
 use crate::error::AppError;
 use crate::git::DiffRequest;
+use crate::groups;
 use crate::query::{OverviewFilter, QueryContext};
 
 /// Hard cap for one newline-delimited JSON-RPC message. Longer lines are discarded up to the next
@@ -401,10 +402,12 @@ enum ToolCall {
         root: Option<String>,
         filter: OverviewFilter,
         query: Option<String>,
+        group: Option<String>,
         include_agents: bool,
     },
     AlignmentReport {
         root: Option<String>,
+        group: Option<String>,
         include_agents: bool,
     },
     RepoDetail {
@@ -420,13 +423,20 @@ enum ToolCall {
     },
     ActiveAgents {
         root: Option<String>,
+        group: Option<String>,
+    },
+    ListGroups {
+        root: Option<String>,
     },
 }
 
 fn parse_tool_call(name: &str, arguments: Map<String, Value>) -> Result<ToolCall, RpcError> {
     match name {
         "observatory_overview" => {
-            validate_allowed(&arguments, &["root", "filter", "query", "includeAgents"])?;
+            validate_allowed(
+                &arguments,
+                &["root", "filter", "query", "group", "includeAgents"],
+            )?;
             let root = optional_string(&arguments, "root", MAX_PATH_CHARS, false)?;
             let filter = match optional_string(&arguments, "filter", 32, false)? {
                 None => OverviewFilter::All,
@@ -440,20 +450,24 @@ fn parse_tool_call(name: &str, arguments: Map<String, Value>) -> Result<ToolCall
                 },
             };
             let query = optional_string(&arguments, "query", MAX_QUERY_CHARS, true)?;
+            let group = optional_group(&arguments)?;
             let include_agents = optional_bool(&arguments, "includeAgents")?.unwrap_or(true);
             Ok(ToolCall::Overview {
                 root,
                 filter,
                 query,
+                group,
                 include_agents,
             })
         }
         "observatory_alignment_report" => {
-            validate_allowed(&arguments, &["root", "includeAgents"])?;
+            validate_allowed(&arguments, &["root", "group", "includeAgents"])?;
             let root = optional_string(&arguments, "root", MAX_PATH_CHARS, false)?;
+            let group = optional_group(&arguments)?;
             let include_agents = optional_bool(&arguments, "includeAgents")?.unwrap_or(true);
             Ok(ToolCall::AlignmentReport {
                 root,
+                group,
                 include_agents,
             })
         }
@@ -499,9 +513,15 @@ fn parse_tool_call(name: &str, arguments: Map<String, Value>) -> Result<ToolCall
             })
         }
         "observatory_active_agents" => {
+            validate_allowed(&arguments, &["root", "group"])?;
+            let root = optional_string(&arguments, "root", MAX_PATH_CHARS, false)?;
+            let group = optional_group(&arguments)?;
+            Ok(ToolCall::ActiveAgents { root, group })
+        }
+        "observatory_list_groups" => {
             validate_allowed(&arguments, &["root"])?;
             let root = optional_string(&arguments, "root", MAX_PATH_CHARS, false)?;
-            Ok(ToolCall::ActiveAgents { root })
+            Ok(ToolCall::ListGroups { root })
         }
         _ => Err(RpcError::invalid_params("Unknown tool")),
     }
@@ -556,6 +576,20 @@ fn optional_bool(
     }
 }
 
+/// Group references are validated on the raw value by the shared settings helper: at most 128
+/// characters, no control characters, and non-empty after trimming. Unknown names reach the query
+/// engine, which returns a sanitized domain error.
+fn optional_group(arguments: &Map<String, Value>) -> Result<Option<String>, RpcError> {
+    match arguments.get("group") {
+        None => Ok(None),
+        Some(Value::String(value)) => match groups::parse_group_reference(value) {
+            Some(trimmed) => Ok(Some(trimmed.to_string())),
+            None => Err(RpcError::invalid_params("Parameter value out of bounds")),
+        },
+        Some(_) => Err(RpcError::invalid_params("Invalid parameter type")),
+    }
+}
+
 fn invalid_enum() -> RpcError {
     RpcError::invalid_params("Invalid enum value")
 }
@@ -566,33 +600,28 @@ async fn execute_tool(data_dir: Option<&Path>, call: ToolCall) -> Result<Value, 
             root,
             filter,
             query,
+            group,
             include_agents,
         } => {
-            let context = QueryContext::load(
-                data_dir,
-                root.as_deref().map(|value| Path::new(value)),
-            )?;
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
             let overview = context
-                .overview(filter, query.as_deref(), include_agents)
+                .overview(filter, query.as_deref(), include_agents, group.as_deref())
                 .await?;
             to_value(&overview)
         }
         ToolCall::AlignmentReport {
             root,
+            group,
             include_agents,
         } => {
-            let context = QueryContext::load(
-                data_dir,
-                root.as_deref().map(|value| Path::new(value)),
-            )?;
-            let report = context.report(include_agents).await?;
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
+            let report = context
+                .alignment_report(include_agents, group.as_deref())
+                .await?;
             to_value(&report)
         }
         ToolCall::RepoDetail { root, repository } => {
-            let context = QueryContext::load(
-                data_dir,
-                root.as_deref().map(|value| Path::new(value)),
-            )?;
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
             let detail = context.repo(&repository).await?;
             to_value(&detail)
         }
@@ -603,10 +632,7 @@ async fn execute_tool(data_dir: Option<&Path>, call: ToolCall) -> Result<Value, 
             path,
             reference,
         } => {
-            let context = QueryContext::load(
-                data_dir,
-                root.as_deref().map(|value| Path::new(value)),
-            )?;
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
             let diff = context
                 .diff(
                     &repository,
@@ -619,13 +645,14 @@ async fn execute_tool(data_dir: Option<&Path>, call: ToolCall) -> Result<Value, 
                 .await?;
             to_value(&diff)
         }
-        ToolCall::ActiveAgents { root } => {
-            let context = QueryContext::load(
-                data_dir,
-                root.as_deref().map(|value| Path::new(value)),
-            )?;
-            let agents = context.agents().await?;
+        ToolCall::ActiveAgents { root, group } => {
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
+            let agents = context.active_agents(group.as_deref()).await?;
             to_value(&agents)
+        }
+        ToolCall::ListGroups { root } => {
+            let context = QueryContext::load(data_dir, root.as_deref().map(|value| Path::new(value)))?;
+            to_value(&context.list_groups())
         }
     }
 }
@@ -679,6 +706,7 @@ fn tools() -> Value {
                         "description": "Filter by all, dirty, align, agents, or conflicts."
                     },
                     "query": {"type": "string", "maxLength": MAX_QUERY_CHARS, "description": "Search text over repository name, ID, path, branch, and upstream."},
+                    "group": {"type": "string", "minLength": 1, "maxLength": groups::MAX_GROUP_REFERENCE_CHARS, "description": "Configured repository group name or ID; scopes the snapshot to its repositories."},
                     "includeAgents": {"type": "boolean", "description": "Include live local coding agent sessions (Tern/omp and local processes) when available."}
                 }
             },
@@ -693,6 +721,7 @@ fn tools() -> Value {
                 "additionalProperties": false,
                 "properties": {
                     "root": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS, "description": "Absolute workspace path; defaults to the configured root when omitted."},
+                    "group": {"type": "string", "minLength": 1, "maxLength": groups::MAX_GROUP_REFERENCE_CHARS, "description": "Configured repository group name or ID; scopes the report to its repositories."},
                     "includeAgents": {"type": "boolean", "description": "Include live local coding agent sessions (Tern/omp and local processes) when available."}
                 }
             },
@@ -739,6 +768,20 @@ fn tools() -> Value {
             "name": "observatory_active_agents",
             "title": "Active agents",
             "description": "Live local coding agent sessions (Tern/omp and local claude, codex, opencode, aider, omp processes) observed read-only by cwd, without access to session contents.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "root": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS, "description": "Absolute workspace path; defaults to the configured root when omitted."},
+                    "group": {"type": "string", "minLength": 1, "maxLength": groups::MAX_GROUP_REFERENCE_CHARS, "description": "Configured repository group name or ID; scopes sessions to its repositories."},
+                }
+            },
+            "annotations": annotations()
+        },
+        {
+            "name": "observatory_list_groups",
+            "title": "Repository groups",
+            "description": "Read-only local inventory of configured repository groups for the workspace root: id, name, root, ordered repository paths, and note. Reads settings and runs no Git.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
