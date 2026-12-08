@@ -57,12 +57,22 @@ import {
   reviewStateMeta,
 } from "../src/lib/remote";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
+import {
+  buildChangedStatusIndex,
+  filterTreeEntries,
+  formatByteSize,
+  joinNativeRepoPath,
+  splitPreviewLines,
+} from "../src/lib/tree";
 import type {
   ActiveAgentSession,
+  DirectoryListing,
+  FileChange,
   RepoRemoteSnapshot,
   RepositoryActivity,
   RepositoryHygiene,
   RepositorySummary,
+  TreeEntry,
   UnversionedAgentSession,
   WorktreeInfo,
 } from "../src/lib/contracts";
@@ -1491,4 +1501,67 @@ test("remoteRadarSignals emits discrete factual signals with provenance and stay
   assert.equal(reviewStateMeta("unknown"), null);
   assert.equal(fetchStatusMeta("skippedLocked").label, "skipped (locked)");
   assert.equal(hostStatusMeta("authMissing").label, "auth missing");
+});
+
+test("tree helpers format sizes, join native paths, index changed files, split lines, and filter loaded nodes", () => {
+  assert.equal(formatByteSize(undefined), "—");
+  assert.equal(formatByteSize(0), "0 B");
+  assert.equal(formatByteSize(512), "512 B");
+  assert.equal(formatByteSize(1536), "1.5 KB");
+  assert.equal(formatByteSize(12 * 1024), "12 KB");
+  assert.equal(formatByteSize(2.5 * 1024 * 1024), "2.5 MB");
+
+  assert.equal(
+    joinNativeRepoPath("/workspace/app/", "src/main.ts"),
+    "/workspace/app/src/main.ts",
+  );
+  assert.equal(
+    joinNativeRepoPath("C:\\Work\\App\\", "src/components/view.tsx"),
+    "C:\\Work\\App\\src\\components\\view.tsx",
+  );
+
+  assert.deepEqual(splitPreviewLines(""), []);
+  assert.deepEqual(splitPreviewLines("one\ntwo\n"), ["one", "two"]);
+  assert.deepEqual(splitPreviewLines("one\r\ntwo"), ["one", "two"]);
+
+  const changes: FileChange[] = [
+    {
+      path: "src/components/tree-viewer.tsx",
+      status: "M",
+      staged: false,
+      unstaged: true,
+      untracked: false,
+      conflicted: false,
+      additions: 10,
+      deletions: 2,
+    },
+  ];
+  const index = buildChangedStatusIndex(changes);
+  assert.equal(index.byPath.get("src/components/tree-viewer.tsx")?.status, "M");
+  assert.equal(index.dirtyDirs.has("src"), true);
+  assert.equal(index.dirtyDirs.has("src/components"), true);
+  assert.equal(index.dirtyDirs.has("docs"), false);
+
+  const rootEntries: TreeEntry[] = [
+    { name: "docs", path: "docs", kind: "dir" },
+    { name: "src", path: "src", kind: "dir" },
+    { name: "README.md", path: "README.md", kind: "file", sizeBytes: 120 },
+  ];
+  const listings: Record<string, DirectoryListing> = {
+    src: {
+      path: "src",
+      truncated: false,
+      entries: [
+        { name: "tree.ts", path: "src/tree.ts", kind: "file", sizeBytes: 400 },
+      ],
+    },
+  };
+  assert.deepEqual(
+    filterTreeEntries(rootEntries, "tree", listings).map((entry) => entry.path),
+    ["src"],
+  );
+  assert.deepEqual(
+    filterTreeEntries(rootEntries, "", listings).map((entry) => entry.path),
+    ["docs", "src", "README.md"],
+  );
 });

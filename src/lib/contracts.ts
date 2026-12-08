@@ -224,6 +224,35 @@ export type DiffResult = {
   truncated: boolean;
 };
 
+export type TreeEntryKind = "dir" | "file" | "symlink";
+
+export type TreeEntry = {
+  name: string;
+  /** Normalized `/`-separated path relative to the repository root. */
+  path: string;
+  kind: TreeEntryKind;
+  sizeBytes?: number;
+  dimmed?: boolean;
+  sensitive?: boolean;
+};
+
+export type DirectoryListing = {
+  /** Normalized `/`-separated relative directory path (`""` for repository root). */
+  path: string;
+  entries: TreeEntry[];
+  truncated: boolean;
+};
+
+export type FilePreview = {
+  /** Normalized `/`-separated relative file path. */
+  path: string;
+  sizeBytes: number;
+  binary: boolean;
+  truncated: boolean;
+  sensitive: boolean;
+  content: string;
+};
+
 export type DiffMode = "unstaged" | "staged" | "untracked" | "compare";
 
 export type Theme = "system" | "dark" | "light";

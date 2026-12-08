@@ -20,6 +20,7 @@ pub mod remote_snapshot;
 pub mod settings;
 pub mod submodules;
 pub mod time_util;
+pub mod tree;
 #[cfg(feature = "desktop")]
 pub mod tray;
 #[cfg(feature = "desktop")]

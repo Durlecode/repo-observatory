@@ -15,6 +15,7 @@ use crate::harness::{ActiveAgents, HarnessKind, PlaybookId};
 use crate::metadata;
 use crate::remote_snapshot::RemoteSnapshot;
 use crate::settings;
+use crate::tree::{self, DirectoryListing, FilePreview};
 
 use super::scan::resolve_root;
 use super::AppState;
@@ -264,6 +265,28 @@ impl<R: Runtime> AppState<R> {
             .await
             .map_err(|_| AppError::new("Could not open the path in the editor"))?
     }
+
+    pub async fn list_repository_directory(
+        &self,
+        id: &str,
+        dir_path: Option<String>,
+    ) -> Result<DirectoryListing, AppError> {
+        let (repo_path, _) = self.lookup_metadata(id).await?;
+        tokio::task::spawn_blocking(move || tree::list_directory(&repo_path, dir_path.as_deref()))
+            .await
+            .map_err(|_| AppError::new("Could not list directory contents"))?
+    }
+
+    pub async fn read_repository_file(
+        &self,
+        id: &str,
+        file_path: String,
+    ) -> Result<FilePreview, AppError> {
+        let (repo_path, _) = self.lookup_metadata(id).await?;
+        tokio::task::spawn_blocking(move || tree::read_file_preview(&repo_path, &file_path))
+            .await
+            .map_err(|_| AppError::new("Could not read file contents"))?
+    }
 }
 
 fn open_confined_path(path: &Path, terminal: bool) -> Result<(), AppError> {
@@ -415,6 +438,26 @@ pub async fn get_repository_diff(
     state
         .repository_diff(&id, mode, file_path, compare_ref)
         .await
+}
+
+#[tauri::command]
+pub async fn list_repository_directory(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    dir_path: Option<String>,
+) -> Result<DirectoryListing, AppError> {
+    let state = Arc::clone(state.inner());
+    state.list_repository_directory(&id, dir_path).await
+}
+
+#[tauri::command]
+pub async fn read_repository_file(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    file_path: String,
+) -> Result<FilePreview, AppError> {
+    let state = Arc::clone(state.inner());
+    state.read_repository_file(&id, file_path).await
 }
 
 #[tauri::command]
