@@ -187,6 +187,7 @@ impl<R: Runtime> AppState<R> {
         inner.fingerprints.clear();
         inner.base_warnings.clear();
         self.reconcile_agents(None);
+        self.clear_remote_snapshot_cache();
         snapshot
     }
 
@@ -273,6 +274,7 @@ impl<R: Runtime> AppState<R> {
         };
         let decorated = self.decorate_snapshot(&snapshot, &base);
         self.refresh_tray().await;
+        let _ = self.sync_remote_snapshot().await;
         decorated
     }
 
@@ -314,6 +316,7 @@ impl<R: Runtime> AppState<R> {
         };
         let decorated = self.decorate_snapshot(&snapshot, &base);
         self.publish_workspace(decorated.clone()).await;
+        let _ = self.sync_remote_snapshot().await;
         Ok(decorated)
     }
 
@@ -361,6 +364,7 @@ impl<R: Runtime> AppState<R> {
         };
         let decorated = self.decorate_snapshot(&snapshot, &base);
         self.publish_workspace(decorated.clone()).await;
+        let _ = self.sync_remote_snapshot().await;
         Ok(decorated)
     }
 

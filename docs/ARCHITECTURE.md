@@ -28,9 +28,10 @@ src/
     status-dot.tsx            6 px state dots and titled FSEvents signal
     agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
     command-palette.tsx       ⌘K palette, configurable playbook target, pins, context
-    repository-view.tsx       compact inspector, hygiene, worktrees, commits, branches, diffs
+    repository-view.tsx       compact inspector, hygiene, worktrees, commits, branches, remote, diffs
     branch-list.tsx           bounded read-only local branch inventory (merged, upstream gone)
     commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
+    remote-panel.tsx          optional offline Remote tab from local `remote-snapshot.json` cache
     change-list.tsx           files in the current mode, corrected Radix viewport
     diff-viewer.tsx           unified / side-by-side diff (shared parser)
     settings-dialog.tsx       theme, threshold, editor, menu bar, root, exclusions
@@ -49,6 +50,7 @@ src/
     clipboard.ts              local copy with WKWebView fallback
     diff.ts                   unified patch parser
     format.ts                 compact dates, deltas, separator normalization, English formats
+    remote.ts                 optional offline remote micro-signals and status helpers
     platform.ts               runtime OS detection, shortcut formatting, default playbook target
     utils.ts                  cn()
   styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion
@@ -58,6 +60,7 @@ src-tauri/
     mod.rs                    AppState core, watcher health, tray/publish, initialize, build/run
     scan.rs                   bounded discovery, inspect_one, watcher batch routing, detail/diff
     agents.rs                 AgentRegistry, telemetry polling, focus_agent_session, launch_agent_playbook
+    remote.rs                 optional offline `remote-snapshot.json` cache and non-recursive data-dir watch
     commands.rs               #[tauri::command] handlers, settings updates, confined open helpers
     tests.rs                  AppState unit & integration tests
   src/editor.rs               read-only macOS/Windows editor detection and confined open
@@ -77,6 +80,7 @@ src-tauri/
   src/watcher.rs              FSEvents / ReadDirectoryChangesW, debounce, Tauri events
   src/tray.rs                 menu bar (macOS) and system tray (Windows) lifecycle
   src/query.rs                headless read-only query context and report formatting
+  src/remote_snapshot.rs      bounded offline reader for optional `remote-snapshot.json` (`schemaVersion: 1`)
   src/mcp.rs                  MCP JSON-RPC stdio server
   src/contracts.rs            serialized IPC types
   src/local_modification.rs   mtime-based local estimate
@@ -155,6 +159,8 @@ Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **S
 The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) shows a read-only, bounded `git log` preview under the same `process.rs` hardening and 128 KiB output cap: up to 15 commits ahead of upstream, up to 15 commits behind upstream (local view, no `fetch`), and the last 15 commits on `HEAD`. Clicking a commit's short hash copies the full SHA.
 
 The **Branches** tab (also reachable by clicking the branch badge in the inspector header) lists up to 100 local branches under `refs/heads/` sorted by most recent committer date, with factual signals (`current`, `worktree`, `agent`, `merged` via strict Git ancestry against local `main` → `master` → `HEAD`, and `upstream gone` from `[gone]`), upstream divergence, short commit hash, relative commit age with exact tooltip, and click-to-copy branch name. The radar also surfaces a compact hygiene pill when a repository has non-zero merged or `[gone]` branches, with a tooltip explaining that the view is strictly local (no `git fetch` or deletion).
+
+When an optional offline `remote-snapshot.json` cache (`schemaVersion: 1`, bounded to 8 MiB, written externally into the OS data folder for the active root) is present, the radar adds discrete micro-signals (`drift`, open MR/PR count, `CI ✕`) with source and freshness tooltips (`via repo-observatory-remote · <age>`), and the inspector displays a **Remote** tab (probe/fetch state, default-branch CI and failed jobs, open MR/PRs, latest remote commits, and latest release, with copyable SHAs/URLs and zero external navigation). When the file is absent, invalid, or targets a different root, the reader returns `None` silently and the interface remains unchanged.
 
 ### Refresh
 
@@ -250,6 +256,7 @@ The native app writes into its OS data folder:
 
 - `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename.
 - `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
+- `remote-snapshot.json` *(optional, read-only input)*: never written or executed by Repo Observatory; read offline with an 8 MiB bound when `schemaVersion === 1` and `root` matches the active workspace, watched non-recursively in the data folder for atomic local updates.
 
 The first-run default root is `$HOME/Projects` when that folder exists; an explicit stored root, including an explicitly empty one, always wins. The old Next.js state `.repo-observatory/` is no longer read or written and can remain on disk without effect.
 
@@ -375,7 +382,8 @@ Commands exposed to the frontend:
 - `get_settings`, `update_settings(patch)`;
 - `open_in_finder(path)`, `open_in_terminal(path)`, `open_in_editor(path)`, `get_available_editors()`;
 - `get_active_agents`, `focus_agent_session({ blockId })`, `launch_agent_playbook({ repositoryId, playbook, harness?, customPrompt? })`;
-- `get_watcher_status` and `get_active_agents` restore state that may precede the subscription.
+- `get_remote_snapshot` (returns `RemoteSnapshot | null` strictly offline from `remote-snapshot.json`);
+- `get_watcher_status`, `get_active_agents`, and `get_remote_snapshot` restore state that may precede the subscription.
 
 `update_settings` returns the complete settings and validates `excludedFolders` / `pinnedRepos` in Rust. The frontend serializes settings writes: an accepted patch is neither lost nor reclassified as failed because another write starts, and an accepted snapshot remains authoritative for the root (including `null`). An exclusion change starts an authoritative scan; the frontend also fetches the revision-ordered snapshot so it does not depend only on event order. An exclusion-save error is attached to that attempt, and the previous banner is cleared after success. `scan_workspace` and `refresh_workspace` return a complete `WorkspaceSnapshot`. A `null` root is cleared through `update_settings`; a textual root goes through `scan_workspace`. IPC rejections are safe strings for the user.
 
@@ -385,7 +393,8 @@ Events:
 - `observatory:repo-updated` → `{ repository, reason: "fsevents" }`;
 - `observatory:watcher-status` → `{ active, watchingRoot, lastEventAt, error }`;
 - `observatory:select-repo` → `{ id }`;
-- `observatory:agents-updated` → `{ ternAvailable, sessions: [{ repositoryId, harness: "omp", blockId, tabName, title, state }] }`.
+- `observatory:agents-updated` → `{ ternAvailable, sessions: [{ repositoryId, harness: "omp", blockId, tabName, title, state }] }`;
+- `observatory:remote-snapshot-updated` → `RemoteSnapshot | null`.
 
 Every `WorkspaceSnapshot` carries a `revision: number` that is **strictly increasing** on every complete scan, root clear, or affected-repository update. The frontend accepts only a strictly greater revision for **all** sources: the initial snapshot, `scan_workspace`/`refresh_workspace` responses, `update_settings({ root: null })` followed by `get_workspace`, and events. A slow or duplicated response can therefore neither roll state back nor deselect a repository.
 

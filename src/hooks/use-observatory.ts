@@ -6,6 +6,7 @@ import type {
   DiffResult,
   InstalledEditor,
   LaunchPlaybookRequest,
+  RemoteSnapshot,
   RepositoryDetail,
   RepositoryUpdateEvent,
   Settings,
@@ -25,6 +26,7 @@ import {
   focusAgentSession as focusAgentSessionRequest,
   getActiveAgents,
   getAvailableEditors,
+  getRemoteSnapshot,
   getRepositoryDetail,
   getRepositoryDiff,
   getSettings,
@@ -102,6 +104,7 @@ export type ObservatoryController = {
   liveStatus: LiveStatus;
   agents: ActiveAgents | null;
   agentsError: string | null;
+  remoteSnapshot: RemoteSnapshot | null;
   flashedRepos: Readonly<Record<string, number>>;
   setView: (view: DiffView) => void;
   selectRepository: (id: string | null) => void;
@@ -160,6 +163,9 @@ export function useObservatory(): ObservatoryController {
   const [liveStatus, setLiveStatus] = useState<LiveStatus>("starting");
   const [agents, setAgents] = useState<ActiveAgents | null>(null);
   const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null>(
+    null,
+  );
   const [flashedRepos, setFlashedRepos] = useState<
     Readonly<Record<string, number>>
   >({});
@@ -177,6 +183,7 @@ export function useObservatory(): ObservatoryController {
   const settingsFailureMessageRef = useRef<string | null>(null);
   const watcherEventRef = useRef(0);
   const agentsEventRef = useRef(0);
+  const remoteSnapshotEventRef = useRef(0);
   const workspaceRevisionRef = useRef(Number.NEGATIVE_INFINITY);
   const acceptedSnapshotRef = useRef<WorkspaceSnapshot | null>(null);
   const detailRefreshTimerRef = useRef<number | null>(null);
@@ -550,6 +557,11 @@ export function useObservatory(): ObservatoryController {
     setAgentsError(null);
   }, []);
 
+  const applyRemoteSnapshot = useCallback((next: RemoteSnapshot | null) => {
+    remoteSnapshotEventRef.current += 1;
+    setRemoteSnapshot(next);
+  }, []);
+
   useEffect(() => {
     aliveRef.current = true;
     const flashTimers = flashTimersRef.current;
@@ -561,6 +573,7 @@ export function useObservatory(): ObservatoryController {
       const settingsEpoch = settingsAppliedRef.current;
       const watcherEpoch = watcherEventRef.current;
       const agentsEpoch = agentsEventRef.current;
+      const remoteSnapshotEpoch = remoteSnapshotEventRef.current;
 
       try {
         const cleanup = await subscribeObservatory({
@@ -587,6 +600,11 @@ export function useObservatory(): ObservatoryController {
           onAgentsUpdated: (next) => {
             if (!disposed) {
               applyAgents(next);
+            }
+          },
+          onRemoteSnapshotUpdated: (next) => {
+            if (!disposed) {
+              applyRemoteSnapshot(next);
             }
           },
         });
@@ -693,6 +711,20 @@ export function useObservatory(): ObservatoryController {
             setAgentsError(errorMessage(error));
           }
         });
+
+      void getRemoteSnapshot()
+        .then((next) => {
+          if (
+            disposed ||
+            remoteSnapshotEventRef.current !== remoteSnapshotEpoch
+          ) {
+            return;
+          }
+          setRemoteSnapshot(next);
+        })
+        .catch(() => {
+          // Optional offline companion cache: keep null silently on failure.
+        });
     };
 
     void start();
@@ -713,6 +745,7 @@ export function useObservatory(): ObservatoryController {
     };
   }, [
     applyAgents,
+    applyRemoteSnapshot,
     applyRepositoryUpdate,
     applySettingsResponse,
     applyWatcherStatus,
@@ -1192,6 +1225,7 @@ export function useObservatory(): ObservatoryController {
           : liveStatus,
     agents,
     agentsError,
+    remoteSnapshot,
     flashedRepos,
     setView,
     selectRepository,

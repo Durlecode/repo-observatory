@@ -13,6 +13,7 @@ use crate::error::AppError;
 use crate::groups;
 use crate::harness::{ActiveAgents, HarnessKind, PlaybookId};
 use crate::metadata;
+use crate::remote_snapshot::RemoteSnapshot;
 use crate::settings;
 
 use super::scan::resolve_root;
@@ -197,6 +198,7 @@ impl<R: Runtime> AppState<R> {
                 };
                 let decorated = self.decorate_snapshot(&snapshot, &base);
                 self.publish_workspace(decorated).await;
+                let _ = self.sync_remote_snapshot().await;
             }
             Some(None) => {
                 let snapshot = {
@@ -475,6 +477,14 @@ pub async fn get_active_agents(
 ) -> Result<ActiveAgents, AppError> {
     let state = Arc::clone(state.inner());
     Ok(state.active_agents().await)
+}
+
+#[tauri::command]
+pub async fn get_remote_snapshot(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<RemoteSnapshot>, AppError> {
+    let state = Arc::clone(state.inner());
+    Ok(state.sync_remote_snapshot().await)
 }
 
 #[tauri::command]

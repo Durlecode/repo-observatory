@@ -253,7 +253,8 @@ export function BranchList({
   const goneCount = summary?.goneCount ?? 0;
 
   return (
-    <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <span className="font-mono text-[10.5px] text-foreground/85 tabular">
           {pluralize(branches.length, "local branch", "local branches")}
@@ -327,6 +328,7 @@ export function BranchList({
           ))}
         </ul>
       </section>
+      </div>
     </div>
   );
 }

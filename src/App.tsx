@@ -848,6 +848,21 @@ export function App() {
                   sessionsByRepository.get(observatory.detail.repository.id) ??
                   EMPTY_SESSIONS
                 }
+                remoteRepo={
+                  observatory.remoteSnapshot?.repositories[
+                    observatory.detail.repository.id
+                  ]
+                }
+                remoteHostHealth={(() => {
+                  const host =
+                    observatory.remoteSnapshot?.repositories[
+                      observatory.detail.repository.id
+                    ]?.remoteHost;
+                  return host
+                    ? observatory.remoteSnapshot?.hosts[host]
+                    : undefined;
+                })()}
+                remoteGeneratedAt={observatory.remoteSnapshot?.generatedAt}
                 pinned={pinnedRepos.includes(observatory.detail.repository.id)}
                 pinDisabled={pinBusy || observatory.settingsBusy}
                 groups={rootGroups}
@@ -932,6 +947,7 @@ export function App() {
             <RepoRadarList
               root={root}
               repositories={visible}
+              remoteSnapshot={observatory.remoteSnapshot}
               nonGitFolders={visibleNonGitFolders}
               unversionedSessionsByPath={unversionedSessionsByPath}
               selectedId={observatory.selectedId}

@@ -355,3 +355,141 @@ export type RepositoryUpdateEvent = {
 export type SelectRepositoryEvent = {
   id: string;
 };
+
+export type ForgeProvider = "gitlab" | "github" | "git";
+
+export type HostStatus =
+  | "ok"
+  | "degraded"
+  | "unreachable"
+  | "authMissing"
+  | "skipped"
+  | "unknown";
+
+export type HostHealth = {
+  provider: ForgeProvider;
+  apiUrl?: string;
+  status: HostStatus;
+  checkedAt: string;
+  consecutiveFailures: number;
+  message?: string;
+};
+
+export type ProbeInfo = {
+  checkedAt: string;
+  defaultBranch?: string;
+  remoteHeadSha?: string;
+  localTrackingSha?: string;
+  currentBranch?: string;
+  currentUpstream?: string;
+  currentRemoteSha?: string;
+  currentLocalTrackingSha?: string;
+  upstreamGone: boolean;
+  drifted: boolean;
+  remoteBranchCount: number;
+  latestTag?: string;
+};
+
+export type FetchStatus =
+  | "updated"
+  | "upToDate"
+  | "skippedLocked"
+  | "skippedNoRemote"
+  | "skippedUnreachable"
+  | "failed"
+  | "unknown";
+
+export type FetchInfo = {
+  fetchedAt: string;
+  status: FetchStatus;
+  updatedRefs: number;
+  prunedRefs: number;
+  message?: string;
+};
+
+export type CiState =
+  | "success"
+  | "failed"
+  | "running"
+  | "pending"
+  | "canceled"
+  | "none"
+  | "unknown";
+
+export type ReviewState =
+  | "approved"
+  | "changesRequested"
+  | "pending"
+  | "unknown";
+
+export type OpenMergeRequest = {
+  number: number;
+  title: string;
+  sourceBranch: string;
+  targetBranch: string;
+  author?: string;
+  draft: boolean;
+  reviewState: ReviewState;
+  hasConflicts: boolean;
+  ciStatus: CiState;
+  unresolvedDiscussions?: number;
+  updatedAt?: string;
+  url?: string;
+};
+
+export type CiStatusInfo = {
+  status: CiState;
+  sha?: string;
+  updatedAt?: string;
+  url?: string;
+  failedJobs?: string[];
+};
+
+export type RemoteCommitInfo = {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author?: string;
+  committedAt?: string;
+};
+
+export type RemoteReleaseInfo = {
+  tag: string;
+  name?: string;
+  publishedAt?: string;
+  url?: string;
+};
+
+export type ForgeInfo = {
+  syncedAt: string;
+  webUrl?: string;
+  defaultBranch?: string;
+  openRequests: OpenMergeRequest[];
+  defaultBranchCi?: CiStatusInfo;
+  latestRemoteCommits: RemoteCommitInfo[];
+  latestRelease?: RemoteReleaseInfo;
+  etag?: string;
+};
+
+export type RepoRemoteSnapshot = {
+  repositoryId: string;
+  name: string;
+  relativePath: string;
+  remoteName?: string;
+  remoteHost?: string;
+  provider: ForgeProvider;
+  projectPath?: string;
+  probe?: ProbeInfo;
+  fetch?: FetchInfo;
+  forge?: ForgeInfo;
+  error?: string;
+};
+
+/** Optional offline cache written by `repo-observatory-remote` (`remote-snapshot.json`). */
+export type RemoteSnapshot = {
+  schemaVersion: number;
+  generatedAt: string;
+  root?: string;
+  hosts: Record<string, HostHealth>;
+  repositories: Record<string, RepoRemoteSnapshot>;
+};
