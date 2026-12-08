@@ -6,6 +6,7 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloudIcon,
   Code2Icon,
   Columns2Icon,
   CopyIcon,
@@ -64,6 +65,7 @@ import { BranchList } from "@/components/branch-list";
 import { ChangeList } from "@/components/change-list";
 import { CommitList } from "@/components/commit-list";
 import { DiffViewer } from "@/components/diff-viewer";
+import { RemotePanel } from "@/components/remote-panel";
 import { useNow } from "@/hooks/use-now";
 import {
   LOCAL_ESTIMATE_PARTIAL_NOTE,
@@ -77,10 +79,13 @@ import type {
   ActiveAgentSession,
   DiffMode,
   DiffResult,
+  HostHealth,
   RepoGroup,
+  RepoRemoteSnapshot,
   RepositoryDetail,
   RepositorySummary,
 } from "@/lib/contracts";
+import { remoteTabBadge } from "@/lib/remote";
 import { summarizeDiffFiles, type DiffView } from "@/lib/diff";
 import {
   filesForMode,
@@ -214,6 +219,9 @@ export function RepositoryView({
   onOpenEditor,
   editorLabel,
   agentSessions,
+  remoteRepo,
+  remoteHostHealth,
+  remoteGeneratedAt,
   pinned,
   pinDisabled = false,
   groups = [],
@@ -252,6 +260,9 @@ export function RepositoryView({
   onOpenEditor: (path: string) => void;
   editorLabel: string;
   agentSessions: readonly ActiveAgentSession[];
+  remoteRepo?: RepoRemoteSnapshot;
+  remoteHostHealth?: HostHealth;
+  remoteGeneratedAt?: string;
   pinned: boolean;
   pinDisabled?: boolean;
   groups?: readonly RepoGroup[];
@@ -287,17 +298,22 @@ export function RepositoryView({
   const [submodulesOpen, setSubmodulesOpen] = useState(true);
   const [tabSelection, setTabSelection] = useState<{
     repoId: string;
-    tab: "files" | "commits" | "branches";
+    tab: "files" | "commits" | "branches" | "remote";
   } | null>(null);
   const defaultTab: "files" | "commits" | "branches" =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
       ? "commits"
       : "files";
-  const inspectorTab =
+  const requestedTab =
     tabSelection?.repoId === repository.id ? tabSelection.tab : defaultTab;
-  const setInspectorTab = (tab: "files" | "commits" | "branches") => {
+  const inspectorTab: "files" | "commits" | "branches" | "remote" =
+    requestedTab === "remote" && !remoteRepo ? defaultTab : requestedTab;
+  const setInspectorTab = (
+    tab: "files" | "commits" | "branches" | "remote",
+  ) => {
     setTabSelection({ repoId: repository.id, tab });
   };
+  const remoteBadge = remoteRepo ? remoteTabBadge(remoteRepo) : null;
   const localBranches = detail.branches ?? [];
   const staleBranchCount =
     (repository.branches?.mergedCount ?? 0) +
@@ -742,7 +758,8 @@ export function RepositoryView({
                 if (
                   value === "files" ||
                   value === "commits" ||
-                  value === "branches"
+                  value === "branches" ||
+                  (value === "remote" && remoteRepo !== undefined)
                 ) {
                   setInspectorTab(value);
                 }
@@ -797,6 +814,25 @@ export function RepositoryView({
                   {localBranches.length}
                 </span>
               </ToggleGroupItem>
+              {remoteRepo ? (
+                <ToggleGroupItem
+                  value="remote"
+                  className="h-6 gap-1 px-2 text-[10.5px] text-muted-foreground"
+                >
+                  <CloudIcon aria-hidden className="size-3" />
+                  <span>Remote</span>
+                  {remoteBadge ? (
+                    <span
+                      className={cn(
+                        "font-mono text-[9.5px] tabular",
+                        remoteBadge.toneClass,
+                      )}
+                    >
+                      {remoteBadge.label}
+                    </span>
+                  ) : null}
+                </ToggleGroupItem>
+              ) : null}
             </ToggleGroup>
           </div>
         </div>
@@ -1113,6 +1149,13 @@ export function RepositoryView({
           baseRef={detail.branchesBaseRef ?? null}
           truncated={detail.branchesTruncated ?? false}
           summary={repository.branches}
+          now={now}
+        />
+      ) : inspectorTab === "remote" && remoteRepo ? (
+        <RemotePanel
+          remote={remoteRepo}
+          hostHealth={remoteHostHealth}
+          snapshotGeneratedAt={remoteGeneratedAt ?? ""}
           now={now}
         />
       ) : (

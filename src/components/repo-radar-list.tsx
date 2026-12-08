@@ -42,9 +42,12 @@ import { FILE_MANAGER_LABEL, formatShortcut } from "@/lib/platform";
 import type {
   ActiveAgentSession,
   NonGitFolder,
+  RemoteSnapshot,
+  RepoRemoteSnapshot,
   RepositorySummary,
   UnversionedAgentSession,
 } from "@/lib/contracts";
+import { remoteRadarSignals } from "@/lib/remote";
 import {
   formatActivityAge,
   formatExactDateTime,
@@ -266,6 +269,8 @@ function BranchCell({
 function RepositoryRow({
   root,
   repository,
+  remoteRepo,
+  remoteGeneratedAt,
   sessions,
   now,
   cursor,
@@ -286,6 +291,8 @@ function RepositoryRow({
 }: {
   root: string | null;
   repository: RepositorySummary;
+  remoteRepo?: RepoRemoteSnapshot;
+  remoteGeneratedAt?: string;
   sessions: readonly ActiveAgentSession[];
   now: number;
   cursor: boolean;
@@ -343,6 +350,7 @@ function RepositoryRow({
     repository.submodules,
     repository.submoduleCount,
   );
+  const remoteSignals = remoteRadarSignals(remoteRepo, remoteGeneratedAt, now);
 
   const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -469,6 +477,22 @@ function RepositoryRow({
             }
           />
         ) : null}
+        {remoteSignals.map((signal) => (
+          <HygienePill
+            key={signal.kind}
+            label={signal.label}
+            hint={signal.hint}
+            tone={
+              signal.tone === "danger"
+                ? "border-danger/35 bg-danger/10 text-danger"
+                : signal.tone === "warning"
+                  ? "border-warning/35 bg-warning/10 text-warning"
+                  : signal.tone === "info"
+                    ? "border-info/35 bg-info/10 text-info"
+                    : undefined
+            }
+          />
+        ))}
       </div>
 
       <BranchCell repository={repository} displayBranch={agentBranch} />
@@ -708,6 +732,7 @@ function NonGitFolderRow({
 export function RepoRadarList({
   root = null,
   repositories,
+  remoteSnapshot = null,
   nonGitFolders = NO_NON_GIT_FOLDERS,
   unversionedSessionsByPath = EMPTY_UNVERSIONED_SESSIONS,
   selectedId,
@@ -732,6 +757,7 @@ export function RepoRadarList({
 }: {
   root?: string | null;
   repositories: readonly RepositorySummary[];
+  remoteSnapshot?: RemoteSnapshot | null;
   nonGitFolders?: readonly NonGitFolder[];
   unversionedSessionsByPath?: ReadonlyMap<string, UnversionedAgentSession[]>;
   selectedId: string | null;
@@ -845,6 +871,8 @@ export function RepoRadarList({
               key={repository.id}
               root={root}
               repository={repository}
+              remoteRepo={remoteSnapshot?.repositories[repository.id]}
+              remoteGeneratedAt={remoteSnapshot?.generatedAt}
               sessions={sessionsByRepository.get(repository.id) ?? NO_SESSIONS}
               now={now}
               cursor={cursorId === repository.id}

@@ -46,9 +46,20 @@ import {
   upsertRepoGroup,
 } from "../src/lib/groups";
 import { abbreviateRoot } from "../src/lib/platform";
+import {
+  ciStateMeta,
+  fetchStatusMeta,
+  hostStatusMeta,
+  providerLabel,
+  remoteRadarSignals,
+  remoteSourceLabel,
+  remoteTabBadge,
+  reviewStateMeta,
+} from "../src/lib/remote";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
 import type {
   ActiveAgentSession,
+  RepoRemoteSnapshot,
   RepositoryActivity,
   RepositoryHygiene,
   RepositorySummary,
@@ -1373,4 +1384,111 @@ test("group-scoped align playbook brief includes order, note, missing repos, and
   const custom = groupAlignCustomPrompt(groupCtx);
   assert.match(custom, /observatory_alignment_report\(group: "train\\-a"\)/);
   assert.match(custom, /Missing configured members \(1\): clients\/missing/);
+});
+
+test("remoteRadarSignals emits discrete factual signals with provenance and stays empty when absent or clean", () => {
+  const generatedAt = new Date(NOW_MS - 12 * 60 * 1_000).toISOString();
+  assert.deepEqual(remoteRadarSignals(undefined, generatedAt, NOW_MS), []);
+
+  const cleanRepo: RepoRemoteSnapshot = {
+    repositoryId: "0123456789abcdef0123",
+    name: "alpha",
+    relativePath: "alpha",
+    provider: "github",
+    remoteHost: "github.com",
+    probe: {
+      checkedAt: new Date(NOW_MS - 5 * 60 * 1_000).toISOString(),
+      upstreamGone: false,
+      drifted: false,
+      remoteBranchCount: 3,
+    },
+    forge: {
+      syncedAt: new Date(NOW_MS - 5 * 60 * 1_000).toISOString(),
+      openRequests: [],
+      defaultBranchCi: { status: "success" },
+      latestRemoteCommits: [],
+    },
+  };
+  assert.deepEqual(remoteRadarSignals(cleanRepo, generatedAt, NOW_MS), []);
+  assert.equal(remoteTabBadge(cleanRepo), null);
+
+  const activeRepo: RepoRemoteSnapshot = {
+    repositoryId: "abcdef0123456789abcd",
+    name: "beta",
+    relativePath: "beta",
+    provider: "gitlab",
+    remoteHost: "gitlab.example.com",
+    probe: {
+      checkedAt: new Date(NOW_MS - 4 * 60 * 1_000).toISOString(),
+      defaultBranch: "main",
+      upstreamGone: true,
+      drifted: true,
+      remoteBranchCount: 8,
+    },
+    forge: {
+      syncedAt: new Date(NOW_MS - 2 * 60 * 1_000).toISOString(),
+      defaultBranch: "main",
+      openRequests: [
+        {
+          number: 11,
+          title: "Fix pipeline",
+          sourceBranch: "fix/ci",
+          targetBranch: "main",
+          draft: false,
+          reviewState: "pending",
+          hasConflicts: false,
+          ciStatus: "running",
+        },
+        {
+          number: 12,
+          title: "Draft WIP",
+          sourceBranch: "wip",
+          targetBranch: "main",
+          draft: true,
+          reviewState: "unknown",
+          hasConflicts: true,
+          ciStatus: "failed",
+        },
+      ],
+      defaultBranchCi: {
+        status: "failed",
+        updatedAt: new Date(NOW_MS - 3 * 60 * 1_000).toISOString(),
+        failedJobs: ["test", "lint"],
+      },
+      latestRemoteCommits: [],
+    },
+  };
+
+  const signals = remoteRadarSignals(activeRepo, generatedAt, NOW_MS);
+  assert.deepEqual(
+    signals.map((item) => ({
+      kind: item.kind,
+      label: item.label,
+      tone: item.tone,
+    })),
+    [
+      { kind: "drift", label: "drift", tone: "warning" },
+      { kind: "requests", label: "2 MR", tone: "neutral" },
+      { kind: "ci_failed", label: "CI ✕", tone: "danger" },
+    ],
+  );
+  assert.match(signals[0]!.hint, /via repo-observatory-remote · 4m/);
+  assert.match(signals[1]!.hint, /2 open merge requests on gitlab\.example\.com/);
+  assert.match(signals[1]!.hint, /via repo-observatory-remote · 2m/);
+  assert.match(signals[2]!.hint, /CI failed on main \(2 failed jobs\)/);
+  assert.match(signals[2]!.hint, /via repo-observatory-remote · 3m/);
+  assert.equal(remoteTabBadge(activeRepo)?.label, "CI ✕");
+
+  assert.equal(
+    remoteSourceLabel(generatedAt, NOW_MS),
+    "via repo-observatory-remote · 12m",
+  );
+  assert.equal(providerLabel("gitlab"), "GitLab");
+  assert.equal(providerLabel("github"), "GitHub");
+  assert.equal(providerLabel("git"), "Git");
+  assert.equal(ciStateMeta("failed").label, "CI failed");
+  assert.equal(reviewStateMeta("changesRequested")?.label, "changes requested");
+  assert.equal(reviewStateMeta("unknown"), null);
+  assert.equal(fetchStatusMeta("skippedLocked").label, "skipped (locked)");
+  assert.equal(hostStatusMeta("authMissing").label, "auth missing");
 });

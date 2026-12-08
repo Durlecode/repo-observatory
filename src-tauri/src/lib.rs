@@ -16,6 +16,7 @@ pub mod metadata;
 pub mod platform;
 pub mod process;
 pub mod query;
+pub mod remote_snapshot;
 pub mod settings;
 pub mod submodules;
 pub mod time_util;

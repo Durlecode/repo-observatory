@@ -8,6 +8,7 @@ import type {
   DiffResult,
   InstalledEditor,
   LaunchPlaybookRequest,
+  RemoteSnapshot,
   RepositoryDetail,
   RepositoryUpdateEvent,
   SelectRepositoryEvent,
@@ -104,6 +105,11 @@ export function getActiveAgents(): Promise<ActiveAgents> {
   return call<ActiveAgents>("get_active_agents");
 }
 
+/** Optional offline companion cache (`remote-snapshot.json`), or null when unavailable. */
+export function getRemoteSnapshot(): Promise<RemoteSnapshot | null> {
+  return call<RemoteSnapshot | null>("get_remote_snapshot");
+}
+
 export function focusAgentSession(blockId: number): Promise<void> {
   return call<void>("focus_agent_session", { blockId });
 }
@@ -157,6 +163,7 @@ export type ObservatoryEventHandlers = {
   onWatcherStatus: (status: WatcherStatus) => void;
   onSelectRepository: (event: SelectRepositoryEvent) => void;
   onAgentsUpdated: (agents: ActiveAgents) => void;
+  onRemoteSnapshotUpdated: (snapshot: RemoteSnapshot | null) => void;
 };
 
 /**
@@ -194,6 +201,10 @@ export async function subscribeObservatory(
       register("observatory:watcher-status", handlers.onWatcherStatus),
       register("observatory:select-repo", handlers.onSelectRepository),
       register("observatory:agents-updated", handlers.onAgentsUpdated),
+      register(
+        "observatory:remote-snapshot-updated",
+        handlers.onRemoteSnapshotUpdated,
+      ),
     ]);
   } catch (error) {
     disposed = true;

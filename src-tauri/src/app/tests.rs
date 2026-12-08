@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, RwLock};
 
 use super::agents::{AgentRegistry, AgentScope};
+use super::remote::RemoteSnapshotCache;
 use super::{is_local_app_url, AppState, Inner, WatcherHealth};
 use crate::activity::ActivityStore;
 use crate::contracts::{RepoGroup, Settings, SettingsPatch};
@@ -40,6 +41,7 @@ fn test_state(
         watcher_health: StdMutex::new(WatcherHealth::default()),
         last_full_scan_at: StdMutex::new(None),
         agents: StdMutex::new(AgentRegistry::default()),
+        remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
         settings_warnings: StdMutex::new(Vec::new()),
     })
 }
@@ -706,4 +708,68 @@ async fn monitoring_toggles_control_watcher_and_agents_and_rescan_cooldown_block
         .unwrap();
     assert!(!quiet.detect_local_agents);
     assert!(!state.active_agents().await.tern_available);
+}
+
+#[tokio::test]
+async fn remote_snapshot_tracks_root_changes_and_local_cache_updates() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace_a = temp.path().join("workspace-a");
+    let workspace_b = temp.path().join("workspace-b");
+    std::fs::create_dir_all(&workspace_a).unwrap();
+    std::fs::create_dir_all(&workspace_b).unwrap();
+    let workspace_a = crate::platform::canonicalize_path(workspace_a).unwrap();
+    let workspace_b = crate::platform::canonicalize_path(workspace_b).unwrap();
+    let repo_a = init_git_repo(&workspace_a, "alpha");
+    let _repo_b = init_git_repo(&workspace_b, "beta");
+    let repo_a_id = git::repository_id(&repo_a);
+
+    let state = test_state(&temp, Some(workspace_a.clone()));
+    assert!(state.sync_remote_snapshot().await.is_none());
+
+    // Writing a valid remote-snapshot.json matching workspace_a makes it readable immediately.
+    let snapshot_file = crate::remote_snapshot::snapshot_path(&state.data_dir);
+    let payload = serde_json::json!({
+        "schemaVersion": 1,
+        "generatedAt": "2026-12-08T21:00:00.000Z",
+        "root": workspace_a.to_string_lossy(),
+        "hosts": {},
+        "repositories": {
+            repo_a_id.clone(): {
+                "repositoryId": repo_a_id.clone(),
+                "name": "alpha",
+                "relativePath": "alpha",
+                "provider": "github",
+                "probe": {
+                    "checkedAt": "2026-12-08T21:00:00.000Z",
+                    "upstreamGone": false,
+                    "drifted": true,
+                    "remoteBranchCount": 2
+                }
+            }
+        }
+    });
+    std::fs::write(&snapshot_file, serde_json::to_vec(&payload).unwrap()).unwrap();
+
+    let loaded = state
+        .sync_remote_snapshot()
+        .await
+        .expect("matching remote snapshot");
+    assert!(loaded.repositories[&repo_a_id].probe.as_ref().unwrap().drifted);
+
+    // Switching the active root to workspace_b invalidates the mismatched snapshot cleanly.
+    let _ = state
+        .activate_root(workspace_b.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(state.sync_remote_snapshot().await.is_none());
+
+    // Switching back to workspace_a restores it; deleting the file drops it cleanly.
+    let _ = state
+        .activate_root(workspace_a.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(state.sync_remote_snapshot().await.is_some());
+
+    std::fs::remove_file(&snapshot_file).unwrap();
+    assert!(state.sync_remote_snapshot().await.is_none());
 }

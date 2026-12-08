@@ -225,7 +225,8 @@ export function CommitList({
   }
 
   return (
-    <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1 font-mono text-[10.5px]">
           <ArrowUpIcon aria-hidden className="size-3 text-info" />
@@ -295,6 +296,7 @@ export function CommitList({
           onCopyHash={handleCopyHash}
         />
       ) : null}
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 mod agents;
 mod commands;
+mod remote;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -24,11 +25,12 @@ use crate::tray;
 use crate::watcher;
 
 use self::agents::AgentRegistry;
+use self::remote::RemoteSnapshotCache;
 pub use self::commands::{
-    focus_agent_session, get_active_agents, get_available_editors, get_repository_detail,
-    get_repository_diff, get_settings, get_watcher_status, get_workspace, launch_agent_playbook,
-    open_in_editor, open_in_finder, open_in_terminal, refresh_workspace, scan_workspace, show_main,
-    update_settings,
+    focus_agent_session, get_active_agents, get_available_editors, get_remote_snapshot,
+    get_repository_detail, get_repository_diff, get_settings, get_watcher_status, get_workspace,
+    launch_agent_playbook, open_in_editor, open_in_finder, open_in_terminal, refresh_workspace,
+    scan_workspace, show_main, update_settings,
 };
 
 #[derive(Debug, Clone)]
@@ -104,6 +106,7 @@ pub struct AppState<R: Runtime = Wry> {
     watcher_health: StdMutex<WatcherHealth>,
     last_full_scan_at: StdMutex<Option<Instant>>,
     agents: StdMutex<AgentRegistry>,
+    remote_snapshot: StdMutex<RemoteSnapshotCache>,
     settings_warnings: StdMutex<Vec<String>>,
 }
 
@@ -137,6 +140,7 @@ impl<R: Runtime> AppState<R> {
             watcher_health: StdMutex::new(WatcherHealth::default()),
             last_full_scan_at: StdMutex::new(None),
             agents: StdMutex::new(AgentRegistry::default()),
+            remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
             settings_warnings: StdMutex::new(warnings),
         }))
     }
@@ -360,6 +364,7 @@ impl<R: Runtime> AppState<R> {
             let _ = self.commit_scan_locked(&mut inner, &root, outcome);
         }
         self.refresh_tray().await;
+        let _ = self.sync_remote_snapshot().await;
     }
 }
 
@@ -396,6 +401,10 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             let telemetry_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 telemetry_state.run_agent_telemetry().await;
+            });
+            let remote_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                remote_state.run_remote_snapshot_watcher().await;
             });
             tauri::async_runtime::spawn(async move {
                 state.initialize().await;
@@ -445,6 +454,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             commands::get_available_editors,
             commands::get_watcher_status,
             commands::get_active_agents,
+            commands::get_remote_snapshot,
             commands::focus_agent_session,
             commands::launch_agent_playbook
         ])
