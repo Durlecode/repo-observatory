@@ -139,6 +139,19 @@ impl ActivityStore {
     }
 
     pub fn observe(&self, repo_path: &str, fingerprint: &str) -> Option<RepositoryActivity> {
+        let activity = self.observe_deferred(repo_path, fingerprint)?;
+        self.flush();
+        Some(activity)
+    }
+
+    /// Records one observation in memory without writing to disk yet. Batch callers (full scans
+    /// and watcher refreshes) should call [`Self::flush`] once after inspecting the batch so the
+    /// activity store is rewritten at most once instead of once per repository.
+    pub fn observe_deferred(
+        &self,
+        repo_path: &str,
+        fingerprint: &str,
+    ) -> Option<RepositoryActivity> {
         if !is_stored_path(repo_path) || !is_fingerprint(fingerprint) {
             return None;
         }
@@ -176,8 +189,12 @@ impl ActivityStore {
             prune(&mut inner);
             inner.dirty = true;
         }
-        self.persist();
         Some(activity)
+    }
+
+    /// Persists any pending in-memory observations with a single atomic write.
+    pub fn flush(&self) {
+        self.persist();
     }
 
     pub fn warnings(&self) -> Vec<String> {

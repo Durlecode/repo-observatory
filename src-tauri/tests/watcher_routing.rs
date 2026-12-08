@@ -139,6 +139,12 @@ fn git_marker_changes_request_a_rescan() {
     let route = route_paths(&repo_list, &[PathBuf::from("/workspace/new-repo/.git")]);
     assert!(route.rescan);
     assert!(route.ids.is_empty());
+
+    // A modify event on an already-known `.git` directory routes only to its owners instead of
+    // triggering a full workspace rescan.
+    let existing = route_paths(&repo_list, &[PathBuf::from("/workspace/main/.git")]);
+    assert!(!existing.rescan);
+    assert_eq!(existing.ids, ids(&["main-repo", "linked-repo"]));
 }
 
 #[test]

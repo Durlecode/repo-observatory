@@ -275,6 +275,10 @@ export type Settings = {
   pinnedRepos: string[];
   /** Configured multi-root repository groups, at most 50. */
   repoGroups: RepoGroup[];
+  /** Watch the active workspace root for live filesystem changes. */
+  watchWorkspace: boolean;
+  /** Periodically scan local processes for running coding agents in the workspace. */
+  detectLocalAgents: boolean;
 };
 
 export type SettingsPatch = Partial<Omit<Settings, "recentRoots">>;

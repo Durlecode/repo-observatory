@@ -7,6 +7,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime, Wry};
 use tokio::sync::{Mutex, RwLock};
@@ -101,6 +102,7 @@ pub struct AppState<R: Runtime = Wry> {
     inner: Mutex<Inner>,
     watcher: Mutex<watcher::WatcherManager>,
     watcher_health: StdMutex<WatcherHealth>,
+    last_full_scan_at: StdMutex<Option<Instant>>,
     agents: StdMutex<AgentRegistry>,
     settings_warnings: StdMutex<Vec<String>>,
 }
@@ -133,6 +135,7 @@ impl<R: Runtime> AppState<R> {
             inner: Mutex::new(Inner::new(root)),
             watcher: Mutex::new(watcher::WatcherManager::new()),
             watcher_health: StdMutex::new(WatcherHealth::default()),
+            last_full_scan_at: StdMutex::new(None),
             agents: StdMutex::new(AgentRegistry::default()),
             settings_warnings: StdMutex::new(warnings),
         }))
@@ -220,7 +223,12 @@ impl<R: Runtime> AppState<R> {
     }
 
     async fn restart_watcher_locked(self: &Arc<Self>) {
-        let root = self.current_root().await;
+        let watch_enabled = self.settings.read().await.watch_workspace;
+        let root = if watch_enabled {
+            self.current_root().await
+        } else {
+            None
+        };
         let mut manager = self.watcher.lock().await;
         let generation = {
             let mut health = self
@@ -231,6 +239,22 @@ impl<R: Runtime> AppState<R> {
             health.generation
         };
         manager.restart(self.clone(), root, generation);
+    }
+
+    pub(super) fn record_full_scan_completed(&self) {
+        let mut guard = self
+            .last_full_scan_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(Instant::now());
+    }
+
+    pub(super) fn within_full_rescan_cooldown(&self, cooldown: std::time::Duration) -> bool {
+        let guard = self
+            .last_full_scan_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.is_some_and(|at| at.elapsed() < cooldown)
     }
 
     fn update_watcher_status(&self, generation: u64, update: impl FnOnce(&mut WatcherStatus)) {

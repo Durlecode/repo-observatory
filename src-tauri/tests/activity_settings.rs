@@ -538,3 +538,64 @@ fn settings_patch_parses_groups_and_still_rejects_unknown_fields() {
     assert_eq!(groups[0].note.as_deref(), Some(" hi "));
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"repoGroups":[],"unknown":true}"#).is_err());
 }
+
+#[test]
+fn activity_deferred_observations_batch_into_a_single_flush() {
+    let fixture = Fixture::new();
+    let (_clock_value, now) = clock();
+    let store = ActivityStore::with_clock(fixture.root.clone(), now);
+    let alpha = fixture.root.join("alpha");
+    let beta = fixture.root.join("beta");
+
+    let first = store
+        .observe_deferred(alpha.to_str().unwrap(), &fingerprint('a'))
+        .unwrap();
+    let second = store
+        .observe_deferred(beta.to_str().unwrap(), &fingerprint('b'))
+        .unwrap();
+    assert_eq!(first.last_changed_at, None);
+    assert_eq!(second.last_changed_at, None);
+    // Nothing written to disk until the batch flushes once.
+    assert!(!fixture.root.join("activity.json").exists());
+
+    store.flush();
+    assert!(fixture.root.join("activity.json").exists());
+
+    let (records, warnings) = repo_observatory::activity::load_readonly_records(&fixture.root);
+    assert!(warnings.is_empty());
+    assert_eq!(records.len(), 2);
+    assert!(records.contains_key(alpha.to_str().unwrap()));
+    assert!(records.contains_key(beta.to_str().unwrap()));
+}
+
+#[test]
+fn settings_defaults_monitoring_flags_when_absent_from_legacy_file() {
+    let fixture = Fixture::new();
+    let workspace = fixture.root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let canonical = repo_observatory::platform::canonicalize_path(&workspace)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    common::write(
+        &fixture.root.join("settings.json"),
+        &json!({
+            "root": canonical,
+            "showTrayIcon": true,
+            "activityThreshold": "24h",
+            "theme": "dark",
+            "repoGroups": [
+                {"id": "core", "name": "Core", "root": canonical, "repos": ["alpha"]}
+            ]
+        })
+        .to_string(),
+    );
+
+    let store = SettingsStore::new(fixture.root.clone());
+    let (loaded, warnings) = store.load();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(loaded.watch_workspace);
+    assert!(loaded.detect_local_agents);
+    assert_eq!(loaded.repo_groups.len(), 1);
+    assert_eq!(loaded.repo_groups[0].id, "core");
+}

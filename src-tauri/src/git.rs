@@ -18,6 +18,9 @@ use crate::metadata::{self, GitMetadata};
 use crate::process::{run_command, CommandOutput, CommandSpec};
 use crate::time_util::{iso_from_system_time, system_time_millis};
 
+#[cfg(windows)]
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(windows))]
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -785,20 +788,25 @@ fn count_untracked_lines(repo: &Path, relative: &str, max_bytes: u64) -> Untrack
 }
 
 async fn read_last_fetch(repo: &Path, metadata: Option<&GitMetadata>) -> Option<String> {
-    let common = git_or_throw(
-        repo,
-        metadata,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        GIT_TIMEOUT,
-        CONFIG_MAX_BYTES,
-    )
-    .await
-    .ok()?;
-    let common = common.trim();
-    if common.is_empty() {
-        return None;
-    }
-    let metadata = fs::metadata(Path::new(common).join("FETCH_HEAD")).ok()?;
+    let common_dir = if let Some(metadata) = metadata {
+        metadata.common_dir.clone()
+    } else {
+        let common = git_or_throw(
+            repo,
+            metadata,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            GIT_TIMEOUT,
+            CONFIG_MAX_BYTES,
+        )
+        .await
+        .ok()?;
+        let common = common.trim();
+        if common.is_empty() {
+            return None;
+        }
+        PathBuf::from(common)
+    };
+    let metadata = fs::metadata(common_dir.join("FETCH_HEAD")).ok()?;
     metadata.modified().ok().and_then(iso_from_system_time)
 }
 

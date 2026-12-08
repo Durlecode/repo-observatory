@@ -39,6 +39,8 @@ impl<R: Runtime> AppState<R> {
             excluded_folders,
             pinned_repos,
             repo_groups: repo_groups_patch,
+            watch_workspace,
+            detect_local_agents,
         } = patch;
 
         let excluded_folders = match excluded_folders {
@@ -83,10 +85,11 @@ impl<R: Runtime> AppState<R> {
             None => None,
         };
 
-        let (candidate, previous_pinned, exclusions_changed) = {
+        let (candidate, previous_pinned, exclusions_changed, watcher_toggled, agents_disabled) = {
             let settings_guard = self.settings.read().await;
             let mut candidate = settings_guard.clone();
             let previous_excluded = candidate.excluded_folders.clone();
+            let previous_watch = candidate.watch_workspace;
             if let Some(show_tray_icon) = show_tray_icon {
                 candidate.show_tray_icon = show_tray_icon;
             }
@@ -114,6 +117,12 @@ impl<R: Runtime> AppState<R> {
             if let Some(repo_groups) = &repo_groups {
                 candidate.repo_groups = repo_groups.clone();
             }
+            if let Some(watch_workspace) = watch_workspace {
+                candidate.watch_workspace = watch_workspace;
+            }
+            if let Some(detect_local_agents) = detect_local_agents {
+                candidate.detect_local_agents = detect_local_agents;
+            }
             if let Some(change) = &root_change {
                 if let Some((_, root_string)) = change.as_ref() {
                     settings::record_recent_root(&mut candidate.recent_roots, root_string);
@@ -126,7 +135,15 @@ impl<R: Runtime> AppState<R> {
                     .excluded_folders
                     .iter()
                     .all(|value| previous_excluded.contains(value));
-            (candidate, settings_guard.pinned_repos.clone(), exclusions_changed)
+            let watcher_toggled = candidate.watch_workspace != previous_watch;
+            let agents_disabled = !candidate.detect_local_agents;
+            (
+                candidate,
+                settings_guard.pinned_repos.clone(),
+                exclusions_changed,
+                watcher_toggled,
+                agents_disabled,
+            )
         };
 
         // Only newly added pins must exist in the resulting workspace. A pin that was already
@@ -165,6 +182,10 @@ impl<R: Runtime> AppState<R> {
             *settings_guard = candidate.clone();
         }
 
+        if agents_disabled {
+            self.clear_agents();
+        }
+
         match root_change {
             Some(Some((root, _))) => {
                 self.restart_watcher_locked().await;
@@ -201,6 +222,9 @@ impl<R: Runtime> AppState<R> {
                         self.refresh_tray().await;
                     }
                 } else {
+                    if watcher_toggled {
+                        self.restart_watcher_locked().await;
+                    }
                     self.refresh_tray().await;
                 }
             }

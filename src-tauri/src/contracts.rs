@@ -461,6 +461,8 @@ pub struct Settings {
     pub pinned_repos: Vec<String>,
     #[serde(default)]
     pub repo_groups: Vec<RepoGroup>,
+    pub watch_workspace: bool,
+    pub detect_local_agents: bool,
 }
 
 impl Default for Settings {
@@ -477,6 +479,8 @@ impl Default for Settings {
             excluded_folders: Vec::new(),
             pinned_repos: Vec::new(),
             repo_groups: Vec::new(),
+            watch_workspace: true,
+            detect_local_agents: true,
         }
     }
 }
@@ -498,6 +502,8 @@ pub struct SettingsPatch {
     pub pinned_repos: Option<Vec<String>>,
     #[serde(default)]
     pub repo_groups: Option<Vec<RepoGroup>>,
+    pub watch_workspace: Option<bool>,
+    pub detect_local_agents: Option<bool>,
 }
 
 /// Distinguishes an absent field (outer None) from an explicit JSON null (Some(None)).

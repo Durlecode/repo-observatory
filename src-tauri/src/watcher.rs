@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+#[cfg(windows)]
+use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::Runtime;
 use tokio::sync::mpsc;
@@ -109,7 +111,12 @@ pub fn route_paths(repos: &[RouteRepo], paths: &[PathBuf]) -> RouteResult {
     let mut result = RouteResult::default();
     for path in paths {
         if path.file_name() == Some(OsStr::new(".git")) {
-            result.rescan = true;
+            let known_marker = repos.iter().any(|repo| {
+                repo.git_dir == *path || repo.common_dir == *path || repo.path.join(".git") == *path
+            });
+            if !known_marker {
+                result.rescan = true;
+            }
         }
 
         let mut matched = false;
@@ -230,6 +237,10 @@ impl WatcherManager {
                 match result {
                     Ok(event) => {
                         if matches!(&event.kind, EventKind::Access(_)) {
+                            return;
+                        }
+                        #[cfg(windows)]
+                        if matches!(&event.kind, EventKind::Modify(ModifyKind::Metadata(_))) {
                             return;
                         }
                         let flags_rescan = event.need_rescan();
