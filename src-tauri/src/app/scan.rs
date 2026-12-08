@@ -21,8 +21,17 @@ use crate::watcher::{self, RouteRepo};
 use super::agents::agent_scope_from_inner;
 use super::{AppState, Inner, RepoMetadata};
 
+#[cfg(windows)]
+const SCAN_CONCURRENCY: usize = 4;
+#[cfg(not(windows))]
 const SCAN_CONCURRENCY: usize = 6;
+#[cfg(windows)]
+const SCAN_DEADLINE: Duration = Duration::from_secs(60);
+#[cfg(not(windows))]
 const SCAN_DEADLINE: Duration = Duration::from_secs(30);
+#[cfg(windows)]
+const WATCHER_CONCURRENCY: usize = 4;
+#[cfg(not(windows))]
 const WATCHER_CONCURRENCY: usize = 6;
 
 pub(super) struct ScanOutcome {

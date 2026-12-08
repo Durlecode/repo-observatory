@@ -15,6 +15,9 @@ use crate::app::AppState;
 use crate::contracts::WatcherStatus;
 use crate::metadata::ExcludedFolders;
 
+#[cfg(windows)]
+const DEBOUNCE: Duration = Duration::from_millis(750);
+#[cfg(not(windows))]
 const DEBOUNCE: Duration = Duration::from_millis(350);
 const EVENT_CHANNEL_CAPACITY: usize = 4_096;
 const MAX_PENDING_PATHS: usize = 512;
