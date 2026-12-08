@@ -361,6 +361,7 @@ pub struct StatusEntry {
 pub struct RawStatus {
     pub entries: Vec<StatusEntry>,
     pub branch: String,
+    pub head_oid: Option<String>,
     pub upstream: Option<String>,
     pub ahead: i64,
     pub behind: i64,
@@ -396,6 +397,7 @@ pub fn parse_status(output: &str) -> RawStatus {
     let tokens: Vec<&str> = output.split('\0').collect();
     let mut entries = Vec::new();
     let mut branch = "HEAD".to_string();
+    let mut head_oid = None;
     let mut upstream = None;
     let mut ahead = 0_i64;
     let mut behind = 0_i64;
@@ -417,7 +419,11 @@ pub fn parse_status(output: &str) -> RawStatus {
             index += 1;
             continue;
         }
-        if line.starts_with("# branch.oid ") {
+        if let Some(value) = line.strip_prefix("# branch.oid ") {
+            let value = value.trim();
+            if !value.is_empty() && value != "(initial)" && is_oid(value) {
+                head_oid = Some(value.to_string());
+            }
             index += 1;
             continue;
         }
@@ -538,6 +544,7 @@ pub fn parse_status(output: &str) -> RawStatus {
     RawStatus {
         entries,
         branch,
+        head_oid,
         upstream,
         ahead,
         behind,
@@ -1129,21 +1136,107 @@ pub(crate) async fn inspect_observed_repository(
     inspect_observed_repository_with_catalog(repo, metadata, status, None).await
 }
 
+/// Returns true when `<common_dir>/worktrees` exists and contains at least one entry (or cannot
+/// be read safely, failing over to `git worktree list`). When false for a non-worktree repository,
+/// the main working tree is the sole worktree and `git worktree list` can be skipped.
+fn has_linked_worktrees_dir(common_dir: &Path) -> bool {
+    let dir = common_dir.join("worktrees");
+    match fs::read_dir(&dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn single_main_worktree(repo: &Path, branch: &str, head_oid: String) -> Vec<WorktreeInfo> {
+    let path = crate::platform::canonicalize_path(repo)
+        .ok()
+        .and_then(|canonical| canonical.to_str().map(ToString::to_string))
+        .unwrap_or_else(|| repo.to_string_lossy().into_owned());
+    let is_detached = branch == "HEAD";
+    vec![WorktreeInfo {
+        path,
+        branch: if is_detached {
+            None
+        } else {
+            Some(branch.to_string())
+        },
+        head: head_oid,
+        is_main: true,
+        is_bare: false,
+        is_detached,
+        prunable: false,
+        outside_root: false,
+    }]
+}
+
 async fn inspect_observed_repository_with_catalog(
     repo: &Path,
     metadata: Option<&GitMetadata>,
     status: RawStatus,
     catalog: Option<&crate::submodules::WorkspaceSubmoduleCatalog>,
 ) -> Result<Inspection, AppError> {
-    let (staged_stats, unstaged_stats, last_fetch, worktrees, branch_refs) = tokio::join!(
-        read_numstat(repo, metadata, true),
-        read_numstat(repo, metadata, false),
+    let has_staged = status
+        .entries
+        .iter()
+        .any(|entry| entry.kind == StatusKind::Tracked && entry.x != '.');
+    let has_unstaged = status.entries.iter().any(|entry| {
+        entry.kind == StatusKind::Conflict
+            || (entry.kind == StatusKind::Tracked && entry.y != '.')
+    });
+    let skip_worktree_list = metadata
+        .filter(|meta| !meta.is_worktree)
+        .is_some_and(|meta| {
+            status.head_oid.is_some() && !has_linked_worktrees_dir(&meta.common_dir)
+        });
+
+    let (staged_stats, unstaged_stats, last_fetch, worktrees, mut branch_inspection) = tokio::join!(
+        async {
+            if has_staged {
+                read_numstat(repo, metadata, true).await
+            } else {
+                Ok(HashMap::new())
+            }
+        },
+        async {
+            if has_unstaged {
+                read_numstat(repo, metadata, false).await
+            } else {
+                Ok(HashMap::new())
+            }
+        },
         read_last_fetch(repo, metadata),
-        worktree_list(repo, metadata),
-        read_branch_refs(repo, metadata),
+        async {
+            if skip_worktree_list {
+                Ok(single_main_worktree(
+                    repo,
+                    &status.branch,
+                    status.head_oid.clone().unwrap_or_default(),
+                ))
+            } else {
+                worktree_list(repo, metadata).await
+            }
+        },
+        branches::inspect_local_branches(repo, metadata, false, false),
     );
     let staged_stats = staged_stats?;
     let unstaged_stats = unstaged_stats?;
+
+    let mut branch_refs = BranchRefs {
+        main: branch_inspection
+            .branches
+            .iter()
+            .any(|branch| branch.name == "main"),
+        master: branch_inspection
+            .branches
+            .iter()
+            .any(|branch| branch.name == "master"),
+    };
+    if branch_inspection.truncated && (!branch_refs.main || !branch_refs.master) {
+        let extra = read_branch_refs(repo, metadata).await;
+        branch_refs.main |= extra.main;
+        branch_refs.master |= extra.master;
+    }
 
     let mut warnings = Vec::new();
     let worktrees = match worktrees {
@@ -1156,14 +1249,11 @@ async fn inspect_observed_repository_with_catalog(
 
     let repo_owned = repo.to_path_buf();
     let entries = status.entries;
-    let (computation, mut branch_inspection) = tokio::join!(
-        tokio::task::spawn_blocking(move || {
-            compute_files(repo_owned, entries, staged_stats, unstaged_stats)
-        }),
-        branches::inspect_local_branches(repo, metadata, branch_refs.main, branch_refs.master),
-    );
-    let computation = computation
-        .map_err(|_| AppError::new("Could not inspect repository"))?;
+    let computation = tokio::task::spawn_blocking(move || {
+        compute_files(repo_owned, entries, staged_stats, unstaged_stats)
+    })
+    .await
+    .map_err(|_| AppError::new("Could not inspect repository"))?;
     branches::attach_worktree_paths(&mut branch_inspection, &worktrees);
 
     warnings.extend(computation.warnings);
@@ -1661,49 +1751,146 @@ fn validate_config_file(path: &Path, boundary: &Path) -> Result<Option<PathBuf>,
     Ok(Some(canonical))
 }
 
+/// Fail-closed pure-Rust pre-screen for ordinary repository config files. Returns `true` only when
+/// the file is plain UTF-8 with no BOM, no line continuations, well-formed section headers, and no
+/// `[include]`, `[includeif]`, `[filter]`, or `[diff]` section; anything else falls back to
+/// `git config --file --no-includes --null --list`.
+fn config_bytes_definitely_safe(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut in_section = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim_end().ends_with('\\') {
+            return false;
+        }
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            let Some((header, after)) = rest.split_once(']') else {
+                return false;
+            };
+            if header.contains('[') {
+                return false;
+            }
+            let trailing = after.trim_start_matches([' ', '\t']);
+            if !trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';') {
+                return false;
+            }
+            let section_end = header
+                .find(|character: char| {
+                    character.is_ascii_whitespace() || character == '"' || character == '.'
+                })
+                .unwrap_or(header.len());
+            let section = &header[..section_end];
+            if section.is_empty()
+                || !section
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                return false;
+            }
+            if section.eq_ignore_ascii_case("include")
+                || section.eq_ignore_ascii_case("includeif")
+                || section.eq_ignore_ascii_case("filter")
+                || section.eq_ignore_ascii_case("diff")
+            {
+                return false;
+            }
+            in_section = true;
+            continue;
+        }
+        if !in_section {
+            return false;
+        }
+        let key = trimmed
+            .split_once('=')
+            .map_or(trimmed, |(left, _)| left)
+            .trim_end_matches([' ', '\t']);
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn config_file_fast_safe(file: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(handle) = fs::File::open(file) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if handle
+        .take(MAX_CONFIG_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    if bytes.len() as u64 > MAX_CONFIG_FILE_BYTES {
+        return false;
+    }
+    config_bytes_definitely_safe(&bytes)
+}
+
 pub async fn repository_config_is_safe(metadata: &GitMetadata) -> Result<bool, AppError> {
     let local_path = metadata.common_dir.join("config");
     if let Some(file) = validate_config_file(&local_path, &metadata.common_dir)? {
-        let output = run_config_file(&file)
-            .await
-            .map_err(|_| AppError::new("Git command could not be started"))?;
-        if output.timed_out {
-            return Err(AppError::new(
-                "Repository configuration read timed out",
-            ));
-        }
-        if output.overflow {
-            return Err(AppError::new(
-                "Repository configuration exceeds the inspection limit",
-            ));
-        }
-        if output.code != Some(0) {
-            return Err(AppError::new("Could not read repository configuration"));
-        }
-        if !config_records_are_safe(&output.stdout) {
-            return Ok(false);
+        if !config_file_fast_safe(&file) {
+            let output = run_config_file(&file)
+                .await
+                .map_err(|_| AppError::new("Git command could not be started"))?;
+            if output.timed_out {
+                return Err(AppError::new(
+                    "Repository configuration read timed out",
+                ));
+            }
+            if output.overflow {
+                return Err(AppError::new(
+                    "Repository configuration exceeds the inspection limit",
+                ));
+            }
+            if output.code != Some(0) {
+                return Err(AppError::new("Could not read repository configuration"));
+            }
+            if !config_records_are_safe(&output.stdout) {
+                return Ok(false);
+            }
         }
     }
 
     // Worktree config only counts when present; a read/parse/command failure is fail-closed.
     let worktree_path = metadata.git_dir.join("config.worktree");
     if let Some(file) = validate_config_file(&worktree_path, &metadata.git_dir)? {
-        let output = run_config_file(&file)
-            .await
-            .map_err(|_| AppError::new("Git command could not be started"))?;
-        if output.timed_out {
-            return Err(AppError::new("Worktree configuration read timed out"));
-        }
-        if output.overflow {
-            return Err(AppError::new(
-                "Repository configuration exceeds the inspection limit",
-            ));
-        }
-        if output.code != Some(0) {
-            return Err(AppError::new("Could not read worktree configuration"));
-        }
-        if !config_records_are_safe(&output.stdout) {
-            return Ok(false);
+        if !config_file_fast_safe(&file) {
+            let output = run_config_file(&file)
+                .await
+                .map_err(|_| AppError::new("Git command could not be started"))?;
+            if output.timed_out {
+                return Err(AppError::new("Worktree configuration read timed out"));
+            }
+            if output.overflow {
+                return Err(AppError::new(
+                    "Repository configuration exceeds the inspection limit",
+                ));
+            }
+            if output.code != Some(0) {
+                return Err(AppError::new("Could not read worktree configuration"));
+            }
+            if !config_records_are_safe(&output.stdout) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -2129,4 +2316,48 @@ pub async fn repository_detail_with_workspace(
     ensure_config_safe(Some(metadata)).await?;
     let inspection = inspect_repository(repo, Some(metadata)).await?;
     assemble_repository_detail(inspection, repo, Some(metadata), workspace_repos).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_fast_path_accepts_plain_configs_and_falls_back_on_sensitive_or_ambiguous_syntax() {
+        let plain = b"[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n[remote \"origin\"]\n\turl = https://example.com/org/repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[submodule \"libs/core\"]\n\turl = ../shared-core.git\n";
+        assert!(config_bytes_definitely_safe(plain));
+
+        for fallback in [
+            b"\xEF\xBB\xBF[core]\n\tbare = false\n".as_slice(),
+            b"[include]\n\tpath = extra.conf\n".as_slice(),
+            b"[includeIf \"gitdir:/tmp/\"]\n\tpath = extra.conf\n".as_slice(),
+            b"[filter \"lfs\"]\n\tclean = git-lfs clean\n".as_slice(),
+            b"[diff \"bin\"]\n\ttextconv = strings\n".as_slice(),
+            b"[core] bare = false\n".as_slice(),
+            b"[core]\n\tcomment = line \\\n\tcontinued\n".as_slice(),
+            b"bare = false\n".as_slice(),
+            b"[core]\n\tbare = false\0".as_slice(),
+        ] {
+            assert!(
+                !config_bytes_definitely_safe(fallback),
+                "expected fallback for {:?}",
+                String::from_utf8_lossy(fallback)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_status_captures_valid_head_oid_and_ignores_initial() {
+        let born = parse_status(
+            "# branch.oid 0123456789abcdef0123456789abcdef01234567\0# branch.head main\0",
+        );
+        assert_eq!(
+            born.head_oid.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert_eq!(born.branch, "main");
+
+        let unborn = parse_status("# branch.oid (initial)\0# branch.head main\0");
+        assert_eq!(unborn.head_oid, None);
+    }
 }

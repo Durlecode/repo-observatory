@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{Emitter, Runtime};
+use tauri::{Emitter, Manager, Runtime};
 
 use crate::contracts::NonGitFolder;
 use crate::error::AppError;
@@ -108,7 +108,19 @@ impl<R: Runtime> AppState<R> {
         }
     }
 
+    fn main_window_is_inactive(&self) -> bool {
+        let Some(window) = self.app.get_webview_window("main") else {
+            return false;
+        };
+        let hidden = matches!(window.is_visible(), Ok(false));
+        let minimized = matches!(window.is_minimized(), Ok(true));
+        hidden || minimized
+    }
+
     async fn telemetry_tick(self: &Arc<Self>) {
+        if self.main_window_is_inactive() {
+            return;
+        }
         let Some(scope) = self.agents_scope().await else {
             // Serialize the invalidation with scans so a root appearing at the same time is not
             // mistaken for the absent workspace this tick observed.
@@ -134,7 +146,12 @@ impl<R: Runtime> AppState<R> {
     }
 
     pub async fn run_agent_telemetry(self: Arc<Self>) {
-        let mut ticker = tokio::time::interval(Duration::from_secs(4));
+        #[cfg(windows)]
+        let poll_interval = Duration::from_secs(10);
+        #[cfg(not(windows))]
+        let poll_interval = Duration::from_secs(4);
+
+        let mut ticker = tokio::time::interval(poll_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;

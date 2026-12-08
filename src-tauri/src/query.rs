@@ -28,6 +28,9 @@ use crate::submodules::{
 };
 use crate::time_util::{now_iso, parse_iso};
 
+#[cfg(windows)]
+const SCAN_CONCURRENCY: usize = 4;
+#[cfg(not(windows))]
 const SCAN_CONCURRENCY: usize = 6;
 const LIVE_OBSERVED_WINDOW_MS: i64 = 120_000;
 const MAX_QUERY_LENGTH: usize = 4_096;

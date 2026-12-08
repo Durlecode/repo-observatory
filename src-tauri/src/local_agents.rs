@@ -236,18 +236,26 @@ fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
 fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
     let self_pid = std::process::id();
-    let pids = list_pids_windows();
+    // Filter candidates from a single Toolhelp32 snapshot before ever calling OpenProcess so
+    // unrelated system and background processes are never opened or queried.
+    let candidates = list_processes_windows();
     let mut detected = Vec::new();
 
-    for pid in pids {
+    for candidate in candidates {
+        let pid = candidate.pid;
         if pid <= 4 || pid == self_pid {
             continue;
         }
-        let Some(exec_path) = process_exec_path_windows(pid) else {
-            continue;
-        };
 
-        if let Some(harness) = classify_executable(&exec_path) {
+        if classify_executable(&candidate.exe_name).is_some() {
+            // Confirm the full image path only for matching candidates so desktop GUI bundles
+            // (such as AnthropicClaude or WindowsApps Claude installs) stay excluded.
+            let Some(exec_path) = process_exec_path_windows(pid) else {
+                continue;
+            };
+            let Some(harness) = classify_executable(&exec_path) else {
+                continue;
+            };
             let Some(peb_info) = read_process_peb_info(pid, anchors, false) else {
                 continue;
             };
@@ -259,7 +267,7 @@ fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
             continue;
         }
 
-        let Some(runtime_name) = script_runtime_name(&exec_path) else {
+        let Some(runtime_name) = script_runtime_name(&candidate.exe_name) else {
             continue;
         };
         let Some(peb_info) = read_process_peb_info(pid, anchors, true) else {
@@ -301,6 +309,14 @@ impl WinProcessHandle {
         }
     }
 
+    fn from_snapshot(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<Self> {
+        if handle.is_null() || handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+
     fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
         self.0
     }
@@ -313,6 +329,12 @@ impl Drop for WinProcessHandle {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
     }
+}
+
+#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+struct WinProcessCandidate {
+    pid: u32,
+    exe_name: String,
 }
 
 /// Prefix of the 64-bit Windows `RTL_USER_PROCESS_PARAMETERS` up to and including `CommandLine`,
@@ -337,29 +359,47 @@ struct WinProcessPebInfo {
 }
 
 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
-fn list_pids_windows() -> Vec<u32> {
-    let mut capacity = 1_024_usize;
-    loop {
-        let mut pids = vec![0_u32; capacity];
-        let mut bytes_returned = 0_u32;
-        let buffer_bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
-        let ok = unsafe {
-            windows_sys::Win32::System::ProcessStatus::K32EnumProcesses(
-                pids.as_mut_ptr(),
-                buffer_bytes,
-                &mut bytes_returned,
-            )
-        };
-        if ok == 0 {
-            return Vec::new();
-        }
-        let count = (bytes_returned as usize) / std::mem::size_of::<u32>();
-        if count < pids.len() || capacity >= MAX_PIDS {
-            pids.truncate(count.min(pids.len()));
-            return pids;
-        }
-        capacity = (capacity * 2).min(MAX_PIDS);
+fn list_processes_windows() -> Vec<WinProcessCandidate> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Some(snapshot) = WinProcessHandle::from_snapshot(unsafe {
+        CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    }) else {
+        return Vec::new();
+    };
+
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+    if unsafe { Process32FirstW(snapshot.raw(), &mut entry) } == 0 {
+        return Vec::new();
     }
+
+    let mut candidates = Vec::new();
+    loop {
+        if candidates.len() >= MAX_PIDS {
+            break;
+        }
+        let nul_pos = entry
+            .szExeFile
+            .iter()
+            .position(|ch| *ch == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe_name = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
+        if !exe_name.is_empty() {
+            candidates.push(WinProcessCandidate {
+                pid: entry.th32ProcessID,
+                exe_name,
+            });
+        }
+        if unsafe { Process32NextW(snapshot.raw(), &mut entry) } == 0 {
+            break;
+        }
+    }
+    candidates
 }
 
 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
@@ -1308,11 +1348,14 @@ mod tests {
         );
 
         let self_pid = std::process::id();
-        let pids = list_pids_windows();
-        assert!(
-            pids.contains(&self_pid),
-            "expected list_pids_windows() to contain current process PID {self_pid}"
-        );
+        let processes = list_processes_windows();
+        let self_entry = processes
+            .iter()
+            .find(|candidate| candidate.pid == self_pid)
+            .unwrap_or_else(|| {
+                panic!("expected list_processes_windows() to contain current process PID {self_pid}")
+            });
+        assert!(!self_entry.exe_name.is_empty());
         let exec_path =
             process_exec_path_windows(self_pid).expect("process_exec_path_windows for self");
         assert!(!exec_path.is_empty());

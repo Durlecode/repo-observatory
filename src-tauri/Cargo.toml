@@ -1,6 +1,6 @@
 [package]
 name = "repo-observatory"
-version = "0.7.0-rc.1"
+version = "0.7.0-rc.2"
 description = "Native, read-only desktop radar, CLI, and MCP server for local Git workspaces and AI coding agents"
 authors = ["Durlecode"]
 license = "MIT"
@@ -52,8 +52,8 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Kernel",
-    "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Wdk_System_Threading",
 ] }
