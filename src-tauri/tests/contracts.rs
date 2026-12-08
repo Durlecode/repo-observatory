@@ -126,6 +126,8 @@ fn settings_and_watcher_status_match_frontend_contract() {
             "repos": ["repo-one"]
         }])
     );
+    assert_eq!(value["watchWorkspace"], json!(true));
+    assert_eq!(value["detectLocalAgents"], json!(true));
 
     let status = WatcherStatus::default();
     let value = serde_json::to_value(status).unwrap();
