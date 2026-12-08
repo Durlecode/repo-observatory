@@ -142,6 +142,8 @@ export function SettingsDialog({
   onOpenGroupManager?: () => void;
 }) {
   const trayId = useId();
+  const watcherId = useId();
+  const agentsId = useId();
   const exclusionsId = useId();
   const autoDetectedEditor = useMemo(
     () => availableEditors.find((editor) => editor.installed) ?? null,
@@ -414,6 +416,52 @@ export function SettingsDialog({
                 }}
                 disabled={busy}
               />
+            </section>
+
+            <Separator />
+
+            <section className="flex flex-col gap-3">
+              <span className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                Background monitoring
+              </span>
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <Label htmlFor={watcherId} className="text-xs">
+                    Live file watcher
+                  </Label>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    Watches the workspace root for live changes. Turn off to
+                    refresh manually with {formatShortcut("R")}.
+                  </p>
+                </div>
+                <Switch
+                  id={watcherId}
+                  checked={settings.watchWorkspace}
+                  onCheckedChange={(checked) => {
+                    void onUpdate({ watchWorkspace: checked });
+                  }}
+                  disabled={busy}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <Label htmlFor={agentsId} className="text-xs">
+                    Local agent detection
+                  </Label>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    Detects running local coding agent processes inside the
+                    workspace. Turn off to skip periodic process queries.
+                  </p>
+                </div>
+                <Switch
+                  id={agentsId}
+                  checked={settings.detectLocalAgents}
+                  onCheckedChange={(checked) => {
+                    void onUpdate({ detectLocalAgents: checked });
+                  }}
+                  disabled={busy}
+                />
+              </div>
             </section>
 
             <Separator />

@@ -26,13 +26,21 @@ const SCAN_CONCURRENCY: usize = 4;
 #[cfg(not(windows))]
 const SCAN_CONCURRENCY: usize = 6;
 #[cfg(windows)]
-const SCAN_DEADLINE: Duration = Duration::from_secs(60);
+const SCAN_DEADLINE: Duration = Duration::from_secs(120);
 #[cfg(not(windows))]
 const SCAN_DEADLINE: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const WATCHER_CONCURRENCY: usize = 4;
 #[cfg(not(windows))]
 const WATCHER_CONCURRENCY: usize = 6;
+#[cfg(windows)]
+const WATCHER_DEADLINE: Duration = Duration::from_secs(60);
+#[cfg(not(windows))]
+const WATCHER_DEADLINE: Duration = Duration::from_secs(25);
+#[cfg(windows)]
+const WATCHER_RESCAN_COOLDOWN: Duration = Duration::from_secs(30);
+#[cfg(not(windows))]
+const WATCHER_RESCAN_COOLDOWN: Duration = Duration::from_secs(5);
 
 pub(super) struct ScanOutcome {
     pub(super) snapshot: WorkspaceSnapshot,
@@ -100,6 +108,8 @@ impl<R: Runtime> AppState<R> {
                 summaries.push(summary);
             }
         }
+        let flush_activity = Arc::clone(&self.activity);
+        let _ = tokio::task::spawn_blocking(move || flush_activity.flush()).await;
         summaries.sort_by(|left, right| {
             left.name
                 .cmp(&right.name)
@@ -154,6 +164,7 @@ impl<R: Runtime> AppState<R> {
         inner.base_warnings = base_warnings;
         let scope = agent_scope_from_inner(inner);
         self.reconcile_agents(scope);
+        self.record_full_scan_completed();
         snapshot
     }
 
@@ -508,6 +519,9 @@ impl<R: Runtime> AppState<R> {
         if self.watcher_generation() != generation {
             return;
         }
+        if !self.settings.read().await.watch_workspace {
+            return;
+        }
         let Some(root) = self.current_root().await else {
             self.note_watcher_event(generation);
             return;
@@ -564,7 +578,9 @@ impl<R: Runtime> AppState<R> {
             return;
         }
         if rescan {
-            self.watcher_full_rescan_locked(root).await;
+            if !self.within_full_rescan_cooldown(WATCHER_RESCAN_COOLDOWN) {
+                self.watcher_full_rescan_locked(root).await;
+            }
             self.note_watcher_event(generation);
             return;
         }
@@ -579,7 +595,9 @@ impl<R: Runtime> AppState<R> {
             let exact_known = route_repos.iter().any(|repo| repo.path == *path);
             let missing_known = exact_known && std::fs::symlink_metadata(path).is_err();
             let lost_marker = exact_known && std::fs::symlink_metadata(path.join(".git")).is_err();
-            candidate_git || missing_known || lost_marker
+            let removed_git_marker = path.file_name() == Some(std::ffi::OsStr::new(".git"))
+                && std::fs::symlink_metadata(path).is_err();
+            candidate_git || missing_known || lost_marker || removed_git_marker
         });
         if discovery_needed {
             self.watcher_full_rescan_locked(root).await;
@@ -632,7 +650,15 @@ impl<R: Runtime> AppState<R> {
             let force = force_ids.contains(&id);
             tasks.spawn(async move {
                 let _permit = permit;
-                if start.elapsed() > Duration::from_secs(25) {
+                if start.elapsed() > WATCHER_DEADLINE {
+                    // Keep an already healthy repository summary intact rather than overwriting it
+                    // with an unknown error state when a large watcher burst exceeds its budget.
+                    if let Some(previous) = previous_fingerprint
+                        .as_deref()
+                        .filter(|fp| !fp.starts_with("unavailable:"))
+                    {
+                        return (id, None, previous.to_string());
+                    }
                     return (
                         id,
                         Some(git::failed_summary(
@@ -678,6 +704,8 @@ impl<R: Runtime> AppState<R> {
                 updates.push(value);
             }
         }
+        let flush_activity = Arc::clone(&self.activity);
+        let _ = tokio::task::spawn_blocking(move || flush_activity.flush()).await;
 
         let (published, changed) = {
             let mut inner = self.inner.lock().await;
@@ -781,7 +809,8 @@ async fn inspect_one(
     match git::inspect_observed_repository(&repo, metadata.as_ref(), status).await {
         Ok(inspection) => {
             let mut summary = inspection.summary;
-            summary.activity = activity.observe(&repo.to_string_lossy(), &activity_fingerprint);
+            summary.activity =
+                activity.observe_deferred(&repo.to_string_lossy(), &activity_fingerprint);
             (summary, fingerprint)
         }
         Err(error) => (
@@ -827,7 +856,8 @@ async fn inspect_watcher_one(
     match git::inspect_observed_repository(&repo, metadata.as_ref(), status).await {
         Ok(inspection) => {
             let mut summary = inspection.summary;
-            summary.activity = activity.observe(&repo.to_string_lossy(), &activity_fingerprint);
+            summary.activity =
+                activity.observe_deferred(&repo.to_string_lossy(), &activity_fingerprint);
             (Some(summary), fingerprint)
         }
         Err(error) => (

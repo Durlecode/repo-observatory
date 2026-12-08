@@ -2,6 +2,7 @@ import type { LiveStatus } from "@/hooks/use-observatory";
 import type { RepositoryDotStatus } from "@/lib/activity";
 import type { WatcherStatus } from "@/lib/contracts";
 import { formatDateTime } from "@/lib/format";
+import { formatShortcut, IS_MACOS } from "@/lib/platform";
 import {
   Tooltip,
   TooltipContent,
@@ -79,10 +80,11 @@ const WATCHER_SIGNAL: Record<
 > = {
   live: { label: "Live", dot: "bg-success signal-pulse" },
   starting: { label: "Starting", dot: "bg-warning" },
+  paused: { label: "Paused", dot: "bg-muted-foreground/45" },
   error: { label: "Error", dot: "bg-danger" },
 };
 
-/** Titlebar FSEvents signal; the tooltip never invents a connection. */
+/** Titlebar watcher signal; the tooltip never invents a connection. */
 export function WatcherLiveDot({
   status,
   watcher,
@@ -91,6 +93,7 @@ export function WatcherLiveDot({
   watcher: WatcherStatus;
 }) {
   const signal = WATCHER_SIGNAL[status];
+  const watcherLabel = IS_MACOS ? "FSEvents watcher" : "File watcher";
 
   return (
     <Tooltip>
@@ -98,7 +101,7 @@ export function WatcherLiveDot({
         <span
           role="status"
           aria-live="polite"
-          aria-label={`FSEvents watcher: ${signal.label}`}
+          aria-label={`${watcherLabel}: ${signal.label}`}
           data-tauri-drag-region="false"
           tabIndex={0}
           className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -110,16 +113,26 @@ export function WatcherLiveDot({
         side="bottom"
         className="max-w-72 space-y-0.5 text-[11px] leading-relaxed"
       >
-        <p className="font-medium">FSEvents watcher · {signal.label}</p>
-        <p className="opacity-80">
-          Root: {watcher.watchingRoot ?? "none"}
+        <p className="font-medium">
+          {watcherLabel} · {signal.label}
         </p>
-        <p className="opacity-80">
-          Last event:{" "}
-          {watcher.lastEventAt
-            ? formatDateTime(watcher.lastEventAt)
-            : "none"}
-        </p>
+        {status === "paused" ? (
+          <p className="opacity-80">
+            Paused in Settings. Refresh manually with {formatShortcut("R")}.
+          </p>
+        ) : (
+          <>
+            <p className="opacity-80">
+              Root: {watcher.watchingRoot ?? "none"}
+            </p>
+            <p className="opacity-80">
+              Last event:{" "}
+              {watcher.lastEventAt
+                ? formatDateTime(watcher.lastEventAt)
+                : "none"}
+            </p>
+          </>
+        )}
         {watcher.error ? (
           <p className="opacity-90">Error: {watcher.error}</p>
         ) : null}

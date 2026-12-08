@@ -108,6 +108,23 @@ impl<R: Runtime> AppState<R> {
         }
     }
 
+    pub(super) fn clear_agents(&self) {
+        let cleared = {
+            let mut registry = self
+                .agents
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let had_payload = !registry.payload.sessions.is_empty()
+                || !registry.payload.unversioned_sessions.is_empty()
+                || registry.payload.tern_available;
+            registry.payload = ActiveAgents::default();
+            had_payload
+        };
+        if cleared {
+            let _ = self.app.emit(AGENTS_UPDATED_EVENT, &ActiveAgents::default());
+        }
+    }
+
     fn main_window_is_inactive(&self) -> bool {
         let Some(window) = self.app.get_webview_window("main") else {
             return false;
@@ -118,7 +135,16 @@ impl<R: Runtime> AppState<R> {
     }
 
     async fn telemetry_tick(self: &Arc<Self>) {
+        if !self.settings.read().await.detect_local_agents {
+            self.clear_agents();
+            return;
+        }
         if self.main_window_is_inactive() {
+            return;
+        }
+        // Never compete with an active workspace scan or probe processes before the first
+        // workspace snapshot has been committed.
+        if self.scan_lock.try_lock().is_err() || self.cached_snapshot().await.is_none() {
             return;
         }
         let Some(scope) = self.agents_scope().await else {
@@ -136,6 +162,10 @@ impl<R: Runtime> AppState<R> {
             &scope.non_git_folders,
         )
         .await;
+        if !self.settings.read().await.detect_local_agents {
+            self.clear_agents();
+            return;
+        }
         // A scan may have changed the root or its repositories while Tern was inspected. The
         // comparison and the commit share the scan lock, so no rescan can interleave.
         let _guard = self.scan_lock.lock().await;
@@ -147,7 +177,7 @@ impl<R: Runtime> AppState<R> {
 
     pub async fn run_agent_telemetry(self: Arc<Self>) {
         #[cfg(windows)]
-        let poll_interval = Duration::from_secs(10);
+        let poll_interval = Duration::from_secs(30);
         #[cfg(not(windows))]
         let poll_interval = Duration::from_secs(4);
 

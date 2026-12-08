@@ -40,7 +40,7 @@ import {
   updateSettings as updateSettingsRequest,
 } from "@/lib/tauri-api";
 
-export type LiveStatus = "starting" | "live" | "error";
+export type LiveStatus = "starting" | "live" | "paused" | "error";
 
 function watcherLiveStatus(status: WatcherStatus): LiveStatus {
   if (status.error) {
@@ -1184,7 +1184,12 @@ export function useObservatory(): ObservatoryController {
     settingsBusy,
     availableEditors,
     watcher,
-    liveStatus,
+    liveStatus:
+      liveStatus === "error"
+        ? "error"
+        : settings?.watchWorkspace === false
+          ? "paused"
+          : liveStatus,
     agents,
     agentsError,
     flashedRepos,

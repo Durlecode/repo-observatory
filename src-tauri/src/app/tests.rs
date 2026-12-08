@@ -38,6 +38,7 @@ fn test_state(
         inner: Mutex::new(Inner::new(root)),
         watcher: Mutex::new(watcher::WatcherManager::new()),
         watcher_health: StdMutex::new(WatcherHealth::default()),
+        last_full_scan_at: StdMutex::new(None),
         agents: StdMutex::new(AgentRegistry::default()),
         settings_warnings: StdMutex::new(Vec::new()),
     })
@@ -636,4 +637,73 @@ fn navigation_guard_allows_only_local_app_urls() {
             "{rejected} should be blocked"
         );
     }
+}
+
+#[tokio::test]
+async fn monitoring_toggles_control_watcher_and_agents_and_rescan_cooldown_blocks_loops() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
+    let _repo = init_git_repo(&workspace, "alpha");
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    let generation = state.watcher_generation();
+    assert!(state.watcher_status().await.active);
+
+    // An overflow rescan immediately after a completed full scan is suppressed by the cooldown
+    // instead of looping back-to-back full scans.
+    state
+        .handle_watcher_batch(generation, Vec::new(), true)
+        .await;
+    let after_cooldown_rescan = state.get_workspace().await;
+    assert_eq!(after_cooldown_rescan.revision, initial.revision);
+
+    // Disabling watch_workspace stops the OS watcher immediately without error.
+    let paused = state
+        .update_settings(SettingsPatch {
+            watch_workspace: Some(false),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert!(!paused.watch_workspace);
+    let status = state.watcher_status().await;
+    assert!(!status.active);
+    assert!(status.watching_root.is_none());
+    assert!(status.error.is_none());
+
+    // Re-enabling watch_workspace restarts the watcher cleanly.
+    let resumed = state
+        .update_settings(SettingsPatch {
+            watch_workspace: Some(true),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert!(resumed.watch_workspace);
+    assert!(state.watcher_status().await.active);
+
+    // Disabling detect_local_agents clears cached sessions immediately.
+    let scope = state.agents_scope().await;
+    state.commit_agents(
+        scope,
+        ActiveAgents {
+            tern_available: true,
+            sessions: Vec::new(),
+            unversioned_sessions: Vec::new(),
+            group: None,
+        },
+    );
+    assert!(state.active_agents().await.tern_available);
+    let quiet = state
+        .update_settings(SettingsPatch {
+            detect_local_agents: Some(false),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert!(!quiet.detect_local_agents);
+    assert!(!state.active_agents().await.tern_available);
 }
