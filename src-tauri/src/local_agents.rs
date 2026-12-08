@@ -1348,11 +1348,14 @@ mod tests {
         );
 
         let self_pid = std::process::id();
-        let pids = list_pids_windows();
-        assert!(
-            pids.contains(&self_pid),
-            "expected list_pids_windows() to contain current process PID {self_pid}"
-        );
+        let processes = list_processes_windows();
+        let self_entry = processes
+            .iter()
+            .find(|candidate| candidate.pid == self_pid)
+            .unwrap_or_else(|| {
+                panic!("expected list_processes_windows() to contain current process PID {self_pid}")
+            });
+        assert!(!self_entry.exe_name.is_empty());
         let exec_path =
             process_exec_path_windows(self_pid).expect("process_exec_path_windows for self");
         assert!(!exec_path.is_empty());
