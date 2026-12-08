@@ -6,6 +6,7 @@ use serde::Serialize;
 use repo_observatory::contracts::DiffMode;
 use repo_observatory::error::AppError;
 use repo_observatory::git::DiffRequest;
+use repo_observatory::groups;
 use repo_observatory::mcp;
 use repo_observatory::query::{self, OverviewFilter, QueryContext};
 
@@ -17,6 +18,7 @@ Commands:
   repo       Repository detail
   diff       Repository diff
   agents     Active coding agent sessions
+  groups     Configured repository groups
   mcp        MCP stdio server (JSON-RPC 2.0)
 
 Global options:
@@ -32,6 +34,7 @@ Options:
   --data-dir <DIR>   Data directory (settings.json, activity.json)
   --filter <FILTER>  all | dirty | align | agents | conflicts
   --query <TEXT>     Filter by name, identifier, path, branch, or upstream
+  --group <GROUP>    Restrict to a configured repository group
   --no-agents        Do not inspect active agent sessions
   --json             JSON output
   -h, --help         Show this help";
@@ -41,7 +44,16 @@ const REPORT_USAGE: &str = "Usage: repo-observatory-cli report [options]
 Options:
   --root <DIR>       Override the configured root
   --data-dir <DIR>   Data directory (settings.json, activity.json)
+  --group <GROUP>    Restrict to a configured repository group
   --no-agents        Do not inspect active agent sessions
+  --json             JSON output
+  -h, --help         Show this help";
+
+const GROUPS_USAGE: &str = "Usage: repo-observatory-cli groups [options]
+
+Options:
+  --root <DIR>       Override the configured root
+  --data-dir <DIR>   Data directory (settings.json, activity.json)
   --json             JSON output
   -h, --help         Show this help";
 
@@ -69,6 +81,7 @@ const AGENTS_USAGE: &str = "Usage: repo-observatory-cli agents [options]
 Options:
   --root <DIR>       Override the configured root
   --data-dir <DIR>   Data directory (settings.json, activity.json)
+  --group <GROUP>    Restrict to a configured repository group
   --json             JSON output
   -h, --help         Show this help";
 
@@ -114,12 +127,14 @@ enum Command {
         options: CommonOptions,
         filter: OverviewFilter,
         query: Option<String>,
+        group: Option<String>,
         include_agents: bool,
         json: bool,
     },
     Report {
         options: CommonOptions,
         include_agents: bool,
+        group: Option<String>,
         json: bool,
     },
     Repo {
@@ -136,6 +151,11 @@ enum Command {
         json: bool,
     },
     Agents {
+        options: CommonOptions,
+        group: Option<String>,
+        json: bool,
+    },
+    Groups {
         options: CommonOptions,
         json: bool,
     },
@@ -189,6 +209,7 @@ fn parse_args(raw: &[String]) -> Result<Command, CliError> {
         "repo" => parse_repo(rest),
         "diff" => parse_diff(rest),
         "agents" => parse_agents(rest),
+        "groups" => parse_groups(rest),
         "mcp" => parse_mcp(rest),
         _ => Err(CliError::usage("Unknown command.")),
     }
@@ -198,6 +219,7 @@ fn parse_overview(args: &[String]) -> Result<Command, CliError> {
     let mut options = CommonOptions::default();
     let mut filter = OverviewFilter::All;
     let mut query = None;
+    let mut group = None;
     let mut include_agents = true;
     let mut json = false;
     let mut index = 0;
@@ -217,6 +239,10 @@ fn parse_overview(args: &[String]) -> Result<Command, CliError> {
             value if value.starts_with("--query=") => {
                 query = Some(value["--query=".len()..].to_string())
             }
+            "--group" => group = Some(next_group_value(args, &mut index)?),
+            value if value.starts_with("--group=") => {
+                group = Some(parse_group_value(&value["--group=".len()..])?)
+            }
             "--no-agents" => include_agents = false,
             "--json" => json = true,
             "-h" | "--help" => return Ok(Command::Help(Some(OVERVIEW_USAGE))),
@@ -228,6 +254,7 @@ fn parse_overview(args: &[String]) -> Result<Command, CliError> {
         options,
         filter,
         query,
+        group,
         include_agents,
         json,
     })
@@ -236,6 +263,7 @@ fn parse_overview(args: &[String]) -> Result<Command, CliError> {
 fn parse_report(args: &[String]) -> Result<Command, CliError> {
     let mut options = CommonOptions::default();
     let mut include_agents = true;
+    let mut group = None;
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -243,6 +271,10 @@ fn parse_report(args: &[String]) -> Result<Command, CliError> {
             "--root" => options.root = Some(PathBuf::from(next_value(args, &mut index, "--root")?)),
             "--data-dir" => {
                 options.data_dir = Some(PathBuf::from(next_value(args, &mut index, "--data-dir")?))
+            }
+            "--group" => group = Some(next_group_value(args, &mut index)?),
+            value if value.starts_with("--group=") => {
+                group = Some(parse_group_value(&value["--group=".len()..])?)
             }
             "--no-agents" => include_agents = false,
             "--json" => json = true,
@@ -254,6 +286,7 @@ fn parse_report(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Report {
         options,
         include_agents,
+        group,
         json,
     })
 }
@@ -342,6 +375,34 @@ fn parse_diff(args: &[String]) -> Result<Command, CliError> {
 
 fn parse_agents(args: &[String]) -> Result<Command, CliError> {
     let mut options = CommonOptions::default();
+    let mut group = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--root" => options.root = Some(PathBuf::from(next_value(args, &mut index, "--root")?)),
+            "--data-dir" => {
+                options.data_dir = Some(PathBuf::from(next_value(args, &mut index, "--data-dir")?))
+            }
+            "--group" => group = Some(next_group_value(args, &mut index)?),
+            value if value.starts_with("--group=") => {
+                group = Some(parse_group_value(&value["--group=".len()..])?)
+            }
+            "--json" => json = true,
+            "-h" | "--help" => return Ok(Command::Help(Some(AGENTS_USAGE))),
+            other => return Err(unknown_argument(other)),
+        }
+        index += 1;
+    }
+    Ok(Command::Agents {
+        options,
+        group,
+        json,
+    })
+}
+
+fn parse_groups(args: &[String]) -> Result<Command, CliError> {
+    let mut options = CommonOptions::default();
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -351,12 +412,20 @@ fn parse_agents(args: &[String]) -> Result<Command, CliError> {
                 options.data_dir = Some(PathBuf::from(next_value(args, &mut index, "--data-dir")?))
             }
             "--json" => json = true,
-            "-h" | "--help" => return Ok(Command::Help(Some(AGENTS_USAGE))),
+            "-h" | "--help" => return Ok(Command::Help(Some(GROUPS_USAGE))),
             other => return Err(unknown_argument(other)),
         }
         index += 1;
     }
-    Ok(Command::Agents { options, json })
+    Ok(Command::Groups { options, json })
+}
+
+/// Group references are validated on the raw value by the shared settings helper. Unknown names
+/// are left to the query engine, whose error message never echoes the submitted value.
+fn parse_group_value(value: &str) -> Result<String, CliError> {
+    groups::parse_group_reference(value)
+        .map(|trimmed| trimmed.to_string())
+        .ok_or_else(|| CliError::usage("Invalid group name."))
 }
 
 fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
@@ -395,11 +464,26 @@ fn is_known_option(value: &str) -> bool {
             | "--data-dir"
             | "--filter"
             | "--query"
+            | "--group"
             | "--no-agents"
             | "--json"
             | "-h"
             | "--help"
     ) || value.starts_with("--query=")
+}
+
+/// Group labels may legitimately start with `-`. A following known option still means the value
+/// is missing, while any other dashed token is accepted as the label. `--group=<label>`
+/// disambiguates labels that collide with known option names.
+fn next_group_value(args: &[String], index: &mut usize) -> Result<String, CliError> {
+    *index += 1;
+    let Some(value) = args.get(*index) else {
+        return Err(CliError::usage("Missing value for --group."));
+    };
+    if is_known_option(value) || value.starts_with("--group=") {
+        return Err(CliError::usage("Missing value for --group."));
+    }
+    parse_group_value(value)
 }
 
 fn next_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, CliError> {
@@ -431,12 +515,13 @@ async fn run(command: Command) -> Result<(), CliError> {
             options,
             filter,
             query: search,
+            group,
             include_agents,
             json,
         } => {
             let context = load_context(&options)?;
             let overview = context
-                .overview(filter, search.as_deref(), include_agents)
+                .overview(filter, search.as_deref(), include_agents, group.as_deref())
                 .await
                 .map_err(runtime_error)?;
             if json {
@@ -449,10 +534,14 @@ async fn run(command: Command) -> Result<(), CliError> {
         Command::Report {
             options,
             include_agents,
+            group,
             json,
         } => {
             let context = load_context(&options)?;
-            let report = context.report(include_agents).await.map_err(runtime_error)?;
+            let report = context
+                .alignment_report(include_agents, group.as_deref())
+                .await
+                .map_err(runtime_error)?;
             if json {
                 print_json(&report)
             } else {
@@ -510,13 +599,30 @@ async fn run(command: Command) -> Result<(), CliError> {
                 Ok(())
             }
         }
-        Command::Agents { options, json } => {
+        Command::Agents {
+            options,
+            group,
+            json,
+        } => {
             let context = load_context(&options)?;
-            let agents = context.agents().await.map_err(runtime_error)?;
+            let agents = context
+                .active_agents(group.as_deref())
+                .await
+                .map_err(runtime_error)?;
             if json {
                 print_json(&agents)
             } else {
                 print!("{}", query::format_agents(&agents));
+                Ok(())
+            }
+        }
+        Command::Groups { options, json } => {
+            let context = load_context(&options)?;
+            let groups = context.list_groups();
+            if json {
+                print_json(&groups)
+            } else {
+                print!("{}", query::format_groups(&groups));
                 Ok(())
             }
         }

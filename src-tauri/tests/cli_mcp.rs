@@ -187,7 +187,23 @@ impl Workspace {
             &json!({
                 "root": root_text,
                 "excludedFolders": ["excluded"],
-                "activityThreshold": "24h"
+                "activityThreshold": "24h",
+                "repoGroups": [
+                    {
+                        "id": "core",
+                        "name": "Core",
+                        "root": root_text,
+                        "repos": ["alpha", "dirty"],
+                        "note": "Core stack"
+                    },
+                    {
+                        "id": "archived",
+                        "name": "Archived",
+                        "root": root_text,
+                        "repos": ["missing-repo", "excluded"],
+                        "note": "Retained for reference"
+                    }
+                ]
             })
             .to_string(),
         );
@@ -242,6 +258,13 @@ impl Workspace {
                             "program": "omp",
                             "live": true,
                             "exited": null
+                        }, {
+                            "id": 8,
+                            "title": "unrelated omp fixture",
+                            "cwd": path_string(&repositories["nodoc"]),
+                            "program": "omp",
+                            "live": true,
+                            "exited": null
                         }]
                     }]
                 }],
@@ -249,6 +272,12 @@ impl Workspace {
                     "pane": 7,
                     "program": "omp",
                     "cwd": path_string(&alpha),
+                    "exited": null,
+                    "working": true
+                }, {
+                    "pane": 8,
+                    "program": "omp",
+                    "cwd": path_string(&repositories["nodoc"]),
                     "exited": null,
                     "working": true
                 }]
@@ -387,7 +416,7 @@ fn report_classifies_real_repositories_and_documents() {
     assert!(counts["linkedWorktrees"].as_u64().unwrap() >= 1);
     assert!(counts["dirty"].as_u64().unwrap() >= 1);
     let min_issues = if cfg!(unix) { 2 } else { 1 };
-    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    let expected_sessions = if cfg!(target_os = "macos") { 2 } else { 0 };
     assert!(counts["conflictsOrErrors"].as_u64().unwrap() >= min_issues);
     assert!(counts["missingAgentsDoc"].as_u64().unwrap() >= 1);
     assert_eq!(counts["activeOmpSessions"].as_u64(), Some(expected_sessions));
@@ -419,7 +448,7 @@ fn overview_filters_search_and_reads_activity_and_tern() {
         .iter()
         .any(|repository| repository["name"] == "excluded");
     assert!(!excluded, "excluded fixture must not be scanned");
-    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    let expected_sessions = if cfg!(target_os = "macos") { 2 } else { 0 };
     assert_eq!(
         overview["activeAgents"]["sessions"]
             .as_array()
@@ -433,7 +462,11 @@ fn overview_filters_search_and_reads_activity_and_tern() {
     );
 
     let alpha = find_repo(&overview, "alpha");
-    assert_eq!(alpha["activeAgents"], expected_sessions);
+    assert_eq!(
+        alpha["activeAgents"],
+        if cfg!(target_os = "macos") { 1 } else { 0 },
+        "the fixture creates a Tern session only on macOS"
+    );
     assert_eq!(
         alpha["activity"]["lastChangedAt"],
         "2026-01-01T00:00:00.000Z"
@@ -644,6 +677,10 @@ fn settings_and_activity_stay_byte_identical_or_absent() {
         &["report", "--json"][..],
         &["repo", "alpha", "--json"][..],
         &["agents", "--json"][..],
+        &["groups", "--json"][..],
+        &["overview", "--json", "--group", "core"][..],
+        &["report", "--json", "--group", "core"][..],
+        &["agents", "--json", "--group", "core"][..],
     ] {
         assert_success(&workspace.run_common(args));
     }
@@ -765,6 +802,41 @@ fn help_version_and_cli_errors_stay_fixed_and_safe() {
     assert_success(&version);
     assert!(String::from_utf8_lossy(&version.stdout).contains(env!("CARGO_PKG_VERSION")));
 
+    let groups_help = workspace.run(&["groups", "--help"]);
+    assert_success(&groups_help);
+    let groups_help = String::from_utf8_lossy(&groups_help.stdout);
+    assert!(groups_help.contains("repo-observatory-cli groups"));
+    assert!(groups_help.contains("--data-dir"));
+
+    let scoped_help = workspace.run(&["overview", "--help"]);
+    assert_success(&scoped_help);
+    assert!(String::from_utf8_lossy(&scoped_help.stdout).contains("--group"));
+
+    let output = workspace.run(&["groups", "--group", "core"]);
+    assert_eq!(output.status.code(), Some(2));
+
+    let output = workspace.run(&["overview", "--group", "   "]);
+    assert_eq!(output.status.code(), Some(2));
+
+    let output = workspace.run(&["overview", "--group", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+
+    // Validation runs on the raw value: padding cannot buy extra characters, and a control
+    // character at either edge is rejected before trimming.
+    let padded_over_limit = format!(" {} ", "g".repeat(128));
+    let output = workspace.run(&["overview", "--group", padded_over_limit.as_str()]);
+    assert_eq!(output.status.code(), Some(2));
+    for edge_control in ["\tcore", "core\n", "\rcore"] {
+        let output = workspace.run(&["overview", "--group", edge_control]);
+        assert_eq!(output.status.code(), Some(2), "{edge_control:?}");
+    }
+
+    // Exactly 128 raw characters are accepted and reach the query engine, which reports the
+    // unknown group as a runtime error rather than a usage error.
+    let boundary = "g".repeat(128);
+    let output = workspace.run_common(&["overview", "--json", "--group", boundary.as_str()]);
+    assert_eq!(output.status.code(), Some(1));
+
     let unknown = "s3cr3t-command";
     let output = workspace.run(&[unknown]);
     assert_eq!(output.status.code(), Some(2));
@@ -812,9 +884,15 @@ fn agents_reads_the_tern_fixture() {
     assert_eq!(agents["ternAvailable"], cfg!(target_os = "macos"));
     let sessions = agents["sessions"].as_array().unwrap();
     if cfg!(target_os = "macos") {
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["repositoryId"], alpha_id);
-        assert_eq!(sessions[0]["state"], "working");
+        assert_eq!(sessions.len(), 2);
+        let alpha_session = sessions
+            .iter()
+            .find(|session| session["repositoryId"] == alpha_id)
+            .expect("alpha session");
+        assert_eq!(alpha_session["state"], "working");
+        assert!(sessions
+            .iter()
+            .any(|session| session["title"] == "unrelated omp fixture"));
     } else {
         assert!(sessions.is_empty());
     }
@@ -822,6 +900,376 @@ fn agents_reads_the_tern_fixture() {
     let report = workspace.run_common_json(&["report", "--json", "--no-agents"]);
     assert!(report["activeAgents"].is_null());
     assert_eq!(report["counts"]["activeOmpSessions"], 0);
+}
+
+#[test]
+fn groups_lists_configured_settings_entries_without_inspection() {
+    let workspace = Workspace::new();
+    // A real directory that is not a Git repository: listing must echo it verbatim because the
+    // command reads settings only and never inspects configured members.
+    let non_git = workspace._fixture.dir("workspace/notgit");
+    assert!(non_git.is_dir());
+    assert!(!non_git.join(".git").exists());
+    assert!(!PathBuf::from(workspace.root_text.as_str())
+        .join("missing-repo")
+        .exists());
+    let settings_path = workspace.data.join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    let archived = settings["repoGroups"]
+        .as_array_mut()
+        .expect("repoGroups")
+        .iter_mut()
+        .find(|group| group["id"] == "archived")
+        .expect("archived group");
+    archived["repos"]
+        .as_array_mut()
+        .expect("archived repos")
+        .push(json!("notgit"));
+    fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    let groups = workspace.run_common_json(&["groups", "--json"]);
+    // GroupsList.root and every RepoGroup.root are native canonical paths.
+    assert_eq!(groups["root"], json!(workspace.root_text));
+    let list = groups["groups"].as_array().expect("groups array");
+    assert_eq!(list.len(), 2);
+    let core = list
+        .iter()
+        .find(|group| group["id"] == "core")
+        .expect("core group");
+    assert_eq!(core["name"], "Core");
+    assert_eq!(core["note"], "Core stack");
+    assert_eq!(core["root"], json!(workspace.root_text));
+    let repos: Vec<&str> = core["repos"]
+        .as_array()
+        .expect("configured repos")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(repos.contains(&"alpha") && repos.contains(&"dirty"));
+
+    let archived = list
+        .iter()
+        .find(|group| group["id"] == "archived")
+        .expect("archived group");
+    let repos: Vec<&str> = archived["repos"]
+        .as_array()
+        .expect("archived repos")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(repos, ["missing-repo", "excluded", "notgit"]);
+    // Listing exposes stored definitions only; classification and consistency belong to scoped
+    // queries, so they must not appear here even for missing or non-Git entries.
+    for group in list {
+        for key in [
+            "configuredRepos",
+            "missingRepos",
+            "excludedRepos",
+            "consistency",
+        ] {
+            assert!(
+                group.get(key).is_none(),
+                "groups listing must not compute {key}"
+            );
+        }
+    }
+    let top = groups.as_object().expect("groups object");
+    for key in [
+        "configuredRepos",
+        "missingRepos",
+        "excludedRepos",
+        "consistency",
+    ] {
+        assert!(
+            top.get(key).is_none(),
+            "groups listing must not compute {key}"
+        );
+    }
+
+    let human = workspace.run_common(&["groups"]);
+    assert_success(&human);
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("Core"));
+    assert!(text.contains("alpha"));
+    assert!(text.contains("missing-repo"));
+    assert!(text.contains("notgit"));
+}
+
+#[test]
+fn scoped_cli_and_mcp_commands_share_group_scope() {
+    let workspace = Workspace::new();
+    let overview = workspace.run_common_json(&["overview", "--json", "--group", "  core  "]);
+    let scope = &overview["group"];
+    assert_eq!(scope["id"], "core");
+    assert_eq!(scope["name"], "Core");
+    assert_eq!(scope["note"], "Core stack");
+    assert_eq!(overview["totalRepositories"], 2);
+    let mut names: Vec<&str> = repositories(&overview)
+        .iter()
+        .filter_map(|repository| repository["name"].as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["alpha", "dirty"]);
+
+    let report = workspace.run_common_json(&["report", "--json", "--group", "core"]);
+    assert_eq!(report["group"]["id"], "core");
+    assert_eq!(report["totalRepositories"], 2);
+
+    let agents = workspace.run_common_json(&["agents", "--json", "--group", "core"]);
+    assert_eq!(agents["group"]["id"], "core");
+    let core_sessions = agents["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        core_sessions.len(),
+        if cfg!(target_os = "macos") { 1 } else { 0 }
+    );
+    if cfg!(target_os = "macos") {
+        assert_ne!(core_sessions[0]["title"], "unrelated omp fixture");
+    }
+
+    let archived = workspace.run_common(&["overview", "--json", "--group", "archived"]);
+    assert_success(&archived);
+    let archived: Value = serde_json::from_slice(&archived.stdout).unwrap();
+    assert_eq!(archived["group"]["id"], "archived");
+    assert_eq!(archived["totalRepositories"], 0);
+    let missing: Vec<&str> = archived["group"]["missingRepos"]
+        .as_array()
+        .expect("missing repos")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let excluded: Vec<&str> = archived["group"]["excludedRepos"]
+        .as_array()
+        .expect("excluded repos")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(missing.contains(&"missing-repo"));
+    assert!(excluded.contains(&"excluded"));
+
+    for (command, expected) in [("overview", "Core"), ("report", "Core"), ("agents", "Core")] {
+        let output = workspace.run_common(&[command, "--group", "core"]);
+        assert_success(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{command} must display the group scope"
+        );
+    }
+
+    let root = workspace.root_text.clone();
+    let mut payload = Vec::new();
+    for (id, name, arguments) in [
+        (
+            60,
+            "observatory_overview",
+            json!({"root": root, "group": "core", "includeAgents": false}),
+        ),
+        (
+            61,
+            "observatory_alignment_report",
+            json!({"root": root, "group": "core", "includeAgents": false}),
+        ),
+        (
+            62,
+            "observatory_active_agents",
+            json!({"root": root, "group": "core"}),
+        ),
+        (63, "observatory_list_groups", json!({"root": root})),
+    ] {
+        payload.extend(mcp_line(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        })));
+    }
+    let run = run_mcp(&workspace, &payload);
+    assert!(run.success);
+    assert!(run.stderr.is_empty());
+    for id in 60..=62 {
+        let result = &response_for(&run, id)["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["group"]["id"], "core");
+    }
+    let structured = &response_for(&run, 60)["result"]["structuredContent"];
+    assert_eq!(structured["totalRepositories"], 2);
+    let listed = &response_for(&run, 63)["result"]["structuredContent"];
+    let core = listed["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["id"] == "core")
+        .expect("listed core group");
+    assert_eq!(core["name"], "Core");
+}
+
+#[test]
+fn scoped_cli_accepts_hyphen_prefixed_group_names() {
+    let workspace = Workspace::new();
+    let settings_path = workspace.data.join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    settings["repoGroups"]
+        .as_array_mut()
+        .expect("repoGroups")
+        .extend([
+            json!({
+                "id": "hyphen-prefixed",
+                "name": "-Core",
+                "root": workspace.root_text.clone(),
+                "repos": ["alpha"],
+                "note": "Hyphen-prefixed display name"
+            }),
+            json!({
+                "id": "option-name",
+                "name": "--json",
+                "root": workspace.root_text.clone(),
+                "repos": ["dirty"],
+                "note": "Name collides with a known option"
+            }),
+        ]);
+    fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    // Existing ids and schema are untouched by the hyphen-prefixed entries.
+    let core = workspace.run_common_json(&["overview", "--json", "--group", "core"]);
+    assert_eq!(core["group"]["id"], "core");
+
+    let overview = workspace.run_common_json(&["overview", "--json", "--group", "-Core"]);
+    assert_eq!(overview["group"]["id"], "hyphen-prefixed");
+    assert_eq!(overview["group"]["name"], "-Core");
+    assert_eq!(overview["totalRepositories"], 1);
+    let names: Vec<&str> = repositories(&overview)
+        .iter()
+        .filter_map(|repository| repository["name"].as_str())
+        .collect();
+    assert_eq!(names, ["alpha"]);
+
+    let report = workspace.run_common_json(&["report", "--json", "--group", "-Core"]);
+    assert_eq!(report["group"]["id"], "hyphen-prefixed");
+    let agents = workspace.run_common_json(&["agents", "--json", "--group", "-Core"]);
+    assert_eq!(agents["group"]["id"], "hyphen-prefixed");
+
+    let human = workspace.run_common(&["overview", "--group", "-Core"]);
+    assert_success(&human);
+    assert!(String::from_utf8_lossy(&human.stdout).contains("-Core"));
+
+    // Missing values still fail at EOF and on empty equals forms.
+    for args in [&["overview", "--group"][..], &["report", "--group="][..]] {
+        let output = workspace.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+
+    // A label that collides with a known option name remains reachable through the equals form.
+    let collision = workspace.run_common_json(&["overview", "--json", "--group=--json"]);
+    assert_eq!(collision["group"]["id"], "option-name");
+    assert_eq!(collision["group"]["name"], "--json");
+}
+
+#[test]
+fn unknown_group_errors_are_sanitized_in_cli_and_mcp() {
+    let workspace = Workspace::new();
+    let secret = "s3cr3t-group-value";
+
+    for command in ["overview", "report", "agents"] {
+        let output = workspace.run_common(&[command, "--json", "--group", secret]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        let message = stderr(&output);
+        assert!(!message.contains(secret), "{command} leaked the group name");
+        assert!(message.to_lowercase().contains("group"), "{command}");
+    }
+
+    let mut payload = Vec::new();
+    for (id, name) in [
+        (70, "observatory_overview"),
+        (71, "observatory_alignment_report"),
+        (72, "observatory_active_agents"),
+    ] {
+        payload.extend(mcp_line(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": {"group": secret}}
+        })));
+    }
+    let run = run_mcp(&workspace, &payload);
+    assert!(run.success);
+    for id in 70..=72 {
+        let result = &response_for(&run, id)["result"];
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains(secret));
+        assert!(text.to_lowercase().contains("group"));
+    }
+}
+
+#[test]
+fn mcp_group_arguments_are_bounded_typed_and_allowlisted() {
+    let workspace = Workspace::new();
+    let long = "g".repeat(129);
+    let padded_over_limit = format!(" {} ", "g".repeat(128));
+    let boundary_group = "g".repeat(128);
+    let mut payload = Vec::new();
+    for (id, name, arguments) in [
+        (80, "observatory_overview", json!({"group": 5})),
+        (81, "observatory_alignment_report", json!({"group": "   "})),
+        (
+            82,
+            "observatory_active_agents",
+            json!({"group": "bad\u{7}"}),
+        ),
+        (83, "observatory_overview", json!({"group": long})),
+        (
+            84,
+            "observatory_overview",
+            json!({"group": "core", "groupName": "core"}),
+        ),
+        (85, "observatory_list_groups", json!({"root": 5})),
+        (86, "observatory_list_groups", json!({"groups": []})),
+        (
+            88,
+            "observatory_overview",
+            json!({"group": padded_over_limit}),
+        ),
+        (89, "observatory_active_agents", json!({"group": "\tcore"})),
+        (90, "observatory_overview", json!({"group": "core\n"})),
+    ] {
+        payload.extend(mcp_line(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        })));
+    }
+    payload.extend(mcp_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 87,
+        "method": "tools/call",
+        "params": {
+            "name": "observatory_overview",
+            "arguments": {"group": "  core  ", "includeAgents": false}
+        }
+    })));
+    payload.extend(mcp_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "tools/call",
+        "params": {
+            "name": "observatory_overview",
+            "arguments": {"group": boundary_group, "includeAgents": false}
+        }
+    })));
+    let run = run_mcp(&workspace, &payload);
+    assert!(run.success);
+    for id in [80, 81, 82, 83, 84, 85, 86, 88, 89, 90] {
+        assert_eq!(error_code(&run, Some(id)), -32602, "id {id}");
+    }
+    let trimmed = &response_for(&run, 87)["result"];
+    assert_eq!(trimmed["isError"], false);
+    assert_eq!(trimmed["structuredContent"]["group"]["id"], "core");
+    let boundary = response_for(&run, 91);
+    assert!(
+        boundary.get("error").is_none(),
+        "128 raw characters are valid"
+    );
+    assert_eq!(boundary["result"]["isError"], true);
 }
 
 struct McpRun {
@@ -960,7 +1408,7 @@ fn mcp_initialize_notifications_and_tools_list() {
     let list = response_for(&tools, 4)["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(list.len(), 5);
+    assert_eq!(list.len(), 6);
     let names: Vec<&str> = list
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -971,9 +1419,11 @@ fn mcp_initialize_notifications_and_tools_list() {
         "observatory_repo_detail",
         "observatory_repo_diff",
         "observatory_active_agents",
+        "observatory_list_groups",
     ] {
         assert!(names.contains(&expected));
     }
+    assert_eq!(names.last(), Some(&"observatory_list_groups"));
     for tool in list {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -987,6 +1437,28 @@ fn mcp_initialize_notifications_and_tools_list() {
         let tool = list.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["repository"]));
     }
+    for name in [
+        "observatory_overview",
+        "observatory_alignment_report",
+        "observatory_active_agents",
+    ] {
+        let tool = list.iter().find(|tool| tool["name"] == name).unwrap();
+        let group = &tool["inputSchema"]["properties"]["group"];
+        assert_eq!(group["type"], "string");
+        assert_eq!(group["minLength"], 1);
+        assert_eq!(group["maxLength"], 128);
+    }
+    let groups = list
+        .iter()
+        .find(|tool| tool["name"] == "observatory_list_groups")
+        .unwrap();
+    assert_eq!(groups["inputSchema"]["additionalProperties"], false);
+    let properties = groups["inputSchema"]["properties"]
+        .as_object()
+        .expect("group properties");
+    assert_eq!(properties.len(), 1);
+    assert!(properties.contains_key("root"));
+    assert!(groups["inputSchema"].get("required").is_none());
 }
 
 #[test]
@@ -1036,7 +1508,7 @@ fn mcp_tool_calls_return_equal_text_and_structured_content() {
     let overview = response_for(&run, 10);
     let structured = &overview["result"]["structuredContent"];
     assert!(structured["repositories"].as_array().unwrap().len() > 0);
-    let expected_sessions = if cfg!(target_os = "macos") { 1 } else { 0 };
+    let expected_sessions = if cfg!(target_os = "macos") { 2 } else { 0 };
     let min_issues = if cfg!(unix) { 2 } else { 1 };
     assert_eq!(
         structured["activeAgents"]["sessions"]

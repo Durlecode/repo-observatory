@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::contracts::NonGitFolder;
+use crate::fs_util::{read_bounded_utf8, BoundedRead};
 
 pub const MAX_SCAN_DEPTH: usize = 12;
 pub const MAX_VISITED_DIRECTORIES: usize = 800;
@@ -574,6 +575,100 @@ pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<Git
         is_worktree,
         workspace_root: root.to_path_buf(),
     })
+}
+
+/// Validates a worktree-list record against the filesystem instead of trusting Git's output.
+/// The worktree directory must exist, its bounded regular `.git` marker must resolve to exactly
+/// `<common_dir>/worktrees/<id>`, and that gitdir's bounded `gitdir` backlink must point back to
+/// the same `.git` marker. Symlinked, excluded, or redirected records are refused. A Git lock only
+/// protects the registration from pruning; it does not invalidate that marker/backlink proof.
+pub fn validate_linked_worktree(
+    path: &Path,
+    common_dir: &Path,
+    root: &Path,
+    excluded: &ExcludedFolders,
+) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() || excluded.matches_path(root, path) {
+        return None;
+    }
+    let link = fs::symlink_metadata(path).ok()?;
+    if link.file_type().is_symlink() || !link.is_dir() {
+        return None;
+    }
+    let canonical = crate::platform::canonicalize_path(path).ok()?;
+    if excluded.matches_path(root, &canonical) {
+        return None;
+    }
+
+    let marker = canonical.join(".git");
+    let marker_info = fs::symlink_metadata(&marker).ok()?;
+    if !marker_info.is_file() {
+        return None;
+    }
+    let marker_text = match read_bounded_utf8(&marker, MAX_GIT_MARKER_BYTES) {
+        BoundedRead::Text(text) => text,
+        _ => return None,
+    };
+    let raw_gitdir = marker_text
+        .strip_prefix("gitdir: ")?
+        .trim_end_matches(['\r', '\n']);
+    if raw_gitdir.is_empty() || raw_gitdir.contains('\0') {
+        return None;
+    }
+    let target = crate::platform::canonicalize_path(canonical.join(raw_gitdir)).ok()?;
+    if !is_contained(common_dir, &target) {
+        return None;
+    }
+    let target_info = fs::metadata(&target).ok()?;
+    if !target_info.is_dir() {
+        return None;
+    }
+    let worktrees_dir = crate::platform::canonicalize_path(common_dir.join("worktrees")).ok()?;
+    if target.parent() != Some(worktrees_dir.as_path()) {
+        return None;
+    }
+    let id = target.file_name()?.to_str()?;
+    if id.is_empty()
+        || id.len() > 128
+        || id.contains('/')
+        || id.contains('\\')
+        || id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let backlink_path = target.join("gitdir");
+    let backlink_info = fs::symlink_metadata(&backlink_path).ok()?;
+    if !backlink_info.is_file() {
+        return None;
+    }
+    let backlink = match read_bounded_utf8(&backlink_path, MAX_GIT_MARKER_BYTES) {
+        BoundedRead::Text(text) => text,
+        _ => return None,
+    };
+    let raw_backlink = backlink.trim_end_matches(['\r', '\n']);
+    if raw_backlink.is_empty() || raw_backlink.contains('\0') {
+        return None;
+    }
+    let backlink_target = Path::new(raw_backlink);
+    // `git worktree list` canonicalizes before this helper sees the path, so an excluded alias
+    // would otherwise borrow the registered path's proof. Check the raw registration spelling
+    // from the backlink (absolute, or relative to the admin target) before canonical comparison.
+    let raw_marker = if backlink_target.is_absolute() {
+        backlink_target.to_path_buf()
+    } else {
+        target.join(backlink_target)
+    };
+    let raw_checkout = normalize_lexical(&raw_marker)?.parent()?.to_path_buf();
+    if excluded.matches_path(root, &raw_checkout) {
+        return None;
+    }
+    let resolved_backlink = if backlink_target.is_absolute() {
+        crate::platform::canonicalize_path(backlink_target).ok()?
+    } else {
+        crate::platform::canonicalize_path(target.join(backlink_target)).ok()?
+    };
+    let expected_marker = crate::platform::canonicalize_path(&marker).ok()?;
+    (resolved_backlink == expected_marker).then_some(canonical)
 }
 
 const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;

@@ -518,8 +518,21 @@ pub async fn inspect_active_agents_with_folders(
     repositories: &[(String, PathBuf)],
     non_git_folders: &[NonGitFolder],
 ) -> ActiveAgents {
-    let scan_root = root.to_path_buf();
-    let local_scan = tokio::task::spawn_blocking(move || local_agents::scan_local_agents(&scan_root));
+    inspect_active_agents_with_scope(root, repositories, non_git_folders, &[root.to_path_buf()])
+        .await
+}
+
+/// Uses one PID pass confined to the supplied anchors. Tern sessions still bind through
+/// `repositories`, so explicit repository ids win over derived worktree paths.
+pub async fn inspect_active_agents_with_scope(
+    root: &Path,
+    repositories: &[(String, PathBuf)],
+    non_git_folders: &[NonGitFolder],
+    anchors: &[PathBuf],
+) -> ActiveAgents {
+    let scan_anchors = anchors.to_vec();
+    let local_scan =
+        tokio::task::spawn_blocking(move || local_agents::scan_local_agents_in(&scan_anchors));
 
     let tern_result = match resolve_tern() {
         Some(tern) => match inspect_raw(&tern, root).await {

@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -11,14 +11,21 @@ use tokio::task::JoinSet;
 
 use crate::activity;
 use crate::contracts::{
-    ActivityThreshold, BranchHygieneSummary, DiffResult, NonGitFolder, RepositoryActivity,
-    RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings, SubmoduleHygieneSummary,
+    ActivityThreshold, BranchHygieneSummary, DiffResult, GroupConsistencySummary, GroupScope,
+    GroupSubmoduleConsumer, GroupsList, NonGitFolder, RepoGroup, RepositoryActivity,
+    RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings, SharedSubmoduleMismatch,
+    SubmoduleHygieneSummary, SubmoduleState, WorktreeInfo,
 };
 use crate::error::AppError;
 use crate::git::{self, DiffRequest};
+use crate::groups;
 use crate::harness::{self, ActiveAgents, AgentSource, AgentState};
+use crate::local_modification::is_safe_relative_path;
 use crate::metadata;
 use crate::settings::SettingsStore;
+use crate::submodules::{
+    SubmoduleCorrelation, SubmoduleKey, WorkspaceRepoRef, WorkspaceSubmoduleCatalog,
+};
 use crate::time_util::{now_iso, parse_iso};
 
 const SCAN_CONCURRENCY: usize = 6;
@@ -90,6 +97,8 @@ pub struct Overview {
     #[serde(default)]
     pub non_git_folders: Vec<NonGitFolder>,
     pub active_agents: Option<ActiveAgents>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupScope>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +191,8 @@ pub struct AlignmentReport {
     #[serde(default)]
     pub non_git_folders: Vec<NonGitFolder>,
     pub active_agents: Option<ActiveAgents>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupScope>,
 }
 
 pub struct QueryContext {
@@ -225,12 +236,76 @@ impl QueryContext {
         })
     }
 
+    /// Lists configured groups for the current root. Pure settings read: no Git command and no
+    /// filesystem walk, so it stays cheap even for a large workspace.
+    pub fn list_groups(&self) -> GroupsList {
+        let Some(root) = self.root.as_deref() else {
+            let mut warnings = self.load_warnings.clone();
+            warnings.push(
+                "No workspace folder is configured; configure a root before using groups."
+                    .to_string(),
+            );
+            return GroupsList {
+                root: None,
+                groups: Vec::new(),
+                warnings,
+            };
+        };
+        let root_string = root.to_string_lossy().into_owned();
+        let groups = groups::groups_for_root(&self.settings.repo_groups, &root_string)
+            .into_iter()
+            .cloned()
+            .collect();
+        GroupsList {
+            root: Some(root_string),
+            groups,
+            warnings: self.load_warnings.clone(),
+        }
+    }
+
+    fn resolve_group(&self, query: Option<&str>) -> Result<Option<RepoGroup>, AppError> {
+        let Some(query) = query else {
+            return Ok(None);
+        };
+        let root = self.root.as_deref().ok_or_else(|| {
+            AppError::not_found(
+                "No workspace folder is configured; call observatory_list_groups to inspect groups.",
+            )
+        })?;
+        if !root.is_dir() {
+            return Err(AppError::not_found(
+                "The workspace folder no longer exists; call observatory_list_groups after configuring a valid root.",
+            ));
+        }
+        let Some(query) = groups::parse_group_reference(query) else {
+            return Err(AppError::new(
+                "Invalid group reference; call observatory_list_groups to list groups.",
+            ));
+        };
+        let root_string = root.to_string_lossy();
+        Ok(Some(
+            groups::resolve_group(&self.settings.repo_groups, &root_string, query)
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::not_found(
+                        "Repository group not found; call observatory_list_groups to list groups.",
+                    )
+                })?,
+        ))
+    }
+
     pub async fn overview(
         &self,
         filter: OverviewFilter,
         query: Option<&str>,
         include_agents: bool,
+        group: Option<&str>,
     ) -> Result<Overview, AppError> {
+        if let Some(group) = self.resolve_group(group)? {
+            return self
+                .overview_group(&group, filter, query, include_agents)
+                .await;
+        }
         let WorkspaceScan {
             root,
             repositories: summaries,
@@ -295,10 +370,18 @@ impl QueryContext {
             repositories,
             non_git_folders,
             active_agents: agents,
+            group: None,
         })
     }
 
-    pub async fn report(&self, include_agents: bool) -> Result<AlignmentReport, AppError> {
+    pub async fn alignment_report(
+        &self,
+        include_agents: bool,
+        group: Option<&str>,
+    ) -> Result<AlignmentReport, AppError> {
+        if let Some(group) = self.resolve_group(group)? {
+            return self.alignment_report_group(&group, include_agents).await;
+        }
         let WorkspaceScan {
             root,
             repositories: summaries,
@@ -371,124 +454,22 @@ impl QueryContext {
             })
             .collect();
 
-        let conflicts_or_errors = collect_report_items(
-            &items,
-            has_conflict_or_error_item,
-            &pins,
-            |item| item.conflicts as i64 + i64::from(item.error.is_some()),
-        );
-        let legacy_master = collect_report_items(
-            &items,
-            |item| item.hygiene.uses_legacy_master,
-            &pins,
-            |_| 0,
-        );
-        let behind_upstream = collect_report_items(
-            &items,
-            |item| item.hygiene.behind_upstream,
-            &pins,
-            |item| item.behind,
-        );
-        let detached_head = collect_report_items(
-            &items,
-            |item| item.hygiene.has_detached_head,
-            &pins,
-            |_| 0,
-        );
-        let agent_work = collect_report_items(
-            &items,
-            |item| item.is_agent_branch || item.is_worktree || item.worktrees_count > 1,
-            &pins,
-            |item| item.active_agents as i64 + item.worktrees_count as i64,
-        );
-        let dirty = collect_report_items(&items, is_modified_item, &pins, |item| {
-            (item.staged + item.unstaged + item.untracked + item.conflicts) as i64
-        });
-        let stale_branches = collect_report_items(
-            &items,
-            |item| item.branches.merged_count > 0 || item.branches.gone_count > 0,
-            &pins,
-            |item| (item.branches.merged_count + item.branches.gone_count) as i64,
-        );
-        let submodule_issues = collect_report_items(
-            &items,
-            |item| item.submodules.has_attention(),
-            &pins,
-            |item| {
-                (item.submodules.dirty + item.submodules.drifted + item.submodules.uninitialized)
-                    as i64
+        Ok(assemble_alignment_report(
+            ReportContext {
+                root,
+                total_repositories,
+                non_git_folders,
+                agents,
+                excluded_folders,
+                warnings,
+                scanned_at,
+                group: None,
             },
-        );
-        let missing_agents_doc = collect_report_items(&items, missing_agents_doc, &pins, |item| {
-            item.active_agents as i64
-        });
-
-        let merged_branches: usize = items
-            .iter()
-            .map(|item| item.branches.merged_count)
-            .sum();
-        let gone_branches: usize = items
-            .iter()
-            .map(|item| item.branches.gone_count)
-            .sum();
-        let dirty_submodules: usize = items.iter().map(|item| item.submodules.dirty).sum();
-        let drifted_submodules: usize = items.iter().map(|item| item.submodules.drifted).sum();
-        let uninitialized_submodules: usize = items
-            .iter()
-            .map(|item| item.submodules.uninitialized)
-            .sum();
-
-        let counts = AlignmentCounts {
-            conflicts_or_errors: conflicts_or_errors.len(),
-            legacy_master: legacy_master.len(),
-            behind_upstream: behind_upstream.len(),
-            can_fast_forward: items
-                .iter()
-                .filter(|item| item.hygiene.can_fast_forward)
-                .count(),
-            detached_head: detached_head.len(),
-            agent_branches: items
-                .iter()
-                .filter(|item| item.is_agent_branch)
-                .count(),
-            linked_worktrees: items.iter().filter(|item| item.is_worktree).count(),
-            dirty: dirty.len(),
-            missing_agents_doc: missing_agents_doc.len(),
-            active_omp_sessions: agents
-                .as_ref()
-                .map_or(0, |agents| agents.sessions.len()),
-            merged_branches,
-            gone_branches,
-            non_git_folders: non_git_folders.len(),
-            unversioned_agent_sessions: agents
-                .as_ref()
-                .map_or(0, |agents| agents.unversioned_sessions.len()),
-            outside_root_worktrees: unique_outside_root_worktrees.len(),
-            prunable_worktrees: unique_prunable_worktrees.len(),
-            dirty_submodules,
-            drifted_submodules,
-            uninitialized_submodules,
-        };
-
-        Ok(AlignmentReport {
-            root: root.map(|path| path.to_string_lossy().into_owned()),
-            scanned_at,
-            excluded_folders,
-            warnings,
-            total_repositories,
-            counts,
-            conflicts_or_errors,
-            legacy_master,
-            behind_upstream,
-            detached_head,
-            agent_work,
-            dirty,
-            stale_branches,
-            submodule_issues,
-            missing_agents_doc,
-            non_git_folders,
-            active_agents: agents,
-        })
+            items,
+            &pins,
+            unique_outside_root_worktrees.len(),
+            unique_prunable_worktrees.len(),
+        ))
     }
 
     pub async fn repo(&self, repository: &str) -> Result<RepositoryDetail, AppError> {
@@ -538,7 +519,10 @@ impl QueryContext {
         git::repository_diff(&candidate.path, Some(&validated), request).await
     }
 
-    pub async fn agents(&self) -> Result<ActiveAgents, AppError> {
+    pub async fn active_agents(&self, group: Option<&str>) -> Result<ActiveAgents, AppError> {
+        if let Some(group) = self.resolve_group(group)? {
+            return self.group_agents_only(&group).await;
+        }
         let Some(root) = self.root.clone() else {
             return Ok(ActiveAgents::default());
         };
@@ -557,6 +541,106 @@ impl QueryContext {
             &discovery.non_git_folders,
         )
         .await)
+    }
+
+    async fn overview_group(
+        &self,
+        group: &RepoGroup,
+        filter: OverviewFilter,
+        query: Option<&str>,
+        include_agents: bool,
+    ) -> Result<Overview, AppError> {
+        let result = self.scan_group(group, include_agents).await?;
+        let pins = pin_ranks(&self.settings.pinned_repos);
+        let sessions = count_sessions(result.agents.as_ref());
+        let now = parsed_millis(&result.scanned_at);
+        let threshold_ms = self
+            .settings
+            .activity_threshold
+            .duration()
+            .num_milliseconds();
+        let needle = query
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_lowercase);
+
+        let mut repositories: Vec<OverviewRepository> = result
+            .members
+            .iter()
+            .map(|member| {
+                let summary = &member.summary;
+                OverviewRepository {
+                    relative_path: member.configured_path.clone(),
+                    pinned: pins.contains_key(&summary.id),
+                    active_agents: sessions.get(&summary.id).copied().unwrap_or(0),
+                    recently_active: is_recently_active(summary, now, threshold_ms),
+                    summary: summary.clone(),
+                }
+            })
+            .collect();
+        repositories.retain(|repository| filter.matches(repository));
+        if let Some(needle) = needle.as_deref() {
+            repositories.retain(|repository| matches_query(repository, needle));
+        }
+        // Group order is the configured order; pins and severity never reorder a scoped view.
+        let scope = self.group_scope(group, &result);
+        Ok(Overview {
+            root: Some(result.root.to_string_lossy().into_owned()),
+            scanned_at: result.scanned_at,
+            excluded_folders: self.settings.excluded_folders.clone(),
+            warnings: result.warnings,
+            total_repositories: result.members.len(),
+            activity_threshold: self.settings.activity_threshold,
+            repositories,
+            non_git_folders: Vec::new(),
+            active_agents: result.agents,
+            group: Some(scope),
+        })
+    }
+
+    async fn alignment_report_group(
+        &self,
+        group: &RepoGroup,
+        include_agents: bool,
+    ) -> Result<AlignmentReport, AppError> {
+        let result = self.scan_group(group, include_agents).await?;
+        let pins = pin_ranks(&self.settings.pinned_repos);
+        let sessions = count_sessions(result.agents.as_ref());
+        let mut unique_outside_root_worktrees = HashSet::new();
+        let mut unique_prunable_worktrees = HashSet::new();
+        for member in &result.members {
+            for worktree in &member.summary.worktrees {
+                if worktree.outside_root {
+                    unique_outside_root_worktrees.insert(worktree.path.clone());
+                }
+                if worktree.prunable {
+                    unique_prunable_worktrees.insert(worktree.path.clone());
+                }
+            }
+        }
+        let items: Vec<ReportItem> = result
+            .members
+            .iter()
+            .map(|member| report_item(member, &pins, &sessions))
+            .collect();
+        let total_repositories = result.members.len();
+        let scope = self.group_scope(group, &result);
+        Ok(assemble_alignment_report(
+            ReportContext {
+                root: Some(result.root),
+                total_repositories,
+                non_git_folders: Vec::new(),
+                agents: result.agents,
+                excluded_folders: self.settings.excluded_folders.clone(),
+                warnings: result.warnings,
+                scanned_at: result.scanned_at,
+                group: Some(scope),
+            },
+            items,
+            &pins,
+            unique_outside_root_worktrees.len(),
+            unique_prunable_worktrees.len(),
+        ))
     }
 
     async fn discovered_candidates(&self) -> Result<(PathBuf, Vec<Candidate>), AppError> {
@@ -716,6 +800,740 @@ impl QueryContext {
             scanned_at,
             activity_threshold: self.settings.activity_threshold,
         }
+    }
+
+    /// Resolves configured group repositories without walking unrelated directories. Pure
+    /// filesystem validation: no Git subprocess runs here.
+    fn classify_group_repos(&self, group: &RepoGroup, root: &Path) -> GroupCandidates {
+        let excluded = metadata::ExcludedFolders::from_values(&self.settings.excluded_folders);
+        let mut candidates = GroupCandidates {
+            configured: group.repos.clone(),
+            ..GroupCandidates::default()
+        };
+        let mut seen = HashSet::new();
+        for configured in &group.repos {
+            if configured.is_empty()
+                || configured.contains('\\')
+                || configured.chars().any(char::is_control)
+                || !is_safe_relative_path(configured)
+            {
+                candidates.missing.push(configured.clone());
+                candidates.warnings.push(format!(
+                    "Group repository `{}` has an invalid relative path; it was not inspected",
+                    clean_text(configured)
+                ));
+                continue;
+            }
+            let lexical = root.join(configured);
+            if excluded.matches_path(root, &lexical) {
+                candidates.excluded.push(configured.clone());
+                continue;
+            }
+            let canonical = match crate::platform::canonicalize_path(&lexical) {
+                Ok(canonical) => canonical,
+                Err(_) => {
+                    candidates.missing.push(configured.clone());
+                    candidates.warnings.push(format!(
+                        "Group repository `{}` was not found",
+                        clean_text(configured)
+                    ));
+                    continue;
+                }
+            };
+            if !metadata::is_contained(root, &canonical) {
+                candidates.missing.push(configured.clone());
+                candidates.warnings.push(format!(
+                    "Group repository `{}` resolves outside the workspace folder",
+                    clean_text(configured)
+                ));
+                continue;
+            }
+            if excluded.matches_path(root, &canonical) {
+                candidates.excluded.push(configured.clone());
+                continue;
+            }
+            let Some(meta) = metadata::validate_repository_metadata(&canonical, root) else {
+                candidates.missing.push(configured.clone());
+                candidates.warnings.push(format!(
+                    "Group repository `{}` is missing, not a Git repository, or has metadata outside the workspace folder",
+                    clean_text(configured)
+                ));
+                continue;
+            };
+            if !seen.insert(canonical.clone()) {
+                candidates.warnings.push(format!(
+                    "Group repository `{}` duplicates an earlier entry; it was inspected once",
+                    clean_text(configured)
+                ));
+                continue;
+            }
+            candidates
+                .entries
+                .push((configured.clone(), canonical, meta));
+        }
+        candidates
+    }
+
+    async fn scan_group(
+        &self,
+        group: &RepoGroup,
+        include_agents: bool,
+    ) -> Result<GroupScanResult, AppError> {
+        let scanned_at = now_iso();
+        let root = self.root.clone().ok_or_else(|| {
+            AppError::not_found(
+                "No workspace folder is configured; call observatory_list_groups to inspect groups.",
+            )
+        })?;
+        if !root.is_dir() {
+            return Err(AppError::not_found(
+                "The workspace folder no longer exists; call observatory_list_groups after configuring a valid root.",
+            ));
+        }
+        let mut warnings = self.load_warnings.clone();
+        // An empty group scans nothing; it never expands to every repository under the root.
+        let candidates = self.classify_group_repos(group, &root);
+        warnings.extend(candidates.warnings.iter().cloned());
+        let (activity_records, activity_warnings) =
+            activity::load_readonly_records(&self.data_dir);
+        warnings.extend(activity_warnings);
+
+        let workspace_refs: Vec<WorkspaceRepoRef> = candidates
+            .entries
+            .iter()
+            .map(|(_, path, meta)| WorkspaceRepoRef {
+                id: git::repository_id(path),
+                name: path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+                path: path.clone(),
+                common_dir: meta.common_dir.clone(),
+            })
+            .collect();
+        let needs_catalog = candidates
+            .entries
+            .iter()
+            .any(|(_, path, _)| crate::submodules::count_submodules(path) > 0);
+        let catalog = if needs_catalog {
+            WorkspaceSubmoduleCatalog::new(&workspace_refs, root.clone()).map(Arc::new)
+        } else {
+            None
+        };
+        let mut members = inspect_group_members(&root, candidates.entries, catalog).await;
+        for member in &mut members {
+            member.summary.activity = activity_records.get(&member.summary.path).cloned();
+        }
+
+        let agents = if include_agents {
+            let excluded = metadata::ExcludedFolders::from_values(&self.settings.excluded_folders);
+            let agent_members: Vec<GroupAgentMember> = members
+                .iter()
+                .filter(|member| member.summary.error.is_none())
+                .map(|member| GroupAgentMember {
+                    id: member.summary.id.clone(),
+                    path: PathBuf::from(&member.summary.path),
+                    common_dir: member.common_dir.clone(),
+                    worktrees: member.summary.worktrees.clone(),
+                })
+                .collect();
+            Some(group_agents(&root, &excluded, &agent_members).await)
+        } else {
+            None
+        };
+        let consistency = group_consistency(&members);
+        Ok(GroupScanResult {
+            root,
+            configured_repos: candidates.configured,
+            missing_repos: candidates.missing,
+            excluded_repos: candidates.excluded,
+            consistency,
+            members,
+            agents,
+            warnings,
+            scanned_at,
+        })
+    }
+
+    /// Standalone group agent query: metadata validation, the secure config preflight, and the
+    /// worktree list only. No repository status, branch, or submodule inspection runs.
+    async fn group_agents_only(&self, group: &RepoGroup) -> Result<ActiveAgents, AppError> {
+        let root = self.root.clone().ok_or_else(|| {
+            AppError::not_found(
+                "No workspace folder is configured; call observatory_list_groups to inspect groups.",
+            )
+        })?;
+        if !root.is_dir() {
+            return Err(AppError::not_found(
+                "The workspace folder no longer exists; call observatory_list_groups after configuring a valid root.",
+            ));
+        }
+        let GroupCandidates {
+            configured: configured_repos,
+            entries,
+            missing: missing_repos,
+            excluded: excluded_repos,
+            warnings: _,
+        } = self.classify_group_repos(group, &root);
+        let excluded = metadata::ExcludedFolders::from_values(&self.settings.excluded_folders);
+
+        let total = entries.len();
+        let semaphore = Arc::new(Semaphore::new(SCAN_CONCURRENCY));
+        let mut tasks = JoinSet::new();
+        for (index, (_, path, _)) in entries.into_iter().enumerate() {
+            let permit = match Arc::clone(&semaphore).acquire_owned().await {
+                Ok(permit) => permit,
+                Err(_) => break,
+            };
+            let workspace_root = root.clone();
+            tasks.spawn(async move {
+                let _permit = permit;
+                let member = match prepare_candidate(&path, &workspace_root).await {
+                    Ok(validated) => {
+                        let worktrees = git::worktree_list(&path, Some(&validated)).await;
+                        Some(GroupAgentMember {
+                            id: git::repository_id(&path),
+                            path,
+                            common_dir: validated.common_dir.clone(),
+                            worktrees: worktrees.unwrap_or_default(),
+                        })
+                    }
+                    // A failed preflight is not a safe agent scope.
+                    Err(_) => None,
+                };
+                (index, member)
+            });
+        }
+
+        let mut members: Vec<Option<GroupAgentMember>> = (0..total).map(|_| None).collect();
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((index, Some(member))) = joined {
+                if let Some(slot) = members.get_mut(index) {
+                    *slot = Some(member);
+                }
+            }
+        }
+        let members: Vec<GroupAgentMember> = members.into_iter().flatten().collect();
+
+        let mut agents = group_agents(&root, &excluded, &members).await;
+        agents.group = Some(GroupScope {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            note: group.note.clone(),
+            configured_repos,
+            missing_repos,
+            excluded_repos,
+            consistency: None,
+        });
+        Ok(agents)
+    }
+
+    fn group_scope(&self, group: &RepoGroup, result: &GroupScanResult) -> GroupScope {
+        GroupScope {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            note: group.note.clone(),
+            configured_repos: result.configured_repos.clone(),
+            missing_repos: result.missing_repos.clone(),
+            excluded_repos: result.excluded_repos.clone(),
+            consistency: Some(result.consistency.clone()),
+        }
+    }
+}
+
+type GroupCandidateEntry = (String, PathBuf, metadata::GitMetadata);
+
+#[derive(Default)]
+struct GroupCandidates {
+    configured: Vec<String>,
+    entries: Vec<GroupCandidateEntry>,
+    missing: Vec<String>,
+    excluded: Vec<String>,
+    warnings: Vec<String>,
+}
+
+struct GroupMemberScan {
+    configured_path: String,
+    common_dir: PathBuf,
+    summary: RepositorySummary,
+    correlations: Vec<SubmoduleCorrelation>,
+}
+
+struct GroupScanResult {
+    root: PathBuf,
+    configured_repos: Vec<String>,
+    missing_repos: Vec<String>,
+    excluded_repos: Vec<String>,
+    consistency: GroupConsistencySummary,
+    members: Vec<GroupMemberScan>,
+    agents: Option<ActiveAgents>,
+    warnings: Vec<String>,
+    scanned_at: String,
+}
+
+/// Bounded inspection of already validated group members. Each task keeps the secure config
+/// preflight, the shared catalog, and the shared concurrency limit.
+async fn inspect_group_members(
+    root: &Path,
+    entries: Vec<GroupCandidateEntry>,
+    catalog: Option<Arc<WorkspaceSubmoduleCatalog>>,
+) -> Vec<GroupMemberScan> {
+    let total = entries.len();
+    let semaphore = Arc::new(Semaphore::new(SCAN_CONCURRENCY));
+    let mut tasks = JoinSet::new();
+    for (index, (configured_path, path, meta)) in entries.into_iter().enumerate() {
+        let permit = match Arc::clone(&semaphore).acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => break,
+        };
+        let catalog = catalog.clone();
+        let workspace_root = root.to_path_buf();
+        tasks.spawn(async move {
+            let _permit = permit;
+            let is_worktree = meta.is_worktree;
+            let fallback_common_dir = meta.common_dir.clone();
+            let member = match prepare_candidate(&path, &workspace_root).await {
+                Ok(validated) => {
+                    let common_dir = validated.common_dir.clone();
+                    match git::inspect_repository_with_catalog(&path, Some(&validated), catalog)
+                        .await
+                    {
+                        Ok(inspection) => GroupMemberScan {
+                            configured_path,
+                            common_dir,
+                            correlations: inspection.submodules.correlations,
+                            summary: inspection.summary,
+                        },
+                        Err(error) => GroupMemberScan {
+                            configured_path,
+                            common_dir,
+                            correlations: Vec::new(),
+                            summary: git::failed_summary(&path, error.message(), is_worktree),
+                        },
+                    }
+                }
+                Err(error) => GroupMemberScan {
+                    configured_path,
+                    common_dir: fallback_common_dir,
+                    correlations: Vec::new(),
+                    summary: git::failed_summary(&path, error.message(), is_worktree),
+                },
+            };
+            (index, member)
+        });
+    }
+
+    let mut members: Vec<Option<GroupMemberScan>> = (0..total).map(|_| None).collect();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((index, member)) = joined {
+            if let Some(slot) = members.get_mut(index) {
+                *slot = Some(member);
+            }
+        }
+    }
+    members.into_iter().flatten().collect()
+}
+
+struct GroupAgentMember {
+    id: String,
+    path: PathBuf,
+    common_dir: PathBuf,
+    worktrees: Vec<WorktreeInfo>,
+}
+
+/// Agent scope for a group: explicit member paths plus worktree paths proven by their bounded
+/// `.git` marker and gitdir backlink. Git's worktree-list record alone is never proof; explicit
+/// member ids win on a path and missing/bare/prunable entries stay in public summaries.
+async fn group_agents(
+    root: &Path,
+    excluded: &metadata::ExcludedFolders,
+    members: &[GroupAgentMember],
+) -> ActiveAgents {
+    let mut repositories: Vec<(String, PathBuf)> = Vec::with_capacity(members.len());
+    let mut anchors: Vec<PathBuf> = Vec::with_capacity(members.len());
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for member in members {
+        if seen.insert(member.path.clone()) {
+            repositories.push((member.id.clone(), member.path.clone()));
+            anchors.push(member.path.clone());
+        }
+    }
+    for member in members {
+        for worktree in &member.worktrees {
+            if worktree.is_bare || worktree.prunable || worktree.path.is_empty() {
+                continue;
+            }
+            let path = PathBuf::from(&worktree.path);
+            let Some(canonical) =
+                metadata::validate_linked_worktree(&path, &member.common_dir, root, excluded)
+            else {
+                continue;
+            };
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            repositories.push((member.id.clone(), canonical.clone()));
+            anchors.push(canonical);
+        }
+    }
+    // No non-Git folders: a group never binds unrelated or unversioned sessions.
+    harness::inspect_active_agents_with_scope(root, &repositories, &[], &anchors).await
+}
+
+fn report_item(
+    member: &GroupMemberScan,
+    pins: &HashMap<String, usize>,
+    sessions: &HashMap<String, usize>,
+) -> ReportItem {
+    let summary = &member.summary;
+    ReportItem {
+        id: summary.id.clone(),
+        name: summary.name.clone(),
+        relative_path: member.configured_path.clone(),
+        path: summary.path.clone(),
+        branch: summary.branch.clone(),
+        upstream: summary.upstream.clone(),
+        ahead: summary.ahead,
+        behind: summary.behind,
+        staged: summary.staged,
+        unstaged: summary.unstaged,
+        untracked: summary.untracked,
+        conflicts: summary.conflicts,
+        hygiene: summary.hygiene,
+        branches: summary.branches,
+        worktrees_count: summary.worktrees.len(),
+        outside_root_worktrees: summary
+            .worktrees
+            .iter()
+            .filter(|worktree| worktree.outside_root)
+            .count(),
+        prunable_worktrees: summary
+            .worktrees
+            .iter()
+            .filter(|worktree| worktree.prunable)
+            .count(),
+        submodule_count: summary.submodule_count,
+        submodules: summary.submodules,
+        is_agent_branch: summary.is_agent_branch,
+        is_worktree: summary.is_worktree,
+        pinned: pins.contains_key(&summary.id),
+        active_agents: sessions.get(&summary.id).copied().unwrap_or(0),
+        error: summary.error.clone(),
+    }
+}
+
+struct SubmoduleObservation<'a> {
+    repository_id: &'a str,
+    repository_name: &'a str,
+    relative_path: &'a str,
+    correlation: &'a SubmoduleCorrelation,
+}
+
+/// The branch a successful, attached member actually reports. `unknown` is the failed-summary
+/// placeholder, not a reserved branch name, so a real `unknown` branch is a normal distinct value.
+fn successful_branch(summary: &RepositorySummary) -> Option<&str> {
+    if summary.error.is_some() || summary.hygiene.has_detached_head || summary.branch == "HEAD" {
+        return None;
+    }
+    Some(summary.branch.as_str())
+}
+
+fn group_consistency(members: &[GroupMemberScan]) -> GroupConsistencySummary {
+    let mut branches = BTreeSet::new();
+    let mut all_successful = !members.is_empty();
+    for member in members {
+        match successful_branch(&member.summary) {
+            Some(branch) => {
+                branches.insert(branch.to_string());
+            }
+            None => all_successful = false,
+        }
+    }
+    let branches_aligned = all_successful && branches.len() <= 1;
+
+    let mut grouped: BTreeMap<SubmoduleKey, Vec<SubmoduleObservation>> = BTreeMap::new();
+    for member in members {
+        for correlation in &member.correlations {
+            grouped
+                .entry(correlation.key.clone())
+                .or_default()
+                .push(SubmoduleObservation {
+                    repository_id: &member.summary.id,
+                    repository_name: &member.summary.name,
+                    relative_path: &member.configured_path,
+                    correlation,
+                });
+        }
+    }
+
+    let mut shared_submodule_mismatches = Vec::new();
+    for observations in grouped.into_values() {
+        let distinct_consumers: BTreeSet<&str> = observations
+            .iter()
+            .map(|observation| observation.repository_id)
+            .collect();
+        let has_linked_member = observations
+            .iter()
+            .any(|observation| observation.correlation.linked_repository_id.is_some());
+        if distinct_consumers.len() < 2 && !has_linked_member {
+            continue;
+        }
+
+        let mut effective_commits = BTreeSet::new();
+        let mut missing_commit = false;
+        let mut uninitialized = false;
+        let mut initialized = false;
+        for observation in &observations {
+            let correlation = observation.correlation;
+            if correlation.state == SubmoduleState::Uninitialized {
+                uninitialized = true;
+            }
+            if correlation.checked_out_commit.is_some() {
+                initialized = true;
+            }
+            match correlation
+                .checked_out_commit
+                .as_deref()
+                .or(correlation.expected_commit.as_deref())
+            {
+                Some(commit) => {
+                    effective_commits.insert(commit.to_string());
+                }
+                None => missing_commit = true,
+            }
+        }
+        let commits_diverge_between_consumers = distinct_consumers.len() >= 2
+            && (effective_commits.len() > 1
+                || (missing_commit && !effective_commits.is_empty())
+                || (uninitialized && initialized));
+        let differs_from_linked_head = observations.iter().any(|observation| {
+            let correlation = observation.correlation;
+            if correlation.behind_linked_head {
+                return true;
+            }
+            match (
+                correlation.linked_head_commit.as_deref(),
+                correlation
+                    .checked_out_commit
+                    .as_deref()
+                    .or(correlation.expected_commit.as_deref()),
+            ) {
+                (Some(linked), Some(effective)) => linked != effective,
+                _ => false,
+            }
+        });
+        if !commits_diverge_between_consumers && !differs_from_linked_head {
+            continue;
+        }
+
+        let mut consumers: Vec<GroupSubmoduleConsumer> = observations
+            .iter()
+            .map(|observation| {
+                let correlation = observation.correlation;
+                GroupSubmoduleConsumer {
+                    repository_id: observation.repository_id.to_string(),
+                    repository_name: observation.repository_name.to_string(),
+                    relative_path: observation.relative_path.to_string(),
+                    submodule_path: correlation.submodule_path.clone(),
+                    expected_commit: correlation.expected_commit.clone(),
+                    checked_out_commit: correlation.checked_out_commit.clone(),
+                    state: correlation.state,
+                    behind_linked_head: correlation.behind_linked_head,
+                }
+            })
+            .collect();
+        consumers.sort_by(|left, right| {
+            left.relative_path
+                .cmp(&right.relative_path)
+                .then_with(|| left.repository_id.cmp(&right.repository_id))
+                .then_with(|| left.submodule_path.cmp(&right.submodule_path))
+        });
+
+        let linked = observations.iter().find_map(|observation| {
+            observation
+                .correlation
+                .linked_repository_id
+                .as_ref()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        observation.correlation.linked_repository_name.clone(),
+                    )
+                })
+        });
+        let linked_head_commit = observations
+            .iter()
+            .find_map(|observation| observation.correlation.linked_head_commit.clone());
+        let submodule_key = observations
+            .iter()
+            .map(|observation| observation.correlation.key_label.clone())
+            .next()
+            .unwrap_or_default();
+
+        shared_submodule_mismatches.push(SharedSubmoduleMismatch {
+            submodule_key,
+            linked_repository_id: linked.as_ref().map(|(id, _)| id.clone()),
+            linked_repository_name: linked.as_ref().and_then(|(_, name)| name.clone()),
+            linked_head_commit,
+            commits_diverge_between_consumers,
+            differs_from_linked_head,
+            consumers,
+        });
+    }
+
+    GroupConsistencySummary {
+        distinct_branches: branches.into_iter().collect(),
+        branches_aligned,
+        shared_submodule_mismatches,
+    }
+}
+
+struct ReportContext {
+    root: Option<PathBuf>,
+    total_repositories: usize,
+    non_git_folders: Vec<NonGitFolder>,
+    agents: Option<ActiveAgents>,
+    excluded_folders: Vec<String>,
+    warnings: Vec<String>,
+    scanned_at: String,
+    group: Option<GroupScope>,
+}
+
+fn assemble_alignment_report(
+    context: ReportContext,
+    items: Vec<ReportItem>,
+    pins: &HashMap<String, usize>,
+    outside_root_worktrees: usize,
+    prunable_worktrees: usize,
+) -> AlignmentReport {
+    let ReportContext {
+        root,
+        total_repositories,
+        non_git_folders,
+        agents,
+        excluded_folders,
+        warnings,
+        scanned_at,
+        group,
+    } = context;
+    let conflicts_or_errors = collect_report_items(
+        &items,
+        has_conflict_or_error_item,
+        pins,
+        |item| item.conflicts as i64 + i64::from(item.error.is_some()),
+    );
+    let legacy_master = collect_report_items(
+        &items,
+        |item| item.hygiene.uses_legacy_master,
+        pins,
+        |_| 0,
+    );
+    let behind_upstream = collect_report_items(
+        &items,
+        |item| item.hygiene.behind_upstream,
+        pins,
+        |item| item.behind,
+    );
+    let detached_head = collect_report_items(
+        &items,
+        |item| item.hygiene.has_detached_head,
+        pins,
+        |_| 0,
+    );
+    let agent_work = collect_report_items(
+        &items,
+        |item| item.is_agent_branch || item.is_worktree || item.worktrees_count > 1,
+        pins,
+        |item| item.active_agents as i64 + item.worktrees_count as i64,
+    );
+    let dirty = collect_report_items(&items, is_modified_item, pins, |item| {
+        (item.staged + item.unstaged + item.untracked + item.conflicts) as i64
+    });
+    let stale_branches = collect_report_items(
+        &items,
+        |item| item.branches.merged_count > 0 || item.branches.gone_count > 0,
+        pins,
+        |item| (item.branches.merged_count + item.branches.gone_count) as i64,
+    );
+    let submodule_issues = collect_report_items(
+        &items,
+        |item| item.submodules.has_attention(),
+        pins,
+        |item| {
+            (item.submodules.dirty + item.submodules.drifted + item.submodules.uninitialized)
+                as i64
+        },
+    );
+    let missing_agents_doc = collect_report_items(&items, missing_agents_doc, pins, |item| {
+        item.active_agents as i64
+    });
+
+    let merged_branches: usize = items
+        .iter()
+        .map(|item| item.branches.merged_count)
+        .sum();
+    let gone_branches: usize = items
+        .iter()
+        .map(|item| item.branches.gone_count)
+        .sum();
+    let dirty_submodules: usize = items.iter().map(|item| item.submodules.dirty).sum();
+    let drifted_submodules: usize = items.iter().map(|item| item.submodules.drifted).sum();
+    let uninitialized_submodules: usize = items
+        .iter()
+        .map(|item| item.submodules.uninitialized)
+        .sum();
+
+    let counts = AlignmentCounts {
+        conflicts_or_errors: conflicts_or_errors.len(),
+        legacy_master: legacy_master.len(),
+        behind_upstream: behind_upstream.len(),
+        can_fast_forward: items
+            .iter()
+            .filter(|item| item.hygiene.can_fast_forward)
+            .count(),
+        detached_head: detached_head.len(),
+        agent_branches: items
+            .iter()
+            .filter(|item| item.is_agent_branch)
+            .count(),
+        linked_worktrees: items.iter().filter(|item| item.is_worktree).count(),
+        dirty: dirty.len(),
+        missing_agents_doc: missing_agents_doc.len(),
+        active_omp_sessions: agents
+            .as_ref()
+            .map_or(0, |agents| agents.sessions.len()),
+        merged_branches,
+        gone_branches,
+        non_git_folders: non_git_folders.len(),
+        unversioned_agent_sessions: agents
+            .as_ref()
+            .map_or(0, |agents| agents.unversioned_sessions.len()),
+        outside_root_worktrees,
+        prunable_worktrees,
+        dirty_submodules,
+        drifted_submodules,
+        uninitialized_submodules,
+    };
+
+    AlignmentReport {
+        root: root.map(|path| path.to_string_lossy().into_owned()),
+        scanned_at,
+        excluded_folders,
+        warnings,
+        total_repositories,
+        counts,
+        conflicts_or_errors,
+        legacy_master,
+        behind_upstream,
+        detached_head,
+        agent_work,
+        dirty,
+        stale_branches,
+        submodule_issues,
+        missing_agents_doc,
+        non_git_folders,
+        active_agents: agents,
+        group,
     }
 }
 
@@ -1233,6 +2051,180 @@ fn agent_state_label(state: AgentState) -> &'static str {
     }
 }
 
+fn submodule_state_text(state: SubmoduleState) -> &'static str {
+    match state {
+        SubmoduleState::Clean => "clean",
+        SubmoduleState::Dirty => "dirty",
+        SubmoduleState::Drifted => "drifted",
+        SubmoduleState::Uninitialized => "uninitialized",
+    }
+}
+
+fn write_group_scope_details(output: &mut String, scope: &GroupScope) {
+    let _ = writeln!(output, "- Group: {}", clean_text(&scope.name));
+    let _ = writeln!(output, "- Group id: `{}`", clean_text(&scope.id));
+    if let Some(note) = scope.note.as_deref() {
+        let _ = writeln!(output, "- Note: {}", clean_text(note));
+    }
+    let _ = writeln!(
+        output,
+        "- Configured repositories: {}",
+        scope.configured_repos.len()
+    );
+    let _ = writeln!(
+        output,
+        "- Missing repositories: {}{}",
+        scope.missing_repos.len(),
+        if scope.missing_repos.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({})",
+                scope
+                    .missing_repos
+                    .iter()
+                    .map(|value| clean_text(value))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    );
+    let _ = writeln!(
+        output,
+        "- Excluded repositories: {}{}",
+        scope.excluded_repos.len(),
+        if scope.excluded_repos.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({})",
+                scope
+                    .excluded_repos
+                    .iter()
+                    .map(|value| clean_text(value))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    );
+    let Some(consistency) = scope.consistency.as_ref() else {
+        let _ = writeln!(output, "- Consistency: not computed");
+        return;
+    };
+    let branches = consistency
+        .distinct_branches
+        .iter()
+        .map(|branch| clean_text(branch))
+        .collect::<Vec<_>>();
+    let _ = writeln!(
+        output,
+        "- Branches: {}{}",
+        branches.len(),
+        if branches.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", branches.join(", "))
+        }
+    );
+    let _ = writeln!(
+        output,
+        "- Branch alignment: {}",
+        if consistency.branches_aligned {
+            "aligned"
+        } else {
+            "not aligned"
+        }
+    );
+    let _ = writeln!(
+        output,
+        "- Shared submodule mismatches: {}",
+        consistency.shared_submodule_mismatches.len()
+    );
+    for mismatch in &consistency.shared_submodule_mismatches {
+        let mut line = format!("  - `{}`", clean_text(&mismatch.submodule_key));
+        let mut reasons = Vec::new();
+        if mismatch.commits_diverge_between_consumers {
+            reasons.push("commits diverge".to_string());
+        }
+        if mismatch.differs_from_linked_head {
+            reasons.push("differs from linked HEAD".to_string());
+        }
+        if !reasons.is_empty() {
+            let _ = write!(line, " — {}", reasons.join(", "));
+        }
+        if let Some(name) = mismatch.linked_repository_name.as_deref() {
+            let _ = write!(line, " — linked `{}`", clean_text(name));
+        } else if let Some(id) = mismatch.linked_repository_id.as_deref() {
+            let _ = write!(line, " — linked `{}`", clean_text(id));
+        }
+        if let Some(head) = mismatch.linked_head_commit.as_deref() {
+            let short: String = head.chars().take(7).collect();
+            let _ = write!(line, " (`{short}`)");
+        }
+        let _ = writeln!(output, "{line}");
+        for consumer in &mismatch.consumers {
+            let _ = writeln!(
+                output,
+                "    - {} (`{}`) submodule `{}` — {} behind linked HEAD: {}",
+                clean_text(&consumer.repository_name),
+                clean_text(&consumer.relative_path),
+                clean_text(&consumer.submodule_path),
+                submodule_state_text(consumer.state),
+                if consumer.behind_linked_head {
+                    "yes"
+                } else {
+                    "no"
+                }
+            );
+        }
+    }
+}
+
+pub fn format_groups(list: &GroupsList) -> String {
+    let mut output = String::new();
+    let _ = writeln!(output, "# Repository groups\n");
+    let _ = writeln!(
+        output,
+        "- Root: {}",
+        list.root
+            .as_deref()
+            .map(clean_text)
+            .unwrap_or_else(|| "none".to_string())
+    );
+    let _ = writeln!(output, "- Groups: {}", list.groups.len());
+    if !list.warnings.is_empty() {
+        let _ = writeln!(output, "\n## Warnings\n");
+        for warning in &list.warnings {
+            let _ = writeln!(output, "- {}", clean_text(warning));
+        }
+    }
+    if list.groups.is_empty() {
+        let _ = writeln!(output, "\n_No groups configured._");
+        return output;
+    }
+    for group in &list.groups {
+        let _ = writeln!(output, "\n## {}", clean_text(&group.name));
+        let _ = writeln!(output, "- ID: `{}`", clean_text(&group.id));
+        let _ = writeln!(output, "- Root: `{}`", clean_text(&group.root));
+        if let Some(note) = group.note.as_deref() {
+            let _ = writeln!(output, "- Note: {}", clean_text(note));
+        }
+        let _ = writeln!(
+            output,
+            "- Repositories: {}",
+            if group.repos.is_empty() {
+                "none".to_string()
+            } else {
+                group.repos.len().to_string()
+            }
+        );
+        for repo in &group.repos {
+            let _ = writeln!(output, "  - `{}`", clean_text(repo));
+        }
+    }
+    output
+}
+
 pub fn format_overview(overview: &Overview) -> String {
     let mut output = String::new();
     let _ = writeln!(output, "# Overview\n");
@@ -1292,6 +2284,10 @@ pub fn format_overview(overview: &Overview) -> String {
         for warning in &overview.warnings {
             let _ = writeln!(output, "- {}", clean_text(warning));
         }
+    }
+    if let Some(scope) = overview.group.as_ref() {
+        let _ = writeln!(output, "\n## Group scope\n");
+        write_group_scope_details(&mut output, scope);
     }
 
     let _ = writeln!(
@@ -1415,6 +2411,10 @@ pub fn format_report(report: &AlignmentReport) -> String {
         for warning in &report.warnings {
             let _ = writeln!(output, "- {}", clean_text(warning));
         }
+    }
+    if let Some(scope) = report.group.as_ref() {
+        let _ = writeln!(output, "\n## Group scope\n");
+        write_group_scope_details(&mut output, scope);
     }
 
     let counts = &report.counts;
@@ -1851,6 +2851,10 @@ pub fn format_agents(agents: &ActiveAgents) -> String {
             "- Unversioned folder sessions: {}",
             agents.unversioned_sessions.len()
         );
+    }
+    if let Some(scope) = agents.group.as_ref() {
+        let _ = writeln!(output, "\n## Group scope\n");
+        write_group_scope_details(&mut output, scope);
     }
 
     let _ = writeln!(output, "\n## Sessions\n");

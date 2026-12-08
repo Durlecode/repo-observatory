@@ -13,8 +13,8 @@ pub use self::playbooks::{
     validate_custom_prompt,
 };
 pub use self::tern::{
-    focus_block, inspect_active_agents, inspect_active_agents_with_folders, parse_inspect,
-    parse_inspect_with_folders, resolve_tern,
+    focus_block, inspect_active_agents, inspect_active_agents_with_folders,
+    inspect_active_agents_with_scope, parse_inspect, parse_inspect_with_folders, resolve_tern,
 };
 
 pub const AGENTS_UPDATED_EVENT: &str = "observatory:agents-updated";
@@ -237,6 +237,9 @@ pub struct ActiveAgents {
     pub sessions: Vec<ActiveAgentSession>,
     #[serde(default)]
     pub unversioned_sessions: Vec<UnversionedAgentSession>,
+    /// Present only for a group-scoped query; standalone workspace agents never carry one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::contracts::GroupScope>,
 }
 
 impl ActiveAgents {
@@ -255,6 +258,7 @@ impl ActiveAgents {
             tern_available,
             sessions,
             unversioned_sessions,
+            group: None,
         }
     }
 }

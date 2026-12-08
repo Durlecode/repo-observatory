@@ -31,10 +31,20 @@ pub struct DetectedLocalAgent {
 /// inside `root`. Never invokes a shell, never reads session or transcript files, and never
 /// inspects process environment variables.
 pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
-    let Ok(canonical_root) = crate::platform::canonicalize_path(root) else {
+    scan_local_agents_in(&[root.to_path_buf()])
+}
+
+/// Same single PID pass, confined to any of the supplied anchor directories. Anchors are
+/// canonicalized up front; a common parent is never substituted for the explicit anchors.
+pub fn scan_local_agents_in(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
+    let canonical_anchors: Vec<PathBuf> = anchors
+        .iter()
+        .filter_map(|anchor| crate::platform::canonicalize_path(anchor).ok())
+        .collect();
+    if canonical_anchors.is_empty() {
         return Vec::new();
-    };
-    scan_local_agents_platform(&canonical_root)
+    }
+    scan_local_agents_platform(&canonical_anchors)
 }
 
 #[cfg(not(any(
@@ -42,12 +52,12 @@ pub fn scan_local_agents(root: &Path) -> Vec<DetectedLocalAgent> {
     target_os = "linux",
     all(target_os = "windows", target_pointer_width = "64")
 )))]
-fn scan_local_agents_platform(_canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+fn scan_local_agents_platform(_anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
     Vec::new()
 }
 
 #[cfg(target_os = "linux")]
-fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
     let self_pid = std::process::id();
     let pids = list_pids_linux();
     let mut detected = Vec::new();
@@ -64,7 +74,7 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
             let Some(cwd) = process_cwd_linux(pid) else {
                 continue;
             };
-            if let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) {
+            if let Some(canonical_cwd) = confined_canonical_cwd(&cwd, anchors) {
                 detected.push(DetectedLocalAgent {
                     pid,
                     harness,
@@ -77,11 +87,12 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
         let Some(runtime_name) = script_runtime_name(&exec_path) else {
             continue;
         };
-        // Fast confinement filter: never read `/proc/<pid>/cmdline` for processes outside `root`.
+        // Fast confinement filter: never read `/proc/<pid>/cmdline` for processes outside every
+        // anchor.
         let Some(cwd) = process_cwd_linux(pid) else {
             continue;
         };
-        let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) else {
+        let Some(canonical_cwd) = confined_canonical_cwd(&cwd, anchors) else {
             continue;
         };
         let Some(argv_head) = process_argv_head_linux(pid) else {
@@ -162,7 +173,7 @@ fn process_argv_head_linux(pid: u32) -> Option<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
-fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
     let self_pid = std::process::id() as i32;
     let pids = list_pids();
     let mut detected = Vec::new();
@@ -179,7 +190,7 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
             let Some(cwd) = process_cwd(pid) else {
                 continue;
             };
-            if let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) {
+            if let Some(canonical_cwd) = confined_canonical_cwd(&cwd, anchors) {
                 detected.push(DetectedLocalAgent {
                     pid: pid as u32,
                     harness,
@@ -193,11 +204,11 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
             continue;
         };
         // Fast filter: only read the process argv head when this runtime's cwd actually sits
-        // inside the active workspace root.
+        // inside one of the explicit anchors.
         let Some(cwd) = process_cwd(pid) else {
             continue;
         };
-        let Some(canonical_cwd) = confined_canonical_cwd(&cwd, canonical_root) else {
+        let Some(canonical_cwd) = confined_canonical_cwd(&cwd, anchors) else {
             continue;
         };
         let Some(argv_head) = process_argv_head(pid) else {
@@ -223,7 +234,7 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
 }
 
 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
-fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> {
+fn scan_local_agents_platform(anchors: &[PathBuf]) -> Vec<DetectedLocalAgent> {
     let self_pid = std::process::id();
     let pids = list_pids_windows();
     let mut detected = Vec::new();
@@ -237,7 +248,7 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
         };
 
         if let Some(harness) = classify_executable(&exec_path) {
-            let Some(peb_info) = read_process_peb_info(pid, Some(canonical_root), false) else {
+            let Some(peb_info) = read_process_peb_info(pid, anchors, false) else {
                 continue;
             };
             detected.push(DetectedLocalAgent {
@@ -251,7 +262,7 @@ fn scan_local_agents_platform(canonical_root: &Path) -> Vec<DetectedLocalAgent> 
         let Some(runtime_name) = script_runtime_name(&exec_path) else {
             continue;
         };
-        let Some(peb_info) = read_process_peb_info(pid, Some(canonical_root), true) else {
+        let Some(peb_info) = read_process_peb_info(pid, anchors, true) else {
             continue;
         };
         let Some(argv_head) = peb_info.argv_head else {
@@ -377,7 +388,7 @@ fn process_exec_path_windows(pid: u32) -> Option<String> {
 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
 fn read_process_peb_info(
     pid: u32,
-    canonical_root: Option<&Path>,
+    anchors: &[PathBuf],
     read_cmdline_head: bool,
 ) -> Option<WinProcessPebInfo> {
     use std::ffi::c_void;
@@ -428,12 +439,9 @@ fn read_process_peb_info(
         return None;
     }
     let raw_cwd = PathBuf::from(cwd_trimmed);
-    // Confine CWD before reading remote CommandLine so out-of-root processes never have their
-    // command line inspected.
-    let cwd = match canonical_root {
-        Some(root) => confined_canonical_cwd(&raw_cwd, root)?,
-        None => raw_cwd,
-    };
+    // Confine CWD before reading remote CommandLine so processes outside every anchor never have
+    // their command line inspected.
+    let cwd = confined_canonical_cwd(&raw_cwd, anchors)?;
 
     let argv_head = if read_cmdline_head {
         read_remote_unicode_string(handle.raw(), params.command_line, MAX_WIN_CMDLINE_BYTES).map(
@@ -512,16 +520,15 @@ fn read_remote_unicode_string(
     Some(decoded)
 }
 
-fn confined_canonical_cwd(cwd: &Path, canonical_root: &Path) -> Option<PathBuf> {
+fn confined_canonical_cwd(cwd: &Path, anchors: &[PathBuf]) -> Option<PathBuf> {
     if !cwd.is_absolute() {
         return None;
     }
     let canonical = crate::platform::canonicalize_path(cwd).ok()?;
-    if crate::platform::path_is_within(canonical_root, &canonical) {
-        Some(canonical)
-    } else {
-        None
-    }
+    anchors
+        .iter()
+        .any(|anchor| crate::platform::path_is_within(anchor, &canonical))
+        .then_some(canonical)
 }
 
 #[cfg(target_os = "macos")]
@@ -1310,10 +1317,10 @@ mod tests {
             process_exec_path_windows(self_pid).expect("process_exec_path_windows for self");
         assert!(!exec_path.is_empty());
 
-        let peb_info =
-            read_process_peb_info(self_pid, None, true).expect("read_process_peb_info for self");
-        let expected_cwd =
-            crate::platform::canonicalize_path(std::env::current_dir().unwrap()).unwrap();
+        let current_dir = std::env::current_dir().unwrap();
+        let peb_info = read_process_peb_info(self_pid, &[current_dir.clone()], true)
+            .expect("read_process_peb_info for self");
+        let expected_cwd = crate::platform::canonicalize_path(current_dir).unwrap();
         assert_eq!(
             crate::platform::canonicalize_path(&peb_info.cwd).unwrap(),
             expected_cwd

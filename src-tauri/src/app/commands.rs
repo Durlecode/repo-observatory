@@ -10,6 +10,7 @@ use crate::contracts::{
 };
 use crate::editor;
 use crate::error::AppError;
+use crate::groups;
 use crate::harness::{ActiveAgents, HarnessKind, PlaybookId};
 use crate::metadata;
 use crate::settings;
@@ -37,6 +38,7 @@ impl<R: Runtime> AppState<R> {
             playbook_target,
             excluded_folders,
             pinned_repos,
+            repo_groups: repo_groups_patch,
         } = patch;
 
         let excluded_folders = match excluded_folders {
@@ -50,6 +52,21 @@ impl<R: Runtime> AppState<R> {
             Some(values) => Some(
                 settings::validate_pinned_repos(&values)
                     .map_err(|message| AppError::new(message))?,
+            ),
+            None => None,
+        };
+        let existing_groups = if repo_groups_patch.is_some() {
+            Some(self.settings.read().await.repo_groups.clone())
+        } else {
+            None
+        };
+        let repo_groups = match repo_groups_patch {
+            Some(values) => Some(
+                groups::validate_repo_groups_preserving_roots(
+                    &values,
+                    existing_groups.as_deref().unwrap_or(&[]),
+                )
+                .map_err(|message| AppError::new(message))?,
             ),
             None => None,
         };
@@ -93,6 +110,9 @@ impl<R: Runtime> AppState<R> {
             }
             if let Some(pinned_repos) = &pinned_repos {
                 candidate.pinned_repos = pinned_repos.clone();
+            }
+            if let Some(repo_groups) = &repo_groups {
+                candidate.repo_groups = repo_groups.clone();
             }
             if let Some(change) = &root_change {
                 if let Some((_, root_string)) = change.as_ref() {

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use repo_observatory::activity::ActivityStore;
-use repo_observatory::contracts::{ActivityThreshold, Settings, SettingsPatch, Theme};
+use repo_observatory::contracts::{ActivityThreshold, RepoGroup, Settings, SettingsPatch, Theme};
 use repo_observatory::{metadata, settings};
 use repo_observatory::settings::SettingsStore;
 use serde_json::{json, Value};
@@ -411,4 +411,130 @@ fn settings_sanitize_and_cap_recent_roots_and_parse_v02_patch_fields() {
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"radarSort":"invalid"}"#).is_err());
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"preferredEditor":"vim"}"#).is_err());
     assert!(serde_json::from_str::<SettingsPatch>(r#"{"playbookTarget":"ssh"}"#).is_err());
+}
+
+#[test]
+fn settings_load_keeps_unavailable_group_roots_and_repairs_malformed_entries() {
+    let fixture = Fixture::new();
+    let unavailable = fixture.root.join("unavailable-group");
+    let unavailable =
+        repo_observatory::groups::normalize_group_root(&unavailable.to_string_lossy());
+    common::write(
+        &fixture.root.join("settings.json"),
+        &json!({
+            "theme": "dark",
+            "excludedFolders": ["node_modules"],
+            "repoGroups": [
+                {
+                    "id": "core",
+                    "name": "  Core  ",
+                    "root": unavailable.clone(),
+                    "repos": ["repo\\one"],
+                    "note": "  release\n train  "
+                },
+                {"id": "relative", "name": "Relative", "root": "relative/path", "repos": []},
+                {"id": "broken", "name": "Broken"},
+                "not-an-object"
+            ]
+        })
+        .to_string(),
+    );
+    let store = SettingsStore::new(fixture.root.clone());
+    let (settings, warnings) = store.load();
+
+    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.excluded_folders, vec!["node_modules"]);
+    assert_eq!(settings.repo_groups.len(), 1);
+    assert_eq!(settings.repo_groups[0].name, "Core");
+    assert_eq!(settings.repo_groups[0].root, unavailable);
+    assert_eq!(settings.repo_groups[0].repos, vec!["repo/one"]);
+    assert_eq!(
+        settings.repo_groups[0].note.as_deref(),
+        Some("release train")
+    );
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.contains("repository groups"))
+            .count(),
+        1,
+        "unexpected warnings: {warnings:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_load_canonicalizes_symlink_group_roots_and_drops_file_roots() {
+    let fixture = Fixture::new();
+    let real = fixture.root.join("real-group");
+    std::fs::create_dir_all(&real).unwrap();
+    let alias = fixture.root.join("alias-group");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let file = fixture.root.join("group-file");
+    common::write(&file, "not a directory\n");
+    let unavailable = fixture
+        .root
+        .join("unavailable-group")
+        .to_string_lossy()
+        .into_owned();
+    let canonical = repo_observatory::platform::canonicalize_path(&real).unwrap();
+    let canonical = canonical.to_string_lossy().into_owned();
+    common::write(
+        &fixture.root.join("settings.json"),
+        &json!({
+            "repoGroups": [
+                {"id": "alias", "name": "Alias", "root": alias.to_string_lossy(), "repos": []},
+                {"id": "file", "name": "File", "root": file.to_string_lossy(), "repos": []},
+                {"id": "missing", "name": "Missing", "root": unavailable, "repos": []}
+            ]
+        })
+        .to_string(),
+    );
+    let store = SettingsStore::new(fixture.root.clone());
+    let (settings, warnings) = store.load();
+
+    assert_eq!(settings.repo_groups.len(), 2);
+    assert_eq!(settings.repo_groups[0].id, "alias");
+    assert_eq!(settings.repo_groups[0].root, canonical);
+    assert_eq!(settings.repo_groups[1].id, "missing");
+    assert_eq!(settings.repo_groups[1].root, unavailable);
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.contains("repository groups"))
+            .count(),
+        1,
+        "unexpected warnings: {warnings:?}"
+    );
+}
+
+#[test]
+fn settings_save_rejects_payloads_above_the_stored_ceiling_without_writing() {
+    let fixture = Fixture::new();
+    let store = SettingsStore::new(fixture.root.clone());
+    let settings = Settings {
+        repo_groups: vec![RepoGroup {
+            id: "core".to_string(),
+            name: "Core".to_string(),
+            root: "/definitely/missing/repo-observatory".to_string(),
+            repos: vec!["x".repeat(4_096); 100],
+            note: None,
+        }],
+        ..Settings::default()
+    };
+    assert!(store.save(&settings).is_err());
+    assert!(!fixture.root.join("settings.json").exists());
+}
+
+#[test]
+fn settings_patch_parses_groups_and_still_rejects_unknown_fields() {
+    let patch: SettingsPatch = serde_json::from_str(
+        r#"{"repoGroups":[{"id":"core","name":"Core","root":"/tmp/core","repos":["repo\\one"],"note":" hi "}]}"#,
+    )
+    .unwrap();
+    let groups = patch.repo_groups.unwrap();
+    assert_eq!(groups[0].id, "core");
+    assert_eq!(groups[0].repos, vec!["repo\\one"]);
+    assert_eq!(groups[0].note.as_deref(), Some(" hi "));
+    assert!(serde_json::from_str::<SettingsPatch>(r#"{"repoGroups":[],"unknown":true}"#).is_err());
 }

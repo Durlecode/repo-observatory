@@ -7,6 +7,7 @@ use crate::fs_util::{read_bounded_utf8, BoundedRead};
 use crate::git;
 use crate::local_modification::is_safe_relative_path;
 use crate::metadata::{self, GitMetadata};
+use tokio::sync::OnceCell;
 
 const MAX_GITMODULES_BYTES: u64 = 128 * 1024;
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -32,10 +33,101 @@ pub struct WorkspaceRepoRef {
     pub common_dir: PathBuf,
 }
 
+/// Group-scoped catalog shared by every member inspection. Origins are indexed once, and each
+/// linked repository HEAD is resolved at most once, lazily, through a per-repository cell.
+pub struct WorkspaceSubmoduleCatalog {
+    repos: Vec<WorkspaceRepoRef>,
+    origins: HashMap<String, Vec<usize>>,
+    linked_heads: Vec<OnceCell<Option<String>>>,
+    workspace_root: PathBuf,
+}
+
+impl WorkspaceSubmoduleCatalog {
+    pub fn new(workspace_repos: &[WorkspaceRepoRef], workspace_root: PathBuf) -> Option<Self> {
+        if workspace_repos.is_empty() {
+            return None;
+        }
+        let repos = workspace_repos.to_vec();
+        let mut origins: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, repo) in repos.iter().enumerate() {
+            let Some(origin) = read_origin_url_from_config(&repo.common_dir) else {
+                continue;
+            };
+            let Some(normalized) = normalize_remote_url(&origin, None) else {
+                continue;
+            };
+            origins.entry(normalized).or_default().push(index);
+        }
+        for candidates in origins.values_mut() {
+            // Prefer shallower (top-level root) repositories over deeper nested worktrees/copies.
+            candidates.sort_by(|left, right| {
+                let left_path = &repos[*left].path;
+                let right_path = &repos[*right].path;
+                left_path
+                    .components()
+                    .count()
+                    .cmp(&right_path.components().count())
+                    .then_with(|| left_path.cmp(right_path))
+            });
+        }
+        Some(Self {
+            linked_heads: (0..repos.len()).map(|_| OnceCell::new()).collect(),
+            repos,
+            origins,
+            workspace_root,
+        })
+    }
+
+    fn lookup(&self, origin: &str, exclude_id: &str) -> Option<usize> {
+        self.origins
+            .get(origin)?
+            .iter()
+            .copied()
+            .find(|index| self.repos[*index].id != exclude_id)
+    }
+
+    async fn linked_head(&self, index: usize) -> Option<String> {
+        let repo = self.repos.get(index)?;
+        let root = self.workspace_root.as_path();
+        self.linked_heads
+            .get(index)?
+            .get_or_init(|| async move { resolve_linked_repo_head(&repo.path, Some(root)).await })
+            .await
+            .clone()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct SubmoduleInspection {
     pub submodules: Vec<SubmoduleInfo>,
     pub truncated: bool,
+    /// Same-pass correlation data used by workspace groups. Never serialized: origin keys stay
+    /// internal and are already credential-free.
+    pub correlations: Vec<SubmoduleCorrelation>,
+}
+
+/// Canonical group key for a submodule: an authoritative linked workspace repository id wins,
+/// then the parent-relative normalized origin, then the declared submodule name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SubmoduleKey {
+    LinkedRepository(String),
+    Origin(String),
+    Name(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct SubmoduleCorrelation {
+    pub key: SubmoduleKey,
+    pub key_label: String,
+    pub submodule_path: String,
+    pub submodule_name: String,
+    pub expected_commit: Option<String>,
+    pub checked_out_commit: Option<String>,
+    pub state: SubmoduleState,
+    pub behind_linked_head: bool,
+    pub linked_repository_id: Option<String>,
+    pub linked_repository_name: Option<String>,
+    pub linked_head_commit: Option<String>,
 }
 
 /// Fast pure-Rust count of declared submodules from `.gitmodules` (no subprocesses, rejects
@@ -62,74 +154,42 @@ pub fn summarize_submodules(submodules: &[SubmoduleInfo]) -> SubmoduleHygieneSum
     summary
 }
 
-/// Bounded read-only submodule summary for workspace scans and alignment reports. Returns
-/// immediately with zero subprocesses when `.gitmodules` is absent or empty.
-pub async fn inspect_submodule_summary(
-    repo: &Path,
-    metadata: Option<&GitMetadata>,
-) -> SubmoduleHygieneSummary {
-    let (entries, _) = read_gitmodules_entries(repo);
-    if entries.is_empty() {
-        return SubmoduleHygieneSummary::default();
-    }
-
-    let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
-    let expected_commits = read_gitlinks(repo, metadata, &paths).await;
-    let workspace_root = metadata
-        .map(|meta| meta.workspace_root.clone())
-        .or_else(|| crate::platform::canonicalize_path(repo).ok());
-
-    let mut summary = SubmoduleHygieneSummary {
-        total: entries.len(),
-        ..SubmoduleHygieneSummary::default()
-    };
-    for entry in entries {
-        let expected_commit = expected_commits.get(&entry.path).cloned();
-        let (_, _, state) = inspect_submodule_working_tree(
-            repo,
-            workspace_root.as_deref(),
-            &entry.path,
-            expected_commit.as_deref(),
-        )
-        .await;
-        match state {
-            SubmoduleState::Clean => {}
-            SubmoduleState::Dirty => summary.dirty += 1,
-            SubmoduleState::Drifted => summary.drifted += 1,
-            SubmoduleState::Uninitialized => summary.uninitialized += 1,
-        }
-    }
-    summary
-}
-
 /// Bounded read-only inspection of `.gitmodules`, HEAD gitlinks, local submodule status, and
 /// intra-workspace white-label correlation. Never initializes, updates, fetches, or writes.
 pub async fn inspect_submodules(
     repo: &Path,
     metadata: Option<&GitMetadata>,
-    workspace_repos: &[WorkspaceRepoRef],
+    catalog: Option<&WorkspaceSubmoduleCatalog>,
 ) -> SubmoduleInspection {
     let (entries, truncated) = read_gitmodules_entries(repo);
     if entries.is_empty() {
         return SubmoduleInspection {
             submodules: Vec::new(),
             truncated,
+            correlations: Vec::new(),
         };
     }
 
     let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
     let expected_commits = read_gitlinks(repo, metadata, &paths).await;
-    let parent_origin = metadata
-        .and_then(|meta| read_origin_url_from_config(&meta.common_dir))
-        .or_else(|| read_origin_url_from_config(&repo.join(".git")));
-    let parent_id = git::repository_id(repo);
+    // Correlation is group-scoped: an unscoped summary performs no origin normalization, index
+    // lookup, or linked-HEAD resolution.
+    let parent_id = catalog.map(|_| git::repository_id(repo));
+    let parent_origin = match catalog {
+        Some(_) => metadata
+            .and_then(|meta| read_origin_url_from_config(&meta.common_dir))
+            .or_else(|| read_origin_url_from_config(&repo.join(".git"))),
+        None => None,
+    };
     let workspace_root = metadata
         .map(|meta| meta.workspace_root.clone())
         .or_else(|| crate::platform::canonicalize_path(repo).ok());
 
-    let origin_index = build_workspace_origin_index(workspace_repos, &parent_id);
-    let mut linked_head_cache: HashMap<String, Option<String>> = HashMap::new();
     let mut submodules = Vec::with_capacity(entries.len());
+    let mut correlations = Vec::new();
+    if catalog.is_some() {
+        correlations.reserve(entries.len());
+    }
 
     for entry in entries {
         let expected_commit = expected_commits.get(&entry.path).cloned();
@@ -142,40 +202,71 @@ pub async fn inspect_submodules(
         .await;
 
         let sanitized_url = entry.url.as_deref().and_then(sanitize_remote_url);
-        let normalized_url = entry
-            .url
-            .as_deref()
-            .and_then(|url| normalize_remote_url(url, parent_origin.as_deref()));
-
         let mut linked_repository_id = None;
         let mut linked_repository_name = None;
+        let mut linked_head_commit = None;
         let mut behind_linked_head = false;
 
-        if let Some(normalized) = normalized_url {
-            if let Some(target) = origin_index.get(&normalized) {
+        if let Some(catalog) = catalog {
+            let normalized_url = entry
+                .url
+                .as_deref()
+                .and_then(|url| normalize_remote_url(url, parent_origin.as_deref()));
+            let parent_id = parent_id.as_deref().unwrap_or_default();
+
+            let linked_index = normalized_url
+                .as_deref()
+                .and_then(|origin| catalog.lookup(origin, parent_id));
+            if let Some(index) = linked_index {
+                let target = &catalog.repos[index];
                 linked_repository_id = Some(target.id.clone());
                 linked_repository_name = Some(target.name.clone());
-
-                let linked_head = if let Some(cached) = linked_head_cache.get(&target.id) {
-                    cached.clone()
-                } else {
-                    let resolved = resolve_linked_repo_head(
-                        &target.path,
-                        workspace_root.as_deref(),
-                    )
-                    .await;
-                    linked_head_cache.insert(target.id.clone(), resolved.clone());
-                    resolved
-                };
+                linked_head_commit = catalog.linked_head(index).await;
 
                 let effective_commit = checked_out_commit
                     .as_deref()
                     .or(expected_commit.as_deref());
-                if let (Some(linked), Some(effective)) = (linked_head.as_deref(), effective_commit)
+                if let (Some(linked), Some(effective)) =
+                    (linked_head_commit.as_deref(), effective_commit)
                 {
                     behind_linked_head = effective != linked;
                 }
             }
+
+            // The comparison key may contain a private local path or URL tokens. Emit only the
+            // linked repository name or the sanitized declared submodule name.
+            let (key, key_label) = if let Some(id) = linked_repository_id.as_deref() {
+                (
+                    SubmoduleKey::LinkedRepository(id.to_string()),
+                    linked_repository_name
+                        .clone()
+                        .unwrap_or_else(|| id.to_string()),
+                )
+            } else if let Some(origin) = normalized_url.as_deref() {
+                (
+                    SubmoduleKey::Origin(origin.to_string()),
+                    sanitize_label(&entry.name, 120),
+                )
+            } else {
+                (
+                    SubmoduleKey::Name(entry.name.clone()),
+                    sanitize_label(&entry.name, 120),
+                )
+            };
+
+            correlations.push(SubmoduleCorrelation {
+                key,
+                key_label,
+                submodule_path: entry.path.clone(),
+                submodule_name: entry.name.clone(),
+                expected_commit: expected_commit.clone(),
+                checked_out_commit: checked_out_commit.clone(),
+                state,
+                behind_linked_head,
+                linked_repository_id: linked_repository_id.clone(),
+                linked_repository_name: linked_repository_name.clone(),
+                linked_head_commit,
+            });
         }
 
         submodules.push(SubmoduleInfo {
@@ -193,9 +284,17 @@ pub async fn inspect_submodules(
     }
 
     submodules.sort_by(|left, right| left.path.cmp(&right.path));
+    if !correlations.is_empty() {
+        correlations.sort_by(|left, right| {
+            left.key
+                .cmp(&right.key)
+                .then_with(|| left.submodule_path.cmp(&right.submodule_path))
+        });
+    }
     SubmoduleInspection {
         submodules,
         truncated,
+        correlations,
     }
 }
 
@@ -467,7 +566,8 @@ fn finalize_remote_key(host: &str, path_part: &str) -> Option<String> {
     if stripped.is_empty() {
         return None;
     }
-    Some(format!("{host}/{}", stripped.to_ascii_lowercase()))
+    // Hostnames are case-insensitive; remote path components are not. Fold only the host.
+    Some(format!("{host}/{stripped}"))
 }
 
 fn normalize_local_remote(raw: &str) -> Option<String> {
@@ -477,7 +577,12 @@ fn normalize_local_remote(raw: &str) -> Option<String> {
     if stripped.is_empty() {
         return None;
     }
-    Some(stripped.to_ascii_lowercase())
+    // Filesystem paths are case-sensitive on Unix. Windows path comparison is case-insensitive.
+    Some(if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    })
 }
 
 fn strip_git_suffix(path: &str) -> &str {
@@ -491,6 +596,12 @@ fn strip_git_suffix(path: &str) -> &str {
 
 fn resolve_relative_key(parent_key: &str, relative: &str) -> Option<String> {
     let leading_slash = parent_key.starts_with('/');
+    let windows_local = cfg!(windows)
+        && (leading_slash
+            || parent_key
+                .split('/')
+                .next()
+                .is_some_and(|segment| segment.len() == 2 && segment.ends_with(':')));
     let mut parts: Vec<String> = parent_key
         .split('/')
         .filter(|segment| !segment.is_empty())
@@ -509,7 +620,11 @@ fn resolve_relative_key(parent_key: &str, relative: &str) -> Option<String> {
                 }
                 parts.pop();
             }
-            other => parts.push(other.to_ascii_lowercase()),
+            other => parts.push(if windows_local {
+                other.to_ascii_lowercase()
+            } else {
+                other.to_string()
+            }),
         }
     }
     if let Some(last) = parts.last_mut() {
@@ -566,37 +681,6 @@ pub(crate) fn parse_origin_url_from_config(content: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn build_workspace_origin_index<'a>(
-    workspace_repos: &'a [WorkspaceRepoRef],
-    exclude_id: &str,
-) -> HashMap<String, &'a WorkspaceRepoRef> {
-    let mut index: HashMap<String, &'a WorkspaceRepoRef> = HashMap::new();
-    for repo in workspace_repos {
-        if repo.id == exclude_id {
-            continue;
-        }
-        let Some(origin) = read_origin_url_from_config(&repo.common_dir) else {
-            continue;
-        };
-        let Some(normalized) = normalize_remote_url(&origin, None) else {
-            continue;
-        };
-        let replace = match index.get(&normalized) {
-            None => true,
-            Some(existing) => {
-                // Prefer shallower (top-level root) repositories over deeper nested worktrees/copies.
-                let new_depth = repo.path.components().count();
-                let old_depth = existing.path.components().count();
-                new_depth < old_depth || (new_depth == old_depth && repo.path < existing.path)
-            }
-        };
-        if replace {
-            index.insert(normalized, repo);
-        }
-    }
-    index
 }
 
 async fn read_gitlinks(
@@ -831,29 +915,56 @@ mod tests {
 
     #[test]
     fn normalizes_ssh_https_and_relative_urls_identically() {
-        let expected = Some("gitlab.corp.local/team/shared-core".to_string());
+        let expected = Some("gitlab.corp.local/Team/Shared-Core".to_string());
         assert_eq!(
             normalize_remote_url("git@gitlab.corp.local:Team/Shared-Core.git", None),
             expected
         );
         assert_eq!(
             normalize_remote_url(
-                "https://token:pass@gitlab.corp.local/team/shared-core.git/",
+                "https://token:pass@gitlab.corp.local/Team/Shared-Core.git/",
                 None
             ),
             expected
         );
         assert_eq!(
-            normalize_remote_url("ssh://git@gitlab.corp.local:2222/team/shared-core", None),
+            normalize_remote_url("ssh://git@gitlab.corp.local:2222/Team/Shared-Core", None),
             expected
         );
         assert_eq!(
             normalize_remote_url(
-                "../shared-core.git",
-                Some("git@gitlab.corp.local:team/project-a.git")
+                "../Shared-Core.git",
+                Some("git@gitlab.corp.local:Team/project-a.git")
             ),
             expected
         );
+    }
+
+    #[test]
+    fn lowers_hosts_but_preserves_url_path_and_unix_local_case() {
+        assert_eq!(
+            normalize_remote_url("https://GitLab.Corp.Local/Team/Core.git", None),
+            Some("gitlab.corp.local/Team/Core".to_string())
+        );
+        assert_ne!(
+            normalize_remote_url("https://example.com/Team/Core.git", None),
+            normalize_remote_url("https://example.com/team/core.git", None)
+        );
+        assert_eq!(
+            normalize_remote_url("../Team/Core.git", Some("https://example.com/team/p.git")),
+            Some("example.com/team/Team/Core".to_string())
+        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                normalize_remote_url("/srv/Repos/Core.git", None),
+                Some("/srv/Repos/Core".to_string())
+            );
+            assert_ne!(
+                normalize_remote_url("/srv/repos/core.git", None),
+                normalize_remote_url("/srv/Repos/Core.git", None)
+            );
+        }
     }
 
     #[test]

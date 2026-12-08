@@ -293,7 +293,7 @@ export function countRadarFilters(
   return counts;
 }
 
-function matchesRadarFilter(
+export function matchesRadarFilter(
   repository: RepositorySummary,
   filter: RadarFilter,
   thresholdMs: number,

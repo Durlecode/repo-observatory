@@ -17,6 +17,7 @@ import {
 import {
   agentSessionKey,
   groupAgentSessions,
+  groupAlignCustomPrompt,
   groupUnversionedAgentSessions,
   PLAYBOOKS,
   playbookPromptMarkdown,
@@ -34,6 +35,16 @@ import {
   submoduleBadge,
   visibleLineDelta,
 } from "../src/lib/format";
+import {
+  deleteRepoGroup,
+  groupContainsRepo,
+  groupsForRoot,
+  reorderGroupRepos,
+  resolveGroupMembers,
+  slugifyGroupId,
+  toggleRepoInGroup,
+  upsertRepoGroup,
+} from "../src/lib/groups";
 import { abbreviateRoot } from "../src/lib/platform";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
 import type {
@@ -1232,4 +1243,134 @@ test("submoduleBadge formats clean/dirty/drifted/uninit pills and align_workspac
     prompt,
     /Submodule issues \(1\): client\\-portal \\\(dirty 1, drifted 1\\\)/,
   );
+});
+
+test("group helpers scope by root, preserve release order, detect drift, and update immutably", () => {
+  assert.equal(slugifyGroupId("Produit Éléphant", new Set()), "produit-elephant");
+  assert.equal(
+    slugifyGroupId("Release Alpha", new Set(["release-alpha"])),
+    "release-alpha-2",
+  );
+  assert.equal(slugifyGroupId("---", new Set()), "group");
+
+  const winGroups = [
+    {
+      id: "train-a",
+      name: "Train A",
+      root: "C:\\Work\\Projects",
+      repos: ["shared-core", "clients/app-a", "clients/missing"],
+      note: "Update shared-core first",
+    },
+    {
+      id: "other",
+      name: "Other",
+      root: "C:\\Personal\\Code",
+      repos: ["solo"],
+    },
+  ];
+  assert.deepEqual(
+    groupsForRoot(winGroups, "c:/work/projects/", true).map((g) => g.id),
+    ["train-a"],
+  );
+  assert.deepEqual(
+    groupsForRoot(winGroups, "/tmp/ws", false).map((g) => g.id),
+    [],
+  );
+
+  const shared = repo("shared-core", {
+    path: "C:\\Work\\Projects\\shared-core",
+    branch: "release/2.4",
+  });
+  const appA = repo("app-a", {
+    path: "C:\\Work\\Projects\\clients\\app-a",
+    branch: "main",
+  });
+  const unrelated = repo("unrelated", {
+    path: "C:\\Work\\Projects\\unrelated",
+    branch: "main",
+  });
+
+  const resolved = resolveGroupMembers(
+    winGroups[0]!,
+    "C:\\Work\\Projects",
+    [unrelated, appA, shared],
+    true,
+  );
+  assert.deepEqual(
+    resolved.matched.map((item) => item.name),
+    ["shared-core", "app-a"],
+  );
+  assert.deepEqual(resolved.missingRepos, ["clients/missing"]);
+  assert.equal(resolved.branchesAligned, false);
+  assert.deepEqual(resolved.distinctBranches, ["main", "release/2.4"]);
+
+  const reordered = reorderGroupRepos(["a", "b", "c"], 2, 0);
+  assert.deepEqual(reordered, ["c", "a", "b"]);
+
+  const toggled = toggleRepoInGroup(
+    winGroups,
+    "c:\\work\\projects",
+    "train-a",
+    "clients\\app-b",
+    true,
+  );
+  assert.equal(groupContainsRepo(toggled[0]!, "CLIENTS/APP-B", true), true);
+  const removed = toggleRepoInGroup(
+    toggled,
+    "C:\\Work\\Projects",
+    "train-a",
+    "clients/app-b",
+    true,
+  );
+  assert.equal(groupContainsRepo(removed[0]!, "clients/app-b", true), false);
+
+  const upserted = upsertRepoGroup(
+    winGroups,
+    { ...winGroups[0]!, name: "Train Alpha" },
+    true,
+  );
+  assert.equal(upserted.length, 2);
+  assert.equal(upserted[0]?.name, "Train Alpha");
+
+  const deleted = deleteRepoGroup(upserted, "c:/work/projects", "train-a", true);
+  assert.deepEqual(
+    deleted.map((g) => g.id),
+    ["other"],
+  );
+});
+
+test("group-scoped align playbook brief includes order, note, missing repos, and omits unversioned folders", () => {
+  const align = WORKSPACE_PLAYBOOKS.find((item) => item.id === "align_workspace")!;
+  const groupCtx = {
+    id: "train-a",
+    name: "Train A*1",
+    note: "Update shared-core first\nthen consumers",
+    configuredRepos: ["shared-core", "clients/app-a", "clients/missing"],
+    missingRepos: ["clients/missing"],
+    distinctBranches: ["main", "release/2.4"],
+    branchesAligned: false,
+  };
+  const prompt = workspacePlaybookPromptMarkdown(align, {
+    root: "/tmp/ws",
+    repositories: [
+      repo("shared-core", { path: "/tmp/ws/shared-core", branch: "release/2.4" }),
+      repo("app-a", { path: "/tmp/ws/clients/app-a", branch: "main", unstaged: 1 }),
+    ],
+    nonGitFolders: [{ name: "scratch", path: "/tmp/ws/scratch" }],
+    agents: null,
+    group: groupCtx,
+  });
+
+  assert.match(prompt, /# Playbook brief — Align group: Train A\\\*1/);
+  assert.match(prompt, /observatory_alignment_report\(group: "train\\-a"\)/);
+  assert.match(prompt, /## Group summary/);
+  assert.match(prompt, /Group note: Update shared\\-core first\\nthen consumers/);
+  assert.match(prompt, /Configured order \(3\): shared\\-core, clients\/app\\-a, clients\/missing/);
+  assert.match(prompt, /Missing configured repositories \(1\): clients\/missing/);
+  assert.match(prompt, /Branches \(diverged\): main, release\/2\\\.4/);
+  assert.doesNotMatch(prompt, /Unversioned top-level folders/);
+
+  const custom = groupAlignCustomPrompt(groupCtx);
+  assert.match(custom, /observatory_alignment_report\(group: "train\\-a"\)/);
+  assert.match(custom, /Missing configured members \(1\): clients\/missing/);
 });

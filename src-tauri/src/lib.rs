@@ -7,6 +7,7 @@ pub mod editor;
 pub mod error;
 pub mod fs_util;
 pub mod git;
+pub mod groups;
 pub mod harness;
 pub mod local_agents;
 pub mod local_modification;

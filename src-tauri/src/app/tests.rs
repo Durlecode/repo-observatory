@@ -6,7 +6,7 @@ use tokio::sync::{Mutex, RwLock};
 use super::agents::{AgentRegistry, AgentScope};
 use super::{is_local_app_url, AppState, Inner, WatcherHealth};
 use crate::activity::ActivityStore;
-use crate::contracts::{Settings, SettingsPatch};
+use crate::contracts::{RepoGroup, Settings, SettingsPatch};
 use crate::fs_util::create_private_dir;
 use crate::git;
 use crate::harness::ActiveAgents;
@@ -224,6 +224,59 @@ async fn exclusion_patch_rescans_but_pin_patch_does_not() {
     assert_eq!(settings.pinned_repos, vec![pin]);
     let unchanged = state.get_workspace().await;
     assert_eq!(unchanged.revision, revision);
+}
+
+#[tokio::test]
+async fn repo_group_patch_persists_without_rescanning() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
+    let _alpha = init_git_repo(&workspace, "alpha");
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+
+    let group = RepoGroup {
+        id: "core".to_string(),
+        name: "Core".to_string(),
+        root: crate::groups::normalize_group_root(&workspace.to_string_lossy()),
+        repos: vec!["alpha".to_string()],
+        note: None,
+    };
+    let settings = state
+        .update_settings(SettingsPatch {
+            repo_groups: Some(vec![group.clone()]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(settings.repo_groups, vec![group.clone()]);
+
+    let (stored, warnings) = state.settings_store.load();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(stored.repo_groups, vec![group]);
+
+    let unchanged = state.get_workspace().await;
+    assert_eq!(unchanged.revision, initial.revision);
+
+    let missing = temp.path().join("missing-workspace");
+    assert!(state
+        .update_settings(SettingsPatch {
+            repo_groups: Some(vec![RepoGroup {
+                id: "bad".to_string(),
+                name: "Bad".to_string(),
+                root: missing.to_string_lossy().into_owned(),
+                repos: Vec::new(),
+                note: None,
+            }]),
+            ..SettingsPatch::default()
+        })
+        .await
+        .is_err());
+    assert_eq!(
+        state.settings.read().await.repo_groups,
+        settings.repo_groups
+    );
 }
 
 #[tokio::test]

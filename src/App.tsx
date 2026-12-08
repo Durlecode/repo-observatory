@@ -2,16 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircleIcon,
   FolderOpenIcon,
+  LayersIcon,
+  PencilIcon,
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
 
 import { CommandPalette } from "@/components/command-palette";
 import { FilterRail } from "@/components/filter-rail";
+import { GroupManagerDialog } from "@/components/group-manager-dialog";
 import { RepoRadarList } from "@/components/repo-radar-list";
 import { RepositoryView } from "@/components/repository-view";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { TitleBar } from "@/components/title-bar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -19,6 +23,7 @@ import {
   activityThresholdMs,
   countRadarFilters,
   filterAndSortRadarRepositories,
+  matchesRadarFilter,
   togglePinnedRepo,
   type ActivityThreshold,
   type RadarFilter,
@@ -27,6 +32,7 @@ import {
 import {
   groupAgentSessions,
   groupUnversionedAgentSessions,
+  type ActiveGroupPlaybookContext,
 } from "@/lib/agents";
 import type {
   ActiveAgentSession,
@@ -34,9 +40,15 @@ import type {
   InstalledEditor,
   NonGitFolder,
   PlaybookTarget,
+  RepoGroup,
   RepositorySummary,
   UnversionedAgentSession,
 } from "@/lib/contracts";
+import {
+  groupsForRoot,
+  resolveGroupMembers,
+  toggleRepoInGroup,
+} from "@/lib/groups";
 import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
@@ -46,6 +58,7 @@ import { useTheme } from "@/hooks/use-theme";
 const EMPTY_REPOSITORIES: RepositorySummary[] = [];
 const EMPTY_NON_GIT_FOLDERS: readonly NonGitFolder[] = [];
 const EMPTY_PINNED_REPOS: readonly string[] = [];
+const EMPTY_REPO_GROUPS: readonly RepoGroup[] = [];
 const EMPTY_SESSIONS: readonly ActiveAgentSession[] = [];
 const EMPTY_UNVERSIONED_SESSIONS: readonly UnversionedAgentSession[] = [];
 const MAX_PINNED_REPOS = 100;
@@ -131,7 +144,15 @@ export function App() {
   } = observatory;
   const [query, setQuery] = useState("");
   const [radarFilter, setRadarFilter] = useState<RadarFilter>("all");
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [groupManagerOpen, setGroupManagerOpen] = useState(false);
+  const [groupManagerInitialId, setGroupManagerInitialId] = useState<
+    string | null
+  >(null);
+  const [groupManagerSeedRepos, setGroupManagerSeedRepos] = useState<
+    string[] | null
+  >(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTargetId, setPaletteTargetId] = useState<string | null>(null);
   const [cursorId, setCursorId] = useState<string | null>(null);
@@ -171,6 +192,51 @@ export function App() {
   const thresholdMs = activityThresholdMs(threshold);
   const pinnedRepos =
     observatory.settings?.pinnedRepos ?? EMPTY_PINNED_REPOS;
+  const allGroups = observatory.settings?.repoGroups ?? EMPTY_REPO_GROUPS;
+  const rootGroups = useMemo(
+    () => groupsForRoot(allGroups, root),
+    [allGroups, root],
+  );
+  const activeGroup = useMemo(
+    () =>
+      activeGroupId
+        ? (rootGroups.find((group) => group.id === activeGroupId) ?? null)
+        : null,
+    [activeGroupId, rootGroups],
+  );
+
+  useEffect(() => {
+    if (activeGroupId !== null && activeGroup === null) {
+      setActiveGroupId(null);
+    }
+  }, [activeGroup, activeGroupId]);
+
+  const resolvedActiveGroup = useMemo(
+    () =>
+      activeGroup && root
+        ? resolveGroupMembers(activeGroup, root, repositories)
+        : null,
+    [activeGroup, repositories, root],
+  );
+
+  const scopedRepositories = resolvedActiveGroup
+    ? resolvedActiveGroup.matched
+    : repositories;
+
+  const activeGroupContext = useMemo<ActiveGroupPlaybookContext | null>(() => {
+    if (!activeGroup || !resolvedActiveGroup) {
+      return null;
+    }
+    return {
+      id: activeGroup.id,
+      name: activeGroup.name,
+      ...(activeGroup.note ? { note: activeGroup.note } : {}),
+      configuredRepos: activeGroup.repos,
+      missingRepos: resolvedActiveGroup.missingRepos,
+      distinctBranches: resolvedActiveGroup.distinctBranches,
+      branchesAligned: resolvedActiveGroup.branchesAligned,
+    };
+  }, [activeGroup, resolvedActiveGroup]);
 
   const sessionsByRepository = useMemo(() => {
     const repositoryIds = new Set(
@@ -191,6 +257,9 @@ export function App() {
   }, [nonGitFolders, observatory.agents?.unversionedSessions]);
 
   const visibleNonGitFolders = useMemo(() => {
+    if (activeGroup !== null) {
+      return EMPTY_NON_GIT_FOLDERS;
+    }
     if (radarFilter !== "all" && radarFilter !== "agents") {
       return EMPTY_NON_GIT_FOLDERS;
     }
@@ -210,7 +279,7 @@ export function App() {
         folder.path.toLowerCase().includes(needle)
       );
     });
-  }, [nonGitFolders, query, radarFilter, unversionedSessionsByPath]);
+  }, [activeGroup, nonGitFolders, query, radarFilter, unversionedSessionsByPath]);
 
   const liveAgentRepositoryIds = useMemo(
     () => new Set(sessionsByRepository.keys()),
@@ -218,15 +287,25 @@ export function App() {
   );
 
   const visible = useMemo(() => {
-    const ordered = filterAndSortRadarRepositories(
-      repositories,
-      radarFilter,
-      thresholdMs,
-      now,
-      pinnedRepos,
-      liveAgentRepositoryIds,
-      radarSort,
-    );
+    const ordered = activeGroup
+      ? scopedRepositories.filter((repository) =>
+          matchesRadarFilter(
+            repository,
+            radarFilter,
+            thresholdMs,
+            now,
+            liveAgentRepositoryIds,
+          ),
+        )
+      : filterAndSortRadarRepositories(
+          repositories,
+          radarFilter,
+          thresholdMs,
+          now,
+          pinnedRepos,
+          liveAgentRepositoryIds,
+          radarSort,
+        );
     const needle = query.trim().toLowerCase();
     if (!needle) {
       return ordered;
@@ -244,6 +323,7 @@ export function App() {
         ),
     );
   }, [
+    activeGroup,
     liveAgentRepositoryIds,
     now,
     pinnedRepos,
@@ -251,18 +331,19 @@ export function App() {
     radarFilter,
     radarSort,
     repositories,
+    scopedRepositories,
     thresholdMs,
   ]);
 
   const counts = useMemo(
     () =>
       countRadarFilters(
-        repositories,
+        scopedRepositories,
         thresholdMs,
         now,
         liveAgentRepositoryIds,
       ),
-    [liveAgentRepositoryIds, repositories, thresholdMs, now],
+    [liveAgentRepositoryIds, scopedRepositories, thresholdMs, now],
   );
 
   useEffect(() => {
@@ -490,6 +571,52 @@ export function App() {
     [observatory.settings?.excludedFolders, reportActionError, updateSettings],
   );
 
+  const handleSelectGroup = useCallback(
+    (id: string | null) => {
+      setActiveGroupId(id);
+      if (observatory.selectedId !== null) {
+        selectRepository(null);
+      }
+    },
+    [observatory.selectedId, selectRepository],
+  );
+
+  const handleOpenGroupManager = useCallback((groupId?: string | null) => {
+    setGroupManagerSeedRepos(null);
+    setGroupManagerInitialId(groupId ?? null);
+    setGroupManagerOpen(true);
+  }, []);
+
+  const handleCreateGroupWithRepos = useCallback((repos: string[]) => {
+    setGroupManagerInitialId(null);
+    setGroupManagerSeedRepos(repos);
+    setGroupManagerOpen(true);
+  }, []);
+
+  const handleSaveGroups = useCallback(
+    async (nextGroups: RepoGroup[]): Promise<boolean> => {
+      return updateSettings({ repoGroups: nextGroups });
+    },
+    [updateSettings],
+  );
+
+  const handleToggleGroupMembership = useCallback(
+    async (groupId: string, relativePath: string): Promise<boolean> => {
+      if (!root || observatory.settings === null) {
+        reportActionError("Settings unavailable: group membership was not changed.");
+        return false;
+      }
+      const nextGroups = toggleRepoInGroup(
+        observatory.settings.repoGroups,
+        root,
+        groupId,
+        relativePath,
+      );
+      return updateSettings({ repoGroups: nextGroups });
+    },
+    [observatory.settings, reportActionError, root, updateSettings],
+  );
+
   const handleFocusAgentSession = useCallback(
     (blockId: number) => {
       void focusSession(blockId);
@@ -498,7 +625,7 @@ export function App() {
   );
 
   useRadarShortcuts({
-    settingsOpen,
+    settingsOpen: settingsOpen || groupManagerOpen,
     paletteOpen,
     selectedId: observatory.selectedId,
     cursorId,
@@ -521,6 +648,8 @@ export function App() {
         <TitleBar
           root={root}
           recentRoots={recentRoots}
+          groups={rootGroups}
+          activeGroupId={activeGroup?.id ?? null}
           busy={observatory.busy}
           settingsBusy={observatory.settingsBusy}
           canRefresh={canRefresh}
@@ -531,6 +660,8 @@ export function App() {
           cursorId={cursorId}
           searchRef={searchRef}
           onSelectRecentRoot={handleSelectRecentRoot}
+          onSelectGroup={handleSelectGroup}
+          onOpenGroupManager={handleOpenGroupManager}
           onChooseRoot={handleChooseRoot}
           onClearRoot={handleClearRoot}
           onQueryChange={handleQueryChange}
@@ -601,18 +732,87 @@ export function App() {
         ) : null}
 
         {observatory.selectedId === null ? (
-          <FilterRail
-            radarFilter={radarFilter}
-            counts={counts}
-            radarSort={radarSort}
-            threshold={threshold}
-            settingsBusy={observatory.settingsBusy}
-            visibleCount={visible.length}
-            totalCount={repositories.length}
-            onFilterChange={setRadarFilter}
-            onSortChange={handleSortChange}
-            onThresholdChange={handleThresholdChange}
-          />
+          <>
+            <FilterRail
+              radarFilter={radarFilter}
+              counts={counts}
+              radarSort={radarSort}
+              threshold={threshold}
+              settingsBusy={observatory.settingsBusy}
+              visibleCount={visible.length}
+              totalCount={scopedRepositories.length}
+              onFilterChange={setRadarFilter}
+              onSortChange={handleSortChange}
+              onThresholdChange={handleThresholdChange}
+            />
+            {activeGroup && resolvedActiveGroup ? (
+              <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/25 px-3 text-[11px]">
+                <LayersIcon
+                  aria-hidden
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                <span className="shrink-0 font-medium">{activeGroup.name}</span>
+                <span className="shrink-0 rounded border border-border/60 bg-background/70 px-1.5 font-mono text-[9.5px] text-muted-foreground">
+                  {activeGroup.id}
+                </span>
+                {activeGroup.note ? (
+                  <span
+                    className="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground"
+                    title={activeGroup.note}
+                  >
+                    {activeGroup.note}
+                  </span>
+                ) : (
+                  <span className="min-w-0 flex-1" />
+                )}
+                {!resolvedActiveGroup.branchesAligned &&
+                resolvedActiveGroup.matched.length > 0 ? (
+                  <Badge
+                    variant="outline"
+                    title={
+                      resolvedActiveGroup.distinctBranches.length > 0
+                        ? `Branches in group: ${resolvedActiveGroup.distinctBranches.join(", ")}`
+                        : "Detached HEAD or read error in group"
+                    }
+                    className="h-4 shrink-0 border-warning/40 bg-warning/10 px-1.5 font-mono text-[9.5px] font-normal text-warning"
+                  >
+                    {resolvedActiveGroup.distinctBranches.length > 1
+                      ? `${resolvedActiveGroup.distinctBranches.length} branches`
+                      : "branch mismatch"}
+                  </Badge>
+                ) : null}
+                {resolvedActiveGroup.missingRepos.length > 0 ? (
+                  <Badge
+                    variant="outline"
+                    title={`Missing configured paths: ${resolvedActiveGroup.missingRepos.join(", ")}`}
+                    className="h-4 shrink-0 border-warning/40 bg-warning/10 px-1.5 font-mono text-[9.5px] font-normal text-warning"
+                  >
+                    {resolvedActiveGroup.missingRepos.length} missing
+                  </Badge>
+                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="h-5 shrink-0 px-1.5 text-[10px]"
+                  onClick={() => handleOpenGroupManager(activeGroup.id)}
+                >
+                  <PencilIcon className="size-2.5" />
+                  Edit
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Clear active group filter"
+                  className="size-5 shrink-0"
+                  onClick={() => handleSelectGroup(null)}
+                >
+                  <XIcon className="size-3" />
+                </Button>
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         <main className="flex min-h-0 flex-1 flex-col">
@@ -650,7 +850,12 @@ export function App() {
                 }
                 pinned={pinnedRepos.includes(observatory.detail.repository.id)}
                 pinDisabled={pinBusy || observatory.settingsBusy}
+                groups={rootGroups}
+                allRepositories={repositories}
+                groupsDisabled={observatory.settingsBusy}
                 onTogglePin={handleTogglePin}
+                onToggleGroupMembership={handleToggleGroupMembership}
+                onCreateGroupWithRepos={handleCreateGroupWithRepos}
                 onOpenPalette={openPalette}
                 onFocusAgentSession={handleFocusAgentSession}
                 onSelectRepository={handleSelect}
@@ -768,6 +973,22 @@ export function App() {
           onExcludeFolder={handleExcludeFolder}
           onChooseRoot={chooseRoot}
           onClearRoot={clearRoot}
+          groupsCount={rootGroups.length}
+          onOpenGroupManager={() => handleOpenGroupManager(activeGroup?.id ?? null)}
+        />
+
+        <GroupManagerDialog
+          open={groupManagerOpen}
+          onOpenChange={setGroupManagerOpen}
+          root={root}
+          allGroups={allGroups}
+          repositories={repositories}
+          initialGroupId={groupManagerInitialId}
+          initialSeedRepos={groupManagerSeedRepos}
+          activeGroupId={activeGroup?.id ?? null}
+          busy={observatory.busy || observatory.settingsBusy}
+          onSaveGroups={handleSaveGroups}
+          onSelectActiveGroup={handleSelectGroup}
         />
 
         <CommandPalette
@@ -775,12 +996,18 @@ export function App() {
           onOpenChange={handlePaletteOpenChange}
           root={root}
           repositories={repositories}
+          scopedRepositories={scopedRepositories}
           nonGitFolders={nonGitFolders}
+          groups={rootGroups}
+          activeGroupId={activeGroup?.id ?? null}
+          activeGroupContext={activeGroupContext}
           initialRepositoryId={paletteTargetId}
           pinnedRepos={pinnedRepos}
           agents={observatory.agents}
           agentsError={observatory.agentsError}
           onSelectRepository={handleSelect}
+          onSelectGroup={handleSelectGroup}
+          onOpenGroupManager={handleOpenGroupManager}
           onTogglePin={handleTogglePin}
           onOpenFinder={handleOpenFinder}
           onOpenTerminal={handleOpenTerminal}
