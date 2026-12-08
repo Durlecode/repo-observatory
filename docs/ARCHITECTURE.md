@@ -28,10 +28,11 @@ src/
     status-dot.tsx            6 px state dots and titled FSEvents signal
     agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
     command-palette.tsx       ⌘K palette, configurable playbook target, pins, context
-    repository-view.tsx       compact inspector, hygiene, worktrees, commits, branches, remote, diffs
+    repository-view.tsx       compact inspector, hygiene, worktrees, tree, commits, branches, remote, diffs
     branch-list.tsx           bounded read-only local branch inventory (merged, upstream gone)
     commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
     remote-panel.tsx          optional offline Remote tab from local `remote-snapshot.json` cache
+    tree-viewer.tsx           lazy read-only project tree explorer and bounded file preview
     change-list.tsx           files in the current mode, corrected Radix viewport
     diff-viewer.tsx           unified / side-by-side diff (shared parser)
     settings-dialog.tsx       theme, threshold, editor, menu bar, root, exclusions
@@ -51,6 +52,7 @@ src/
     diff.ts                   unified patch parser
     format.ts                 compact dates, deltas, separator normalization, English formats
     remote.ts                 optional offline remote micro-signals and status helpers
+    tree.ts                   byte-size formatting, native path join, Git status tree indexing, filtering
     platform.ts               runtime OS detection, shortcut formatting, default playbook target
     utils.ts                  cn()
   styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion
@@ -87,6 +89,7 @@ src-tauri/
   src/process.rs              bounded Git subprocess execution
   src/fs_util.rs              filesystem helpers (atomic write with Windows rename retry)
   src/time_util.rs            timestamp helpers
+  src/tree.rs                 confined lazy directory listing and bounded UTF-8 file preview
   src/bin/repo-observatory-cli.rs   headless CLI
   src/lib.rs, src/main.rs     library and GUI entry points
   tauri.conf.json             shared Tauri base config (`frontendDist: ../dist`)
@@ -155,6 +158,8 @@ Repositories on an `agent/*` branch are marked **agent**. Linked worktrees are m
 ### Read diffs and commit preview
 
 Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **Staged**, **Untracked**, and **Compare** (`ref...HEAD`). Compare preselects the repository's upstream when it appears in the validated references, otherwise `main`/`origin/main`, otherwise another reference. The file list comes from the full `ref → HEAD` patch, never from the working tree. For a conflicted file, the detail explicitly says **"Conflict: working copy vs. ours (--ours)"**. The viewer keeps both **unified** and **side-by-side** views with Git line numbers.
+
+The **Tree** tab provides a strictly lazy, read-only project explorer (`src-tauri/src/tree.rs`): nothing is scanned until the tab is opened, directories load on demand (capped at 500 entries per directory, `.git/` excluded, noisy build/dependency folders dimmed, symlinks never followed, local Git status badges cross-referenced from `detail.files`), and file previews are bounded to 256 KiB with binary detection, tabular line numbers, and a local click-to-reveal privacy veil on sensitive filenames (`.env*`, `*.pem`, `*.key`, etc.).
 
 The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) shows a read-only, bounded `git log` preview under the same `process.rs` hardening and 128 KiB output cap: up to 15 commits ahead of upstream, up to 15 commits behind upstream (local view, no `fetch`), and the last 15 commits on `HEAD`. Clicking a commit's short hash copies the full SHA.
 
@@ -379,6 +384,7 @@ Commands exposed to the frontend:
 - `get_workspace`, `scan_workspace(root)`, `refresh_workspace`;
 - `get_repository_detail(id)`;
 - `get_repository_diff(id, mode, filePath?, compareRef?)`;
+- `list_repository_directory(id, dirPath?)`, `read_repository_file(id, filePath)`;
 - `get_settings`, `update_settings(patch)`;
 - `open_in_finder(path)`, `open_in_terminal(path)`, `open_in_editor(path)`, `get_available_editors()`;
 - `get_active_agents`, `focus_agent_session({ blockId })`, `launch_agent_playbook({ repositoryId, playbook, harness?, customPrompt? })`;

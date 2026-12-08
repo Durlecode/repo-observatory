@@ -6,6 +6,8 @@ import type {
   ActiveAgents,
   DiffMode,
   DiffResult,
+  DirectoryListing,
+  FilePreview,
   InstalledEditor,
   LaunchPlaybookRequest,
   RemoteSnapshot,
@@ -80,6 +82,26 @@ export function getRepositoryDiff({
     mode,
     filePath,
     compareRef,
+  });
+}
+
+export function listRepositoryDirectory(
+  id: string,
+  dirPath: string | null = null,
+): Promise<DirectoryListing> {
+  return call<DirectoryListing>("list_repository_directory", {
+    id,
+    dirPath,
+  });
+}
+
+export function readRepositoryFile(
+  id: string,
+  filePath: string,
+): Promise<FilePreview> {
+  return call<FilePreview>("read_repository_file", {
+    id,
+    filePath,
   });
 }
 

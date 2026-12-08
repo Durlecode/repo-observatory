@@ -12,6 +12,7 @@ import {
   CopyIcon,
   FileDiffIcon,
   FolderOpenIcon,
+  FolderTreeIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   GitForkIcon,
@@ -66,6 +67,7 @@ import { ChangeList } from "@/components/change-list";
 import { CommitList } from "@/components/commit-list";
 import { DiffViewer } from "@/components/diff-viewer";
 import { RemotePanel } from "@/components/remote-panel";
+import { TreeViewer } from "@/components/tree-viewer";
 import { useNow } from "@/hooks/use-now";
 import {
   LOCAL_ESTIMATE_PARTIAL_NOTE,
@@ -298,7 +300,7 @@ export function RepositoryView({
   const [submodulesOpen, setSubmodulesOpen] = useState(true);
   const [tabSelection, setTabSelection] = useState<{
     repoId: string;
-    tab: "files" | "commits" | "branches" | "remote";
+    tab: "files" | "tree" | "commits" | "branches" | "remote";
   } | null>(null);
   const defaultTab: "files" | "commits" | "branches" =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
@@ -306,10 +308,10 @@ export function RepositoryView({
       : "files";
   const requestedTab =
     tabSelection?.repoId === repository.id ? tabSelection.tab : defaultTab;
-  const inspectorTab: "files" | "commits" | "branches" | "remote" =
+  const inspectorTab: "files" | "tree" | "commits" | "branches" | "remote" =
     requestedTab === "remote" && !remoteRepo ? defaultTab : requestedTab;
   const setInspectorTab = (
-    tab: "files" | "commits" | "branches" | "remote",
+    tab: "files" | "tree" | "commits" | "branches" | "remote",
   ) => {
     setTabSelection({ repoId: repository.id, tab });
   };
@@ -757,6 +759,7 @@ export function RepositoryView({
               onValueChange={(value) => {
                 if (
                   value === "files" ||
+                  value === "tree" ||
                   value === "commits" ||
                   value === "branches" ||
                   (value === "remote" && remoteRepo !== undefined)
@@ -779,6 +782,13 @@ export function RepositoryView({
                     {detail.files.length}
                   </span>
                 ) : null}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="tree"
+                className="h-6 gap-1 px-2 text-[10.5px] text-muted-foreground"
+              >
+                <FolderTreeIcon aria-hidden className="size-3" />
+                <span>Tree</span>
               </ToggleGroupItem>
               <ToggleGroupItem
                 value="commits"
@@ -1134,7 +1144,16 @@ export function RepositoryView({
         </Alert>
       ) : null}
 
-      {inspectorTab === "commits" ? (
+      {inspectorTab === "tree" ? (
+        <TreeViewer
+          repositoryId={repository.id}
+          repositoryPath={repository.path}
+          changedFiles={detail.files}
+          editorLabel={editorLabel}
+          onOpenEditor={onOpenEditor}
+          onOpenFinder={onOpenFinder}
+        />
+      ) : inspectorTab === "commits" ? (
         <CommitList
           commits={detail.commits}
           branch={repository.branch}
@@ -1159,9 +1178,9 @@ export function RepositoryView({
           now={now}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col pt-2 sm:flex-row">
-        <div className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-y border-border/70 sm:max-h-none sm:w-[240px] sm:border-r sm:border-y-0 md:w-[320px]">
-          <div className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-2.5 py-2">
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <div className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-b border-border/70 sm:max-h-none sm:w-[252px] sm:border-r sm:border-b-0 md:w-[300px]">
+          <div className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 px-2 py-1.5">
             <ToggleGroup
               type="single"
               value={mode}
@@ -1170,24 +1189,21 @@ export function RepositoryView({
                   onModeChange(value);
                 }
               }}
-              variant="outline"
-              size="sm"
-              spacing={1}
-              className="grid w-full grid-cols-2 gap-1"
+              aria-label="Diff mode"
+              rovingFocus={false}
+              className="grid h-6 w-full grid-cols-4 gap-0.5 rounded-md border border-border/60 bg-muted/25 p-0.5"
             >
               {MODES.map((option) => (
                 <ToggleGroupItem
                   key={option.value}
                   value={option.value}
-                  className="w-full px-1.5 text-[10.5px]"
+                  title={modeDescription(option.value, compareRef)}
+                  className="h-full min-w-0 rounded-sm px-1 text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
                 >
-                  {option.label}
+                  <span className="truncate">{option.label}</span>
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-            <p className="text-[10px] leading-snug text-muted-foreground">
-              {modeDescription(mode, compareRef)}
-            </p>
 
             {mode === "compare" ? (
               <Select
@@ -1197,7 +1213,7 @@ export function RepositoryView({
               >
                 <SelectTrigger
                   size="sm"
-                  className="w-full text-xs"
+                  className="h-7 w-full text-[11px]"
                   aria-label="Comparison ref"
                 >
                   <SelectValue placeholder="Choose a ref" />
@@ -1261,14 +1277,24 @@ export function RepositoryView({
                   onViewChange(value);
                 }
               }}
-              variant="outline"
-              size="sm"
+              className="h-6 rounded-md border border-border/60 bg-muted/25 p-0.5"
+              rovingFocus={false}
             >
-              <ToggleGroupItem value="unified" aria-label="Unified view">
-                <Rows3Icon />
+              <ToggleGroupItem
+                value="unified"
+                aria-label="Unified view"
+                title="Unified view"
+                className="h-full rounded-sm px-1.5 text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                <Rows3Icon className="size-3" />
               </ToggleGroupItem>
-              <ToggleGroupItem value="split" aria-label="Side-by-side view">
-                <Columns2Icon />
+              <ToggleGroupItem
+                value="split"
+                aria-label="Side-by-side view"
+                title="Side-by-side view"
+                className="h-full rounded-sm px-1.5 text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                <Columns2Icon className="size-3" />
               </ToggleGroupItem>
             </ToggleGroup>
           </div>

@@ -773,3 +773,39 @@ async fn remote_snapshot_tracks_root_changes_and_local_cache_updates() {
     std::fs::remove_file(&snapshot_file).unwrap();
     assert!(state.sync_remote_snapshot().await.is_none());
 }
+
+#[tokio::test]
+async fn repository_tree_commands_are_confined_and_read_only() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
+    let repo = init_git_repo(&workspace, "alpha");
+    let repo_id = git::repository_id(&repo);
+
+    let state = test_state(&temp, Some(workspace));
+    let _ = state.get_workspace().await;
+
+    let root_listing = state
+        .list_repository_directory(&repo_id, None)
+        .await
+        .unwrap();
+    assert_eq!(root_listing.entries.len(), 1);
+    assert_eq!(root_listing.entries[0].path, "file.txt");
+
+    let preview = state
+        .read_repository_file(&repo_id, "file.txt".to_string())
+        .await
+        .unwrap();
+    assert_eq!(preview.content, "one\n");
+    assert!(!preview.binary);
+
+    assert!(state
+        .read_repository_file(&repo_id, ".git/HEAD".to_string())
+        .await
+        .is_err());
+    assert!(state
+        .list_repository_directory("ffffffffffffffffffff", None)
+        .await
+        .is_err());
+}
