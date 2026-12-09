@@ -9,6 +9,7 @@ import { defineConfig } from "vite";
 // threshold and both chunks are fetched concurrently by the Tauri webview.
 const reactChunkPattern =
   /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/;
+const syntaxChunkPattern = /[\\/]node_modules[\\/]highlight\.js[\\/]/;
 
 // Tauri loads the production bundle from `dist/` through its custom protocol.
 // No HTTP dev server is configured: `pnpm dev` runs `tauri dev --no-dev-server`
@@ -31,6 +32,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (reactChunkPattern.test(id)) return "react";
+          if (syntaxChunkPattern.test(id)) return "syntax";
         },
       },
     },

@@ -26,6 +26,7 @@ import {
   WORKSPACE_PLAYBOOKS,
   workspacePlaybookPromptMarkdown,
 } from "../src/lib/agents";
+import { classifyFileIcon } from "../src/lib/file-icons";
 import {
   formatActivityAge,
   nestedRepositoryParent,
@@ -57,6 +58,11 @@ import {
   reviewStateMeta,
 } from "../src/lib/remote";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
+import {
+  detectSyntaxLanguage,
+  highlightCodeLines,
+  MAX_HIGHLIGHT_CHARS,
+} from "../src/lib/syntax";
 import {
   buildChangedStatusIndex,
   filterTreeEntries,
@@ -1564,4 +1570,48 @@ test("tree helpers format sizes, join native paths, index changed files, split l
     filterTreeEntries(rootEntries, "", listings).map((entry) => entry.path),
     ["docs", "src", "README.md"],
   );
+});
+
+test("syntax highlighting and file icon classification handle languages, multi-line tokens, and bounds", () => {
+  assert.equal(detectSyntaxLanguage("src/App.tsx")?.label, "TSX");
+  assert.equal(detectSyntaxLanguage("Dockerfile.prod")?.label, "Dockerfile");
+  assert.equal(detectSyntaxLanguage("src-tauri/src/git.rs")?.label, "Rust");
+  assert.equal(detectSyntaxLanguage("pom/Service.java")?.label, "Java");
+  assert.equal(detectSyntaxLanguage("README.unknown"), null);
+
+  const sample = [
+    "/* multi-line",
+    "   comment */",
+    'const label: string = "<tag> & \'ok\'";',
+  ].join("\n");
+  const result = highlightCodeLines("src/example.ts", sample);
+  assert.ok(result);
+  assert.equal(result.language.id, "typescript");
+  assert.equal(result.lines.length, 3);
+  const [line0, line1, line2] = result.lines;
+  assert.ok(line0 && line1 && line2);
+  assert.equal(line0[0]?.className, "syn-comment");
+  assert.equal(line1[0]?.className, "syn-comment");
+  assert.equal(
+    line2.map((token) => token.text).join(""),
+    'const label: string = "<tag> & \'ok\'";',
+  );
+  assert.ok(line2.some((token) => token.className === "syn-keyword"));
+  assert.ok(line2.some((token) => token.className === "syn-string"));
+
+  // Oversized text falls back to null (plain text) instead of blocking the UI.
+  assert.equal(
+    highlightCodeLines("src/big.ts", "a".repeat(MAX_HIGHLIGHT_CHARS + 1)),
+    null,
+  );
+
+  assert.equal(classifyFileIcon("package.json"), "package");
+  assert.equal(classifyFileIcon("pnpm-lock.yaml"), "lockfile");
+  assert.equal(classifyFileIcon("App.vue"), "vue");
+  assert.equal(classifyFileIcon("activity.test.ts"), "test");
+  assert.equal(classifyFileIcon("Service.java"), "java");
+  assert.equal(classifyFileIcon("Cargo.toml"), "rust");
+  assert.equal(classifyFileIcon("Dockerfile"), "docker");
+  assert.equal(classifyFileIcon(".gitignore"), "git");
+  assert.equal(classifyFileIcon("notes.txt"), "default");
 });

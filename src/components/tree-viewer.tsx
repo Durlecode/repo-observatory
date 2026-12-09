@@ -8,11 +8,8 @@ import {
   Code2Icon,
   CopyIcon,
   EyeIcon,
-  FileTextIcon,
-  FolderIcon,
   FolderOpenIcon,
   FolderTreeIcon,
-  Link2Icon,
   LockIcon,
   Minimize2Icon,
   RefreshCwIcon,
@@ -20,6 +17,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { FileGlyph, FileTreeIcon } from "@/components/file-icon";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,6 +38,7 @@ import type {
 } from "@/lib/contracts";
 import { fileStatusMeta, pluralize } from "@/lib/format";
 import { FILE_MANAGER_LABEL } from "@/lib/platform";
+import { detectSyntaxLanguage, highlightCodeLines } from "@/lib/syntax";
 import {
   errorMessage,
   listRepositoryDirectory,
@@ -164,34 +163,7 @@ function TreeRows({
                 <span aria-hidden className="w-3 shrink-0" />
               )}
 
-              {isDir ? (
-                isExpanded ? (
-                  <FolderOpenIcon
-                    aria-hidden
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                ) : (
-                  <FolderIcon
-                    aria-hidden
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                )
-              ) : isSymlink ? (
-                <Link2Icon
-                  aria-hidden
-                  className="size-3 shrink-0 text-muted-foreground/70"
-                />
-              ) : entry.sensitive ? (
-                <LockIcon
-                  aria-hidden
-                  className="size-3 shrink-0 text-warning/80"
-                />
-              ) : (
-                <FileTextIcon
-                  aria-hidden
-                  className="size-3 shrink-0 text-muted-foreground/75"
-                />
-              )}
+              <FileTreeIcon entry={entry} expanded={isExpanded} />
 
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
 
@@ -475,6 +447,24 @@ export function TreeViewer({
         : [],
     [isSensitiveVeiled, preview],
   );
+  const highlighted = useMemo(
+    () =>
+      preview && !preview.binary && !isSensitiveVeiled
+        ? highlightCodeLines(preview.path, preview.content)
+        : null,
+    [isSensitiveVeiled, preview],
+  );
+  const detectedLanguage = useMemo(
+    () => (selectedPath ? detectSyntaxLanguage(selectedPath) : null),
+    [selectedPath],
+  );
+  const highlightedLines =
+    highlighted && highlighted.lines.length === previewLines.length
+      ? highlighted.lines
+      : null;
+  const selectedFileName = selectedPath
+    ? (selectedPath.split("/").pop() ?? selectedPath)
+    : null;
   const selectedNativePath = selectedPath
     ? joinNativeRepoPath(repositoryPath, selectedPath)
     : null;
@@ -572,12 +562,24 @@ export function TreeViewer({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
           <div className="min-w-0">
-            <p
-              className="truncate font-mono text-[10.5px]"
-              title={selectedPath ?? undefined}
-            >
-              {selectedPath ?? "No file selected"}
-            </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              {selectedFileName ? (
+                preview?.sensitive ? (
+                  <LockIcon
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-warning/80"
+                  />
+                ) : (
+                  <FileGlyph name={selectedFileName} />
+                )
+              ) : null}
+              <p
+                className="truncate font-mono text-[10.5px]"
+                title={selectedPath ?? undefined}
+              >
+                {selectedPath ?? "No file selected"}
+              </p>
+            </div>
             <p className="font-mono text-[9.5px] text-muted-foreground tabular">
               {preview ? (
                 <>
@@ -587,6 +589,9 @@ export function TreeViewer({
                     : isSensitiveVeiled
                       ? " · sensitive (veiled)"
                       : ` · ${pluralize(previewLines.length, "line")}`}
+                  {!preview.binary && !isSensitiveVeiled && detectedLanguage
+                    ? ` · ${detectedLanguage.label}`
+                    : ""}
                   {preview.truncated ? " · truncated at 256 KB" : ""}
                 </>
               ) : (
@@ -743,16 +748,34 @@ export function TreeViewer({
             <div className="min-w-full py-2 font-mono text-[11px] leading-[1.55]">
               <table className="w-full border-collapse">
                 <tbody>
-                  {previewLines.map((line, index) => (
-                    <tr key={index} className="hover:bg-accent/25">
-                      <td className="w-12 shrink-0 border-r border-border/40 pr-2.5 pl-3 text-right align-top text-[10px] text-muted-foreground/50 select-none tabular">
-                        {index + 1}
-                      </td>
-                      <td className="pr-4 pl-3 whitespace-pre text-foreground/90">
-                        {line.length > 0 ? line : "\u200B"}
-                      </td>
-                    </tr>
-                  ))}
+                  {previewLines.map((line, index) => {
+                    const tokens = highlightedLines?.[index];
+                    return (
+                      <tr key={index} className="hover:bg-accent/25">
+                        <td className="w-12 shrink-0 border-r border-border/40 pr-2.5 pl-3 text-right align-top text-[10px] text-muted-foreground/50 select-none tabular">
+                          {index + 1}
+                        </td>
+                        <td className="pr-4 pl-3 whitespace-pre text-foreground/90">
+                          {tokens && tokens.length > 0
+                            ? tokens.map((token, tokenIndex) =>
+                                token.className ? (
+                                  <span
+                                    key={tokenIndex}
+                                    className={token.className}
+                                  >
+                                    {token.text}
+                                  </span>
+                                ) : (
+                                  token.text
+                                ),
+                              )
+                            : line.length > 0
+                              ? line
+                              : "\u200B"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {preview.truncated ? (

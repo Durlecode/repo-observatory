@@ -32,7 +32,8 @@ src/
     branch-list.tsx           bounded read-only local branch inventory (merged, upstream gone)
     commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
     remote-panel.tsx          optional offline Remote tab from local `remote-snapshot.json` cache
-    tree-viewer.tsx           lazy read-only project tree explorer and bounded file preview
+    tree-viewer.tsx           lazy read-only project tree explorer, bounded file preview, syntax highlighting
+    file-icon.tsx             minimal inline SVG language and folder icons (Catppuccin-inspired semantic tokens)
     change-list.tsx           files in the current mode, corrected Radix viewport
     diff-viewer.tsx           unified / side-by-side diff (shared parser)
     settings-dialog.tsx       theme, threshold, editor, menu bar, root, exclusions
@@ -53,6 +54,8 @@ src/
     format.ts                 compact dates, deltas, separator normalization, English formats
     remote.ts                 optional offline remote micro-signals and status helpers
     tree.ts                   byte-size formatting, native path join, Git status tree indexing, filtering
+    file-icons.ts             filename and extension classification for tree glyphs
+    syntax.ts                 curated offline highlight.js/lib/core tokenizer (64 KB / 2,000-line cap, no innerHTML)
     platform.ts               runtime OS detection, shortcut formatting, default playbook target
     utils.ts                  cn()
   styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion

@@ -29,6 +29,17 @@
   --danger: oklch(0.56 0.2 24);
   --agent: oklch(0.53 0.19 295);
   --selection-bg: oklch(0.6 0.08 280 / 20%);
+  /* Catppuccin Latte-inspired semantic accents for file icons and syntax tokens */
+  --cat-blue: oklch(0.52 0.17 258);
+  --cat-sky: oklch(0.53 0.13 222);
+  --cat-teal: oklch(0.51 0.11 196);
+  --cat-green: oklch(0.53 0.14 148);
+  --cat-yellow: oklch(0.6 0.14 78);
+  --cat-peach: oklch(0.58 0.16 48);
+  --cat-red: oklch(0.54 0.19 18);
+  --cat-mauve: oklch(0.52 0.19 296);
+  --cat-pink: oklch(0.57 0.16 340);
+  --cat-lavender: oklch(0.54 0.15 272);
   color-scheme: light;
 }
 
@@ -57,6 +68,17 @@
   --danger: oklch(0.68 0.18 24);
   --agent: oklch(0.74 0.15 295);
   --selection-bg: oklch(0.65 0.08 280 / 35%);
+  /* Catppuccin Mocha-inspired semantic accents for file icons and syntax tokens */
+  --cat-blue: oklch(0.76 0.12 256);
+  --cat-sky: oklch(0.8 0.1 215);
+  --cat-teal: oklch(0.8 0.09 188);
+  --cat-green: oklch(0.8 0.11 146);
+  --cat-yellow: oklch(0.86 0.1 88);
+  --cat-peach: oklch(0.8 0.12 52);
+  --cat-red: oklch(0.75 0.14 14);
+  --cat-mauve: oklch(0.79 0.13 298);
+  --cat-pink: oklch(0.83 0.1 344);
+  --cat-lavender: oklch(0.8 0.11 274);
   color-scheme: dark;
 }
 
@@ -235,4 +257,58 @@
   .row-flash {
     animation: none;
   }
+}
+
+/* Syntax highlighting tokens mapped to the semantic light/dark palette. */
+.syn-comment {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.syn-keyword {
+  color: var(--cat-mauve);
+}
+
+.syn-string {
+  color: var(--cat-green);
+}
+
+.syn-number {
+  color: var(--cat-peach);
+}
+
+.syn-function {
+  color: var(--cat-blue);
+}
+
+.syn-type {
+  color: var(--cat-yellow);
+}
+
+.syn-attr {
+  color: var(--cat-teal);
+}
+
+.syn-variable {
+  color: var(--cat-red);
+}
+
+.syn-tag {
+  color: var(--cat-sky);
+}
+
+.syn-meta {
+  color: var(--cat-pink);
+}
+
+.syn-punctuation {
+  color: var(--muted-foreground);
+}
+
+.syn-addition {
+  color: var(--success);
+}
+
+.syn-deletion {
+  color: var(--danger);
 }
