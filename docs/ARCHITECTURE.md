@@ -262,7 +262,7 @@ The native app writes into its OS data folder:
 - **macOS:** `~/Library/Application Support/dev.durlecode.repo-observatory/`
 - **Windows:** `%APPDATA%\dev.durlecode.repo-observatory\`
 
-- `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename.
+- `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename. Each record carries `fingerprintVersion` (defaulting to `1` for legacy v0.9.x records) so formula upgrades re-anchor fingerprints silently per repository (safe across multi-root workspaces) without rewriting `lastChangedAt`.
 - `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
 - `remote-snapshot.json` *(optional, read-only input)*: never written or executed by Repo Observatory; read offline with an 8 MiB bound when `schemaVersion === 1` and `root` matches the active workspace, watched non-recursively in the data folder for atomic local updates.
 

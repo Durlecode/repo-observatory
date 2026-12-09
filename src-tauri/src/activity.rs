@@ -11,6 +11,11 @@ use crate::fs_util::{read_bounded_utf8, write_atomic, BoundedRead};
 use crate::time_util::normalize_iso;
 
 const STORE_VERSION: u32 = 1;
+/// Version of the `activity_fingerprint` composition computed by `git::observe_status`.
+/// Increment whenever the inputs to `activity_fingerprint` change so existing records silently
+/// re-anchor per repository (including across multiple roots) without rewriting `lastChangedAt`.
+pub const FINGERPRINT_VERSION: u32 = 2;
+const LEGACY_FINGERPRINT_VERSION: u32 = 1;
 const STORE_FILE: &str = "activity.json";
 const MAX_RECORDS: usize = 500;
 const MAX_FILE_BYTES: usize = 512 * 1024;
@@ -39,6 +44,7 @@ struct StoredRecord {
     last_observed_at: String,
     last_changed_at: Option<String>,
     fingerprint: String,
+    fingerprint_version: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,18 +172,22 @@ impl ActivityStore {
                 Some(existing) => StoredRecord {
                     first_observed_at: existing.first_observed_at,
                     last_observed_at: now.clone(),
-                    last_changed_at: if existing.fingerprint == fingerprint {
+                    last_changed_at: if existing.fingerprint_version != FINGERPRINT_VERSION
+                        || existing.fingerprint == fingerprint
+                    {
                         existing.last_changed_at
                     } else {
                         Some(now)
                     },
                     fingerprint: fingerprint.to_string(),
+                    fingerprint_version: FINGERPRINT_VERSION,
                 },
                 None => StoredRecord {
                     first_observed_at: now.clone(),
                     last_observed_at: now,
                     last_changed_at: None,
                     fingerprint: fingerprint.to_string(),
+                    fingerprint_version: FINGERPRINT_VERSION,
                 },
             };
             activity = RepositoryActivity {
@@ -374,11 +384,19 @@ fn read_record(value: &Value) -> Option<StoredRecord> {
     if !is_fingerprint(fingerprint) {
         return None;
     }
+    let fingerprint_version = match object.get("fingerprintVersion") {
+        None => LEGACY_FINGERPRINT_VERSION,
+        Some(raw) => {
+            let parsed = raw.as_u64()?;
+            u32::try_from(parsed).ok().filter(|&version| version >= 1)?
+        }
+    };
     Some(StoredRecord {
         first_observed_at,
         last_observed_at,
         last_changed_at,
         fingerprint: fingerprint.to_string(),
+        fingerprint_version,
     })
 }
 
