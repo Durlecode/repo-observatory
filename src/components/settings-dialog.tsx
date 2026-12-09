@@ -83,6 +83,7 @@ const EDITOR_OPTIONS: readonly {
   { value: "cursor", label: "Cursor" },
   { value: "zed", label: "Zed" },
   { value: "vscode", label: "Visual Studio Code" },
+  { value: "intellij", label: "IntelliJ IDEA" },
 ];
 
 function isEditorPreference(value: string): value is EditorPreference {

@@ -200,7 +200,7 @@ Seven repository playbooks (with **Migrate master to main** first when the repos
 
 ### Editor, Finder, and Terminal
 
-Actions open a repository or worktree path with native IPC commands (`open_in_editor`, `open_in_finder`, `open_in_terminal`). The engine verifies that the canonical path remains inside the configured root before any opening, and `open_in_editor` only resolves bundles from the fixed supported editor catalog (`Antigravity.app`, `Cursor.app`, `Zed.app`, `Visual Studio Code.app`). These remain external hand-offs: the application runs neither `fetch`, nor a write, nor worktree creation for you.
+Actions open a repository or worktree path with native IPC commands (`open_in_editor`, `open_in_finder`, `open_in_terminal`). The engine verifies that the canonical path remains inside the configured root before any opening, and `open_in_editor` only resolves binaries or bundles from the fixed supported editor catalog (`Antigravity`, `Cursor`, `Zed`, `Visual Studio Code`, `IntelliJ IDEA`). These remain external hand-offs: the application runs neither `fetch`, nor a write, nor worktree creation for you.
 
 ### macOS lifecycle
 

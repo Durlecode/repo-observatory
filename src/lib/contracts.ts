@@ -264,7 +264,8 @@ export type EditorPreference =
   | "antigravity"
   | "cursor"
   | "zed"
-  | "vscode";
+  | "vscode"
+  | "intellij";
 
 export type InstalledEditor = {
   id: Exclude<EditorPreference, "auto">;

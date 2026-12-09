@@ -320,7 +320,7 @@ export function RepositoryView({
   const staleBranchCount =
     (repository.branches?.mergedCount ?? 0) +
     (repository.branches?.goneCount ?? 0);
-  const [copied, setCopied] = useState<"path" | "branch" | null>(null);
+  const [copied, setCopied] = useState<"name" | "path" | "branch" | null>(null);
   useEffect(() => {
     if (copied === null) {
       return;
@@ -360,7 +360,7 @@ export function RepositoryView({
     ? `${LOCAL_ESTIMATE_SOURCE_NOTE} Date: ${formatDateTime(estimate.at)}.${estimate.partial ? ` ${LOCAL_ESTIMATE_PARTIAL_NOTE}` : ""}`
     : "";
 
-  const copyValue = (kind: "path" | "branch", value: string) => {
+  const copyValue = (kind: "name" | "path" | "branch", value: string) => {
     void copyText(value).then((copiedOk) => {
       if (copiedOk) {
         setCopied(kind);
@@ -662,6 +662,19 @@ export function RepositoryView({
             >
               <SquareTerminalIcon data-icon="inline-start" />
               Terminal
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => copyValue("name", repository.name)}
+            >
+              {copied === "name" ? (
+                <CheckIcon className="text-success" data-icon="inline-start" />
+              ) : (
+                <CopyIcon data-icon="inline-start" />
+              )}
+              {copied === "name" ? "Copied" : "Copy name"}
             </Button>
             <Button
               type="button"

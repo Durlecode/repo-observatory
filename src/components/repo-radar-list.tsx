@@ -19,6 +19,7 @@ import {
   GitForkIcon,
   SquareTerminalIcon,
   StarIcon,
+  TagIcon,
   ZapIcon,
 } from "lucide-react";
 
@@ -311,12 +312,12 @@ function RepositoryRow({
   onFocusAgentSession: (blockId: number) => void;
   registerRow: (id: string, node: HTMLLIElement | null) => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"name" | "path" | null>(null);
   useEffect(() => {
-    if (!copied) {
+    if (copied === null) {
       return;
     }
-    const timer = window.setTimeout(() => setCopied(false), 1_200);
+    const timer = window.setTimeout(() => setCopied(null), 1_200);
     return () => window.clearTimeout(timer);
   }, [copied]);
 
@@ -352,11 +353,15 @@ function RepositoryRow({
   );
   const remoteSignals = remoteRadarSignals(remoteRepo, remoteGeneratedAt, now);
 
-  const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
+  const handleCopy = (
+    kind: "name" | "path",
+    value: string,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => {
     event.stopPropagation();
-    void copyText(repository.path).then((copiedOk) => {
+    void copyText(value).then((copiedOk) => {
       if (copiedOk) {
-        setCopied(true);
+        setCopied(kind);
       }
     });
   };
@@ -620,10 +625,24 @@ function RepositoryRow({
           <SquareTerminalIcon />
         </RowAction>
         <RowAction
-          label={copied ? "Path copied" : "Copy path"}
-          onClick={handleCopy}
+          label={copied === "name" ? "Name copied" : "Copy name"}
+          onClick={(event) => handleCopy("name", repository.name, event)}
         >
-          {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+          {copied === "name" ? (
+            <CheckIcon className="text-success" />
+          ) : (
+            <TagIcon />
+          )}
+        </RowAction>
+        <RowAction
+          label={copied === "path" ? "Path copied" : "Copy path"}
+          onClick={(event) => handleCopy("path", repository.path, event)}
+        >
+          {copied === "path" ? (
+            <CheckIcon className="text-success" />
+          ) : (
+            <CopyIcon />
+          )}
         </RowAction>
       </div>
     </li>

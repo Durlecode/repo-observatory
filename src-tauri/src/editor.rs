@@ -8,12 +8,19 @@ struct EditorSpec {
     id: EditorPreference,
     name: &'static str,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    macos_bundle: &'static str,
+    macos_bundles: &'static [&'static str],
     #[cfg_attr(not(windows), allow(dead_code))]
     windows_rel_paths: &'static [&'static str],
+    /// Bounded 1-level `(parent_rel, dir_prefix, exe_rel)` patterns for versioned install folders
+    /// such as `%ProgramFiles%\JetBrains\IntelliJ IDEA 2025.x\bin\idea64.exe`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    windows_versioned_dirs: &'static [(&'static str, &'static str, &'static str)],
     #[cfg_attr(not(windows), allow(dead_code))]
     windows_path_bins: &'static [&'static str],
 }
+
+#[cfg(any(windows, test))]
+const MAX_VERSIONED_DIR_ENTRIES: usize = 64;
 
 /// Fixed catalog of supported code editors in Auto detection priority order.
 /// On macOS, only known `.app` bundle names inside `/Applications` (and `~/Applications`) are checked.
@@ -22,41 +29,67 @@ const EDITORS: &[EditorSpec] = &[
     EditorSpec {
         id: EditorPreference::Antigravity,
         name: "Antigravity",
-        macos_bundle: "Antigravity.app",
+        macos_bundles: &["Antigravity.app"],
         windows_rel_paths: &[
             r"Programs\Antigravity\Antigravity.exe",
             r"Programs\Antigravity\bin\antigravity.cmd",
             r"Antigravity\Antigravity.exe",
         ],
+        windows_versioned_dirs: &[],
         windows_path_bins: &["antigravity.exe", "antigravity.cmd"],
     },
     EditorSpec {
         id: EditorPreference::Cursor,
         name: "Cursor",
-        macos_bundle: "Cursor.app",
+        macos_bundles: &["Cursor.app"],
         windows_rel_paths: &[
             r"Programs\cursor\Cursor.exe",
             r"Programs\Cursor\Cursor.exe",
             r"Cursor\Cursor.exe",
         ],
+        windows_versioned_dirs: &[],
         windows_path_bins: &["cursor.exe", "cursor.cmd"],
     },
     EditorSpec {
         id: EditorPreference::Zed,
         name: "Zed",
-        macos_bundle: "Zed.app",
+        macos_bundles: &["Zed.app"],
         windows_rel_paths: &[r"Programs\Zed\Zed.exe", r"Zed\Zed.exe"],
+        windows_versioned_dirs: &[],
         windows_path_bins: &["zed.exe"],
     },
     EditorSpec {
         id: EditorPreference::Vscode,
         name: "Visual Studio Code",
-        macos_bundle: "Visual Studio Code.app",
+        macos_bundles: &["Visual Studio Code.app"],
         windows_rel_paths: &[
             r"Programs\Microsoft VS Code\Code.exe",
             r"Microsoft VS Code\Code.exe",
         ],
+        windows_versioned_dirs: &[],
         windows_path_bins: &["code.exe", "code.cmd"],
+    },
+    EditorSpec {
+        id: EditorPreference::Intellij,
+        name: "IntelliJ IDEA",
+        macos_bundles: &[
+            "IntelliJ IDEA.app",
+            "IntelliJ IDEA Ultimate.app",
+            "IntelliJ IDEA CE.app",
+            "IntelliJ IDEA Community Edition.app",
+        ],
+        windows_rel_paths: &[
+            r"Programs\IntelliJ IDEA Ultimate\bin\idea64.exe",
+            r"Programs\IntelliJ IDEA Community Edition\bin\idea64.exe",
+            r"Programs\IntelliJ IDEA\bin\idea64.exe",
+            r"JetBrains\Toolbox\scripts\idea.cmd",
+            r"JetBrains\Toolbox\scripts\idea.bat",
+        ],
+        windows_versioned_dirs: &[
+            ("Programs", "IntelliJ IDEA", r"bin\idea64.exe"),
+            ("JetBrains", "IntelliJ IDEA", r"bin\idea64.exe"),
+        ],
+        windows_path_bins: &["idea64.exe", "idea.cmd", "idea.bat"],
     },
 ];
 
@@ -70,11 +103,13 @@ fn macos_application_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn find_bundle_in(bundle: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+fn find_bundle_in(bundles: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
-        let candidate = dir.join(bundle);
-        if candidate.is_dir() {
-            return Some(candidate);
+        for bundle in bundles {
+            let candidate = dir.join(bundle);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -102,6 +137,13 @@ fn windows_path_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(any(windows, test))]
+fn join_windows_rel(base: &Path, rel: &str) -> PathBuf {
+    rel.split('\\')
+        .filter(|part| !part.is_empty())
+        .fold(base.to_path_buf(), |acc, part| acc.join(part))
+}
+
+#[cfg(any(windows, test))]
 fn find_windows_editor_in(
     spec: &EditorSpec,
     install_roots: &[PathBuf],
@@ -109,12 +151,38 @@ fn find_windows_editor_in(
 ) -> Option<PathBuf> {
     for root in install_roots {
         for rel in spec.windows_rel_paths {
-            // Build with Path components so tests also work on Unix separators.
-            let candidate = rel
-                .split('\\')
-                .fold(root.clone(), |acc, part| acc.join(part));
+            let candidate = join_windows_rel(root, rel);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+        }
+        for (parent_rel, dir_prefix, exe_rel) in spec.windows_versioned_dirs {
+            let parent = join_windows_rel(root, parent_rel);
+            let Ok(entries) = std::fs::read_dir(&parent) else {
+                continue;
+            };
+            let mut matched_dirs: Vec<(String, PathBuf)> = Vec::new();
+            for entry in entries.take(MAX_VERSIONED_DIR_ENTRIES).flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.len() >= dir_prefix.len()
+                    && name[..dir_prefix.len()].eq_ignore_ascii_case(dir_prefix)
+                {
+                    matched_dirs.push((name, entry.path()));
+                }
+            }
+            // Prefer the highest lexical version (e.g. `IntelliJ IDEA 2025.3` over `2024.2`).
+            matched_dirs.sort_by(|left, right| right.0.cmp(&left.0));
+            for (_, dir_path) in matched_dirs {
+                let candidate = join_windows_rel(&dir_path, exe_rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -162,7 +230,7 @@ pub(crate) fn detect_installed_editors_in(dirs: &[PathBuf]) -> Vec<InstalledEdit
         .map(|spec| InstalledEditor {
             id: spec.id,
             name: spec.name.to_string(),
-            installed: find_bundle_in(spec.macos_bundle, dirs).is_some(),
+            installed: find_bundle_in(spec.macos_bundles, dirs).is_some(),
         })
         .collect()
 }
@@ -190,18 +258,18 @@ pub(crate) fn resolve_editor_bundle_in(
     match preference {
         EditorPreference::Auto => {
             for spec in EDITORS {
-                if let Some(bundle) = find_bundle_in(spec.macos_bundle, dirs) {
+                if let Some(bundle) = find_bundle_in(spec.macos_bundles, dirs) {
                     return Ok(bundle);
                 }
             }
             Err(AppError::new(
-                "No supported editor found in /Applications (Antigravity, Cursor, Zed, Visual Studio Code).",
+                "No supported editor found in /Applications (Antigravity, Cursor, Zed, Visual Studio Code, IntelliJ IDEA).",
             ))
         }
         explicit => {
             let spec = spec_for(explicit)
                 .ok_or_else(|| AppError::new("Selected editor is not supported."))?;
-            find_bundle_in(spec.macos_bundle, dirs).ok_or_else(|| {
+            find_bundle_in(spec.macos_bundles, dirs).ok_or_else(|| {
                 AppError::new(format!(
                     "Selected editor ({}) is not installed in /Applications.",
                     spec.name
@@ -225,7 +293,7 @@ pub(crate) fn resolve_windows_editor_in(
                 }
             }
             Err(AppError::new(
-                "No supported editor found (Antigravity, Cursor, Zed, Visual Studio Code).",
+                "No supported editor found (Antigravity, Cursor, Zed, Visual Studio Code, IntelliJ IDEA).",
             ))
         }
         explicit => {
@@ -319,7 +387,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("Visual Studio Code.app")).unwrap();
 
         let detected = detect_installed_editors_in(&[dir.path().to_path_buf()]);
-        assert_eq!(detected.len(), 4);
+        assert_eq!(detected.len(), 5);
         assert_eq!(detected[0].id, EditorPreference::Antigravity);
         assert!(!detected[0].installed);
         assert_eq!(detected[1].id, EditorPreference::Cursor);
@@ -328,6 +396,17 @@ mod tests {
         assert!(!detected[2].installed);
         assert_eq!(detected[3].id, EditorPreference::Vscode);
         assert!(detected[3].installed);
+        assert_eq!(detected[4].id, EditorPreference::Intellij);
+        assert!(!detected[4].installed);
+
+        fs::create_dir_all(dir.path().join("IntelliJ IDEA CE.app")).unwrap();
+        let with_intellij = detect_installed_editors_in(&[dir.path().to_path_buf()]);
+        assert!(with_intellij[4].installed);
+        assert_eq!(
+            resolve_editor_bundle_in(EditorPreference::Intellij, &[dir.path().to_path_buf()])
+                .unwrap(),
+            dir.path().join("IntelliJ IDEA CE.app")
+        );
     }
 
     #[test]
@@ -391,6 +470,51 @@ mod tests {
             vscode
         );
         assert!(resolve_windows_editor_in(EditorPreference::Zed, &roots, &paths).is_err());
+        assert!(resolve_windows_editor_in(EditorPreference::Intellij, &roots, &paths).is_err());
+
+        // Versioned JetBrains install folders prefer the newest lexical version.
+        let idea_old = local_app_data
+            .path()
+            .join("JetBrains")
+            .join("IntelliJ IDEA 2024.2")
+            .join("bin")
+            .join("idea64.exe");
+        let idea_new = local_app_data
+            .path()
+            .join("JetBrains")
+            .join("IntelliJ IDEA 2025.3")
+            .join("bin")
+            .join("idea64.exe");
+        fs::create_dir_all(idea_old.parent().unwrap()).unwrap();
+        fs::create_dir_all(idea_new.parent().unwrap()).unwrap();
+        fs::write(&idea_old, b"").unwrap();
+        fs::write(&idea_new, b"").unwrap();
+        assert_eq!(
+            resolve_windows_editor_in(EditorPreference::Intellij, &roots, &paths).unwrap(),
+            idea_new
+        );
+        let with_idea = detect_installed_windows_editors_in(&roots, &paths);
+        assert!(with_idea[4].installed);
+
+        // JetBrains Toolbox script fallback works when no full install folder exists.
+        let toolbox_root = tempfile::TempDir::new().unwrap();
+        let idea_cmd = toolbox_root
+            .path()
+            .join("JetBrains")
+            .join("Toolbox")
+            .join("scripts")
+            .join("idea.cmd");
+        fs::create_dir_all(idea_cmd.parent().unwrap()).unwrap();
+        fs::write(&idea_cmd, b"").unwrap();
+        assert_eq!(
+            resolve_windows_editor_in(
+                EditorPreference::Auto,
+                &[toolbox_root.path().to_path_buf()],
+                &[]
+            )
+            .unwrap(),
+            idea_cmd
+        );
     }
 
     #[test]
