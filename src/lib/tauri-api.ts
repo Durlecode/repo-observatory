@@ -243,3 +243,26 @@ export async function subscribeObservatory(
     }
   };
 }
+
+/** Subscribes to native main-window visibility/minimize transitions so idle animations pause. */
+export async function subscribeWindowActive(
+  onActiveChange: (active: boolean) => void,
+): Promise<() => void> {
+  let disposed = false;
+  const unlisten = await listen<boolean>(
+    "observatory:window-active",
+    (event) => {
+      if (!disposed) {
+        onActiveChange(Boolean(event.payload));
+      }
+    },
+  );
+  if (disposed) {
+    unlisten();
+    return () => {};
+  }
+  return () => {
+    disposed = true;
+    unlisten();
+  };
+}

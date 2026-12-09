@@ -1823,24 +1823,31 @@ pub(crate) async fn observe_status(
             .map(Path::new)
     };
     if let Some(common_dir) = common_dir {
-        for name in ["FETCH_HEAD", "index"] {
-            match fs::metadata(common_dir.join(name)) {
-                    Ok(metadata) => {
-                        let mtime = metadata
-                            .modified()
-                            .ok()
-                            .and_then(system_time_millis)
-                            .unwrap_or(0);
-                        parts.push(format!("{name}:{mtime}:{}", metadata.len()));
-                    }
-                    Err(_) => parts.push(format!("{name}:missing")),
-                }
+        match fs::metadata(common_dir.join("FETCH_HEAD")) {
+            Ok(metadata) => {
+                let mtime = metadata
+                    .modified()
+                    .ok()
+                    .and_then(system_time_millis)
+                    .unwrap_or(0);
+                parts.push(format!("FETCH_HEAD:{mtime}:{}", metadata.len()));
+            }
+            Err(_) => parts.push("FETCH_HEAD:missing".to_string()),
         }
     }
 
+    // Exclude `.git/index` mtime/size from `activity_fingerprint`: `status --porcelain=v2` already
+    // records every staged/unstaged entry and index blob OID, whereas an external `git status`
+    // refreshing `.git/index` stat-cache on a clean repository must not register as new activity.
     let activity_fingerprint = hex(&Sha256::digest(parts.join("\n").as_bytes()));
     if let Some(common_dir) = common_dir {
-        for relative in ["refs/heads", "refs/heads/main", "refs/heads/master", "packed-refs"] {
+        for relative in [
+            "index",
+            "refs/heads",
+            "refs/heads/main",
+            "refs/heads/master",
+            "packed-refs",
+        ] {
             push_fingerprint_stat(&mut parts, relative, &common_dir.join(relative));
         }
     }
@@ -2952,5 +2959,94 @@ mod tests {
         assert_eq!(numstat_worktree_false.code, Some(0));
         let wt_stats = parse_numstat(&numstat_worktree_false.stdout);
         assert_eq!(wt_stats.get("tracked.txt").map(|s| (s.additions, s.deletions)), Some((3, 3)));
+    }
+
+    #[tokio::test]
+    async fn external_git_status_index_refresh_preserves_activity_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonicalize_path(dir.path()).unwrap();
+        let repo = root.join("index-stat-cache");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_setup_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git setup command");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+
+        run_setup_git(&["init", "-q", "-b", "main"]);
+        fs::write(repo.join("tracked.txt"), "alpha\nbeta\n").unwrap();
+        run_setup_git(&["add", "tracked.txt"]);
+        run_setup_git(&["commit", "-q", "-m", "initial"]);
+
+        // Shift tracked file mtime so `.git/index` stat-cache is stale while content is identical.
+        let future = std::time::SystemTime::now() + Duration::from_secs(60);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join("tracked.txt"))
+            .unwrap();
+        file.set_modified(future).unwrap();
+        drop(file);
+
+        let metadata = crate::metadata::validate_repository_metadata(&repo, &root)
+            .expect("repository metadata");
+        let before = observe_status(&repo, Some(&metadata)).await.unwrap();
+
+        // Simulate an external `git status` (without `--no-optional-locks`) rewriting `.git/index`.
+        let past = std::time::SystemTime::now() - Duration::from_secs(3_600);
+        let idx = fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join(".git").join("index"))
+            .unwrap();
+        idx.set_modified(past).unwrap();
+        drop(idx);
+        let index_mtime_before = fs::metadata(repo.join(".git").join("index"))
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        run_setup_git(&["status", "-s"]);
+        let index_mtime_after = fs::metadata(repo.join(".git").join("index"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_ne!(
+            index_mtime_before, index_mtime_after,
+            "external git status should refresh .git/index stat-cache"
+        );
+
+        let after_status = observe_status(&repo, Some(&metadata)).await.unwrap();
+        assert_eq!(
+            before.activity_fingerprint, after_status.activity_fingerprint,
+            "stat-cache-only .git/index rewrite must not trigger false Active activity"
+        );
+        assert_ne!(
+            before.fingerprint, after_status.fingerprint,
+            "refresh cache fingerprint still notices .git/index stat updates"
+        );
+
+        // Real changes (working-tree edit, staging, FETCH_HEAD update) must still change activity.
+        fs::write(repo.join("tracked.txt"), "alpha\nbeta\ngamma\n").unwrap();
+        let after_edit = observe_status(&repo, Some(&metadata)).await.unwrap();
+        assert_ne!(after_status.activity_fingerprint, after_edit.activity_fingerprint);
+
+        run_setup_git(&["add", "tracked.txt"]);
+        let after_stage = observe_status(&repo, Some(&metadata)).await.unwrap();
+        assert_ne!(after_edit.activity_fingerprint, after_stage.activity_fingerprint);
+
+        fs::write(repo.join(".git").join("FETCH_HEAD"), "fetched\n").unwrap();
+        let after_fetch = observe_status(&repo, Some(&metadata)).await.unwrap();
+        assert_ne!(after_stage.activity_fingerprint, after_fetch.activity_fingerprint);
     }
 }

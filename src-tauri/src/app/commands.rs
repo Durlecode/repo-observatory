@@ -391,6 +391,9 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        if let Some(state) = app.try_state::<Arc<AppState<R>>>() {
+            state.set_window_active(true);
+        }
     }
 }
 

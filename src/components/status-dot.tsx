@@ -78,7 +78,7 @@ const WATCHER_SIGNAL: Record<
   LiveStatus,
   { label: string; dot: string }
 > = {
-  live: { label: "Live", dot: "bg-success signal-pulse" },
+  live: { label: "Live", dot: "bg-success ring-2 ring-success/20" },
   starting: { label: "Starting", dot: "bg-warning" },
   paused: { label: "Paused", dot: "bg-muted-foreground/45" },
   error: { label: "Error", dot: "bg-danger" },

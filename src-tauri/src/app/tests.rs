@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{Mutex, RwLock};
@@ -43,6 +44,7 @@ fn test_state(
         agents: StdMutex::new(AgentRegistry::default()),
         remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
         settings_warnings: StdMutex::new(Vec::new()),
+        window_active: AtomicBool::new(true),
     })
 }
 

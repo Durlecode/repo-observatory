@@ -140,27 +140,18 @@
   }
 }
 
-@keyframes signal-pulse {
+@keyframes signal-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 45%, transparent);
+    transform: scale(1);
+    opacity: 0.55;
   }
   70% {
-    box-shadow: 0 0 0 4px color-mix(in oklch, var(--success) 0%, transparent);
+    transform: scale(2.4);
+    opacity: 0;
   }
   100% {
-    box-shadow: 0 0 0 0 transparent;
-  }
-}
-
-@keyframes agent-pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--agent) 55%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 4px color-mix(in oklch, var(--agent) 0%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent;
+    transform: scale(2.4);
+    opacity: 0;
   }
 }
 
@@ -186,12 +177,28 @@
     scrollbar-color: var(--border) transparent;
   }
 
-  .signal-pulse {
-    animation: signal-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  .signal-pulse,
+  .agent-pulse {
+    position: relative;
   }
 
-  .agent-pulse {
-    animation: agent-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  .signal-pulse::after,
+  .agent-pulse::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    pointer-events: none;
+    animation: signal-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    will-change: transform, opacity;
+  }
+
+  .signal-pulse::after {
+    background-color: var(--success);
+  }
+
+  .agent-pulse::after {
+    background-color: var(--agent);
   }
 
   .row-flash {
@@ -251,11 +258,19 @@
   }
 }
 
+:root[data-window-inactive="true"] .signal-pulse::after,
+:root[data-window-inactive="true"] .agent-pulse::after,
+:root[data-window-inactive="true"] .row-flash {
+  animation: none;
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .signal-pulse,
-  .agent-pulse,
+  .signal-pulse::after,
+  .agent-pulse::after,
   .row-flash {
     animation: none;
+    opacity: 0;
   }
 }
 
