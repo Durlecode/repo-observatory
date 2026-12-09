@@ -51,11 +51,15 @@ import {
   ciStateMeta,
   fetchStatusMeta,
   hostStatusMeta,
+  isRemoteDataCached,
+  probeBadgeMeta,
   providerLabel,
+  remoteFailureContext,
   remoteSourceExact,
   remoteSourceLabel,
   requestTerminology,
   reviewStateMeta,
+  type RemoteFailureContext,
 } from "@/lib/remote";
 import { cn } from "@/lib/utils";
 
@@ -165,17 +169,58 @@ function CopyUrlButton({
   );
 }
 
+function CachedBadge({
+  failure,
+  now,
+  subject = "sync",
+}: {
+  failure: RemoteFailureContext;
+  now: number;
+  subject?: string;
+}) {
+  const failedAge = failure.failedAt
+    ? ` (${formatActivityAge(failure.failedAt, now)})`
+    : "";
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge
+          variant="outline"
+          tabIndex={0}
+          className="h-4 rounded border-border/70 bg-muted/40 px-1.5 font-mono text-[9.5px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
+        >
+          cached
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        className="max-w-72 text-[11px] leading-relaxed"
+      >
+        Preserved from an earlier {subject}; the latest remote check failed
+        {failedAge}: {failure.reason}.
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function ProbeCard({
   probe,
+  cached,
+  failure,
   now,
   copiedKey,
   onCopy,
 }: {
   probe: ProbeInfo;
+  cached: boolean;
+  failure: RemoteFailureContext | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
 }) {
+  const badge = probeBadgeMeta(probe, cached);
+  const failedAge =
+    failure?.failedAt ? ` (${formatActivityAge(failure.failedAt, now)})` : "";
   const headDiffers =
     probe.remoteHeadSha &&
     probe.localTrackingSha &&
@@ -185,6 +230,20 @@ function ProbeCard({
     probe.currentLocalTrackingSha &&
     probe.currentRemoteSha !== probe.currentLocalTrackingSha;
 
+  const statusBadge = (
+    <Badge
+      variant="outline"
+      tabIndex={cached ? 0 : undefined}
+      className={cn(
+        "h-4 rounded px-1.5 font-mono text-[9.5px]",
+        cached && "outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
+        badge.toneClass,
+      )}
+    >
+      {badge.label}
+    </Badge>
+  );
+
   return (
     <section className="overflow-hidden rounded-md border border-border/60 bg-card/30">
       <header className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1.5">
@@ -192,19 +251,20 @@ function ProbeCard({
         <span className="font-mono text-[10px] font-medium tracking-[0.12em] text-muted-foreground uppercase">
           Probe
         </span>
-        <Badge
-          variant="outline"
-          className={cn(
-            "h-4 rounded px-1.5 font-mono text-[9.5px]",
-            probe.drifted
-              ? probe.upstreamGone
-                ? "border-warning/40 bg-warning/10 text-warning"
-                : "border-info/35 bg-info/10 text-info"
-              : "border-success/35 bg-success/10 text-success",
-          )}
-        >
-          {probe.drifted ? "drifted" : "in sync"}
-        </Badge>
+        {cached && failure ? (
+          <Tooltip>
+            <TooltipTrigger asChild>{statusBadge}</TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              className="max-w-72 text-[11px] leading-relaxed"
+            >
+              Preserved from an earlier probe; the latest remote check failed
+              {failedAge}: {failure.reason}.
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          statusBadge
+        )}
         {probe.upstreamGone ? (
           <Badge
             variant="outline"
@@ -314,8 +374,19 @@ function ProbeCard({
   );
 }
 
-function FetchCard({ fetch, now }: { fetch: FetchInfo; now: number }) {
+function FetchCard({
+  fetch,
+  cached,
+  failure,
+  now,
+}: {
+  fetch: FetchInfo;
+  cached: boolean;
+  failure: RemoteFailureContext | null;
+  now: number;
+}) {
   const status = fetchStatusMeta(fetch.status);
+  const mutedSuccess = cached && fetch.status === "upToDate";
   return (
     <section className="overflow-hidden rounded-md border border-border/60 bg-card/30">
       <header className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1.5">
@@ -327,11 +398,16 @@ function FetchCard({ fetch, now }: { fetch: FetchInfo; now: number }) {
           variant="outline"
           className={cn(
             "h-4 rounded px-1.5 font-mono text-[9.5px]",
-            status.toneClass,
+            mutedSuccess
+              ? "border-border/70 bg-muted/40 text-muted-foreground"
+              : status.toneClass,
           )}
         >
           {status.label}
         </Badge>
+        {cached && failure ? (
+          <CachedBadge failure={failure} now={now} subject="fetch" />
+        ) : null}
         <span className="ml-auto">
           <TimestampBadge prefix="fetched" timestamp={fetch.fetchedAt} now={now} />
         </span>
@@ -361,6 +437,8 @@ function DefaultBranchCiSection({
   ci,
   branchName,
   syncedAt,
+  cached,
+  failure,
   now,
   copiedKey,
   onCopy,
@@ -368,12 +446,15 @@ function DefaultBranchCiSection({
   ci: CiStatusInfo;
   branchName: string | undefined;
   syncedAt: string;
+  cached: boolean;
+  failure: RemoteFailureContext | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
 }) {
   const meta = ciStateMeta(ci.status);
   const failedJobs = ci.failedJobs ?? [];
+  const mutedSuccess = cached && ci.status === "success";
   return (
     <section className="overflow-hidden rounded-md border border-border/60 bg-card/30">
       <header className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1.5">
@@ -389,11 +470,14 @@ function DefaultBranchCiSection({
           variant="outline"
           className={cn(
             "h-4 rounded px-1.5 font-mono text-[9.5px]",
-            meta.toneClass,
+            mutedSuccess
+              ? "border-border/70 bg-muted/40 text-muted-foreground"
+              : meta.toneClass,
           )}
         >
           {meta.label}
         </Badge>
+        {cached && failure ? <CachedBadge failure={failure} now={now} /> : null}
         {ci.sha ? (
           <CopyableSha sha={ci.sha} copiedKey={copiedKey} onCopy={onCopy} />
         ) : null}
@@ -534,12 +618,16 @@ function MergeRequestRow({
 function RemoteCommitsSection({
   commits,
   syncedAt,
+  cached,
+  failure,
   now,
   copiedKey,
   onCopy,
 }: {
   commits: readonly RemoteCommitInfo[];
   syncedAt: string;
+  cached: boolean;
+  failure: RemoteFailureContext | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
@@ -560,6 +648,7 @@ function RemoteCommitsSection({
         >
           {commits.length}
         </Badge>
+        {cached && failure ? <CachedBadge failure={failure} now={now} /> : null}
         <span className="ml-auto">
           <TimestampBadge prefix="synced" timestamp={syncedAt} now={now} />
         </span>
@@ -601,12 +690,16 @@ function RemoteCommitsSection({
 function ReleaseSection({
   release,
   syncedAt,
+  cached,
+  failure,
   now,
   copiedKey,
   onCopy,
 }: {
   release: RemoteReleaseInfo;
   syncedAt: string;
+  cached: boolean;
+  failure: RemoteFailureContext | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
@@ -618,6 +711,7 @@ function ReleaseSection({
         <span className="font-mono text-[10px] font-medium tracking-[0.12em] text-muted-foreground uppercase">
           Latest Release
         </span>
+        {cached && failure ? <CachedBadge failure={failure} now={now} /> : null}
         <span className="ml-auto">
           <TimestampBadge
             prefix={release.publishedAt ? "published" : "synced"}
@@ -659,12 +753,16 @@ function ReleaseSection({
 function ForgeRequestsSection({
   forge,
   provider,
+  cached,
+  failure,
   now,
   copiedKey,
   onCopy,
 }: {
   forge: ForgeInfo;
   provider: RepoRemoteSnapshot["provider"];
+  cached: boolean;
+  failure: RemoteFailureContext | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
@@ -688,6 +786,7 @@ function ForgeRequestsSection({
         >
           {forge.openRequests.length}
         </Badge>
+        {cached && failure ? <CachedBadge failure={failure} now={now} /> : null}
         <span className="ml-auto">
           <TimestampBadge prefix="synced" timestamp={forge.syncedAt} now={now} />
         </span>
@@ -748,6 +847,10 @@ export function RemotePanel({
   );
   const showHostNotice = hostHealth !== undefined && hostHealth.status !== "ok";
   const hostStatus = hostHealth ? hostStatusMeta(hostHealth.status) : null;
+  const failure = remoteFailureContext(remote, hostHealth, snapshotGeneratedAt);
+  const probeCached = isRemoteDataCached(remote.probe?.checkedAt, failure);
+  const fetchCached = isRemoteDataCached(remote.fetch?.fetchedAt, failure);
+  const forgeCached = isRemoteDataCached(forge?.syncedAt, failure);
 
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -870,12 +973,21 @@ export function RemotePanel({
           {remote.probe ? (
             <ProbeCard
               probe={remote.probe}
+              cached={probeCached}
+              failure={failure}
               now={now}
               copiedKey={copiedKey}
               onCopy={handleCopy}
             />
           ) : null}
-          {remote.fetch ? <FetchCard fetch={remote.fetch} now={now} /> : null}
+          {remote.fetch ? (
+            <FetchCard
+              fetch={remote.fetch}
+              cached={fetchCached}
+              failure={failure}
+              now={now}
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -884,6 +996,8 @@ export function RemotePanel({
           ci={forge.defaultBranchCi}
           branchName={forge.defaultBranch ?? remote.probe?.defaultBranch}
           syncedAt={forge.syncedAt}
+          cached={forgeCached}
+          failure={failure}
           now={now}
           copiedKey={copiedKey}
           onCopy={handleCopy}
@@ -894,6 +1008,8 @@ export function RemotePanel({
         <ForgeRequestsSection
           forge={forge}
           provider={remote.provider}
+          cached={forgeCached}
+          failure={failure}
           now={now}
           copiedKey={copiedKey}
           onCopy={handleCopy}
@@ -904,6 +1020,8 @@ export function RemotePanel({
         <RemoteCommitsSection
           commits={forge.latestRemoteCommits}
           syncedAt={forge.syncedAt}
+          cached={forgeCached}
+          failure={failure}
           now={now}
           copiedKey={copiedKey}
           onCopy={handleCopy}
@@ -914,6 +1032,8 @@ export function RemotePanel({
         <ReleaseSection
           release={forge.latestRelease}
           syncedAt={forge.syncedAt}
+          cached={forgeCached}
+          failure={failure}
           now={now}
           copiedKey={copiedKey}
           onCopy={handleCopy}

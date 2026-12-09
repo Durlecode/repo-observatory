@@ -2,7 +2,9 @@ import type {
   CiState,
   FetchStatus,
   ForgeProvider,
+  HostHealth,
   HostStatus,
+  ProbeInfo,
   RepoRemoteSnapshot,
   ReviewState,
 } from "@/lib/contracts";
@@ -27,6 +29,129 @@ export type RemoteStatusMeta = {
   label: string;
   toneClass: string;
 };
+
+export type RemoteFailureContext = {
+  failedAt: string | null;
+  failedAtMs: number | null;
+  reason: string;
+};
+
+const CACHED_BADGE_TONE =
+  "border-border/70 bg-muted/40 text-muted-foreground";
+
+export function isHostDegraded(hostHealth: HostHealth | undefined): boolean {
+  if (!hostHealth) {
+    return false;
+  }
+  return (
+    hostHealth.status === "authMissing" ||
+    hostHealth.status === "unreachable" ||
+    hostHealth.status === "degraded"
+  );
+}
+
+/**
+ * Returns the active failure context for a repository when either the repository recorded a sync
+ * error or its host is degraded (`authMissing`, `unreachable`, `degraded`). Used to distinguish
+ * preserved historical probe/fetch/forge payloads from fresh verified data.
+ */
+export function remoteFailureContext(
+  remote: RepoRemoteSnapshot,
+  hostHealth: HostHealth | undefined,
+  snapshotGeneratedAt: string | undefined,
+): RemoteFailureContext | null {
+  const repoError = remote.error?.trim();
+  const hasRepoError = Boolean(repoError);
+  const hostDegraded = isHostDegraded(hostHealth);
+
+  if (!hasRepoError && !hostDegraded) {
+    return null;
+  }
+
+  let failedAt: string | null = null;
+  let failedAtMs: number | null = null;
+
+  const considerTimestamp = (timestamp: string | null | undefined) => {
+    if (!timestamp) {
+      return;
+    }
+    const parsed = Date.parse(timestamp);
+    if (Number.isNaN(parsed)) {
+      return;
+    }
+    if (failedAtMs === null || parsed > failedAtMs) {
+      failedAtMs = parsed;
+      failedAt = timestamp;
+    }
+  };
+
+  if (hostDegraded) {
+    considerTimestamp(hostHealth?.checkedAt);
+  }
+  if (hasRepoError) {
+    considerTimestamp(snapshotGeneratedAt);
+  }
+
+  const hostReason =
+    hostDegraded && hostHealth
+      ? hostHealth.message?.trim() || hostStatusMeta(hostHealth.status).label
+      : null;
+
+  return {
+    failedAt,
+    failedAtMs,
+    reason: hostReason || repoError || "remote sync error",
+  };
+}
+
+/**
+ * Returns true when a remote section's timestamp predates an active failure context, meaning the
+ * rendered data was preserved from an earlier successful run rather than verified by the latest
+ * check.
+ */
+export function isRemoteDataCached(
+  sectionTimestamp: string | null | undefined,
+  failure: RemoteFailureContext | null,
+): boolean {
+  if (!failure) {
+    return false;
+  }
+  if (failure.failedAtMs === null) {
+    return true;
+  }
+  if (!sectionTimestamp) {
+    return true;
+  }
+  const sectionMs = Date.parse(sectionTimestamp);
+  if (Number.isNaN(sectionMs)) {
+    return true;
+  }
+  return sectionMs < failure.failedAtMs;
+}
+
+export function probeBadgeMeta(
+  probe: ProbeInfo,
+  cached: boolean,
+): RemoteStatusMeta {
+  if (cached) {
+    return {
+      label: probe.drifted ? "drifted (cached)" : "in sync (cached)",
+      toneClass: CACHED_BADGE_TONE,
+    };
+  }
+  if (probe.drifted) {
+    return {
+      label: "drifted",
+      toneClass: probe.upstreamGone
+        ? "border-warning/40 bg-warning/10 text-warning"
+        : "border-info/35 bg-info/10 text-info",
+    };
+  }
+  return {
+    label: "in sync",
+    toneClass: "border-success/35 bg-success/10 text-success",
+  };
+}
 
 export function providerLabel(provider: ForgeProvider): string {
   switch (provider) {
