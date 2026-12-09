@@ -54,6 +54,7 @@ import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
 import { useRadarShortcuts } from "@/hooks/use-radar-shortcuts";
 import { useTheme } from "@/hooks/use-theme";
+import { useWindowActive } from "@/hooks/use-window-active";
 
 const EMPTY_REPOSITORIES: RepositorySummary[] = [];
 const EMPTY_NON_GIT_FOLDERS: readonly NonGitFolder[] = [];
@@ -163,7 +164,8 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const paletteReturnFocusRef = useRef<HTMLElement | null>(null);
   const pinBusyRef = useRef(false);
-  const now = useNow();
+  const windowActive = useWindowActive();
+  const now = useNow(15_000, windowActive);
 
   const threshold: ActivityThreshold =
     observatory.settings?.activityThreshold ?? "24h";

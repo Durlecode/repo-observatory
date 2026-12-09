@@ -403,7 +403,8 @@ Events:
 - `observatory:watcher-status` → `{ active, watchingRoot, lastEventAt, error }`;
 - `observatory:select-repo` → `{ id }`;
 - `observatory:agents-updated` → `{ ternAvailable, sessions: [{ repositoryId, harness: "omp", blockId, tabName, title, state }] }`;
-- `observatory:remote-snapshot-updated` → `RemoteSnapshot | null`.
+- `observatory:remote-snapshot-updated` → `RemoteSnapshot | null`;
+- `observatory:window-active` → `boolean` (pauses GPU-composited pulse animations and the periodic relative-clock timer while the desktop window is minimized or hidden).
 
 Every `WorkspaceSnapshot` carries a `revision: number` that is **strictly increasing** on every complete scan, root clear, or affected-repository update. The frontend accepts only a strictly greater revision for **all** sources: the initial snapshot, `scan_workspace`/`refresh_workspace` responses, `update_settings({ root: null })` followed by `get_workspace`, and events. A slow or duplicated response can therefore neither roll state back nor deselect a repository.
 

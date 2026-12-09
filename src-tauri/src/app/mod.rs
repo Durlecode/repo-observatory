@@ -7,6 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
@@ -88,6 +89,8 @@ impl Inner {
     }
 }
 
+pub(super) const WINDOW_ACTIVE_EVENT: &str = "observatory:window-active";
+
 #[derive(Default)]
 struct WatcherHealth {
     generation: u64,
@@ -109,6 +112,7 @@ pub struct AppState<R: Runtime = Wry> {
     agents: StdMutex<AgentRegistry>,
     remote_snapshot: StdMutex<RemoteSnapshotCache>,
     settings_warnings: StdMutex<Vec<String>>,
+    window_active: AtomicBool,
 }
 
 impl<R: Runtime> AppState<R> {
@@ -143,7 +147,23 @@ impl<R: Runtime> AppState<R> {
             agents: StdMutex::new(AgentRegistry::default()),
             remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
             settings_warnings: StdMutex::new(warnings),
+            window_active: AtomicBool::new(true),
         }))
+    }
+
+    pub(super) fn set_window_active(&self, active: bool) {
+        if self.window_active.swap(active, Ordering::AcqRel) != active {
+            let _ = self.app.emit(WINDOW_ACTIVE_EVENT, active);
+        }
+    }
+
+    pub(super) fn sync_window_active(&self) {
+        let Some(window) = self.app.get_webview_window("main") else {
+            return;
+        };
+        let visible = matches!(window.is_visible(), Ok(true));
+        let minimized = matches!(window.is_minimized(), Ok(true));
+        self.set_window_active(visible && !minimized);
     }
 
     fn settings_warnings(&self) -> Vec<String> {
@@ -413,18 +433,24 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     #[cfg(target_os = "macos")]
                     {
                         api.prevent_close();
                         let _ = window.hide();
+                        if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                            state.set_window_active(false);
+                        }
                     }
                     #[cfg(not(target_os = "macos"))]
                     {
-                        let keep_in_tray = window
-                            .app_handle()
-                            .try_state::<Arc<AppState>>()
+                        let state = window.app_handle().try_state::<Arc<AppState>>();
+                        let keep_in_tray = state
+                            .as_ref()
                             .and_then(|state| {
                                 state
                                     .settings
@@ -436,9 +462,18 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
                         if keep_in_tray {
                             api.prevent_close();
                             let _ = window.hide();
+                            if let Some(state) = state {
+                                state.set_window_active(false);
+                            }
                         }
                     }
                 }
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_) => {
+                    if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                        state.sync_window_active();
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

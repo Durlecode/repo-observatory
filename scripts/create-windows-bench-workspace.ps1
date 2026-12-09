@@ -203,8 +203,20 @@ function Format-GitTimestamp([datetime]$UtcTime) {
 }
 
 function Set-FileUtcTime([string]$PathValue, [datetime]$UtcTime) {
-    if (Test-Path -LiteralPath $PathValue -PathType Leaf) {
+    if (-not (Test-Path -LiteralPath $PathValue -PathType Leaf)) {
+        return
+    }
+    $attrs = [System.IO.File]::GetAttributes($PathValue)
+    $wasReadOnly = (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0)
+    if ($wasReadOnly) {
+        [System.IO.File]::SetAttributes($PathValue, ($attrs -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+    }
+    try {
         [System.IO.File]::SetLastWriteTimeUtc($PathValue, $UtcTime)
+    } finally {
+        if ($wasReadOnly) {
+            [System.IO.File]::SetAttributes($PathValue, $attrs)
+        }
     }
 }
 
@@ -215,15 +227,19 @@ function Set-RepoTimestamps(
 ) {
     $workUtc = $BucketUtc.AddSeconds($WorkingTreeOffsetSeconds)
     $gitDir = Join-Path $RepoPath '.git'
-
     $gitDirPrefix = "$gitDir\"
+    $gitObjectsPrefix = (Join-Path $gitDir 'objects') + '\'
 
     $allFiles = @(Get-ChildItem -LiteralPath $RepoPath -Recurse -File -Force -ErrorAction SilentlyContinue)
     foreach ($file in $allFiles) {
+        # Skip immutable loose/pack objects (marked ReadOnly by Git for Windows and unused for activity dates).
+        if ($file.FullName.StartsWith($gitObjectsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
         if ($file.FullName -ieq $gitDir -or $file.FullName.StartsWith($gitDirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-            [System.IO.File]::SetLastWriteTimeUtc($file.FullName, $BucketUtc)
+            Set-FileUtcTime $file.FullName $BucketUtc
         } else {
-            [System.IO.File]::SetLastWriteTimeUtc($file.FullName, $workUtc)
+            Set-FileUtcTime $file.FullName $workUtc
         }
     }
 
