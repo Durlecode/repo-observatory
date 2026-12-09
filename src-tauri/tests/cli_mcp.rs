@@ -1858,3 +1858,75 @@ fn padded_ping(id: i64, target: usize) -> Vec<u8> {
     assert_eq!(bytes.len(), target);
     bytes
 }
+
+#[test]
+fn cli_respects_host_autocrlf_and_local_override_for_crlf_working_tree() {
+    let fixture = Fixture::new();
+    let root = fixture.dir("workspace");
+    let data = fixture.dir("data");
+    let home = fixture.dir("home");
+    let path_env = test_path_env(None);
+    let root_text = path_string(&root);
+    let data_text = path_string(&data);
+
+    let future = std::time::SystemTime::now() + Duration::from_secs(60);
+    let prepare_crlf_repo = |name: &str| {
+        let repo = init_repo(&root, name);
+        let tracked = repo.join("tracked.txt");
+        write(&tracked, "alpha\nbeta\ngamma\n");
+        commit(&repo, "initial");
+        fs::remove_file(&tracked).unwrap();
+        git(
+            &repo,
+            &["-c", "core.autocrlf=true", "checkout", "--", "tracked.txt"],
+        );
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&tracked)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+        repo
+    };
+
+    let _host_only = prepare_crlf_repo("host-only");
+    let local_false = prepare_crlf_repo("local-false");
+    git(&local_false, &["config", "core.autocrlf", "false"]);
+
+    let global_config = home.join("custom-global.gitconfig");
+    write(&global_config, "[core]\n\tautocrlf = true\n");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_repo-observatory-cli"));
+    apply_cli_env(&mut command, &home, &path_env);
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args([
+            "overview",
+            "--root",
+            &root_text,
+            "--data-dir",
+            &data_text,
+            "--json",
+        ]);
+    let output = command.output().expect("run cli overview");
+    assert_success(&output);
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("overview json");
+    let repos = parsed["repositories"].as_array().expect("repositories");
+
+    let host_repo = repos
+        .iter()
+        .find(|repo| repo["name"] == "host-only")
+        .expect("host-only repo");
+    assert_eq!(host_repo["unstaged"], json!(0));
+    assert_eq!(host_repo["additions"], json!(0));
+    assert_eq!(host_repo["deletions"], json!(0));
+
+    let local_repo = repos
+        .iter()
+        .find(|repo| repo["name"] == "local-false")
+        .expect("local-false repo");
+    assert_eq!(local_repo["unstaged"], json!(1));
+    assert_eq!(local_repo["additions"], json!(3));
+    assert_eq!(local_repo["deletions"], json!(3));
+}

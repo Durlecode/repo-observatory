@@ -410,7 +410,7 @@ The interface subscribes to all events **before** loading the initial snapshot, 
 
 ## Security and scope
 
-- **Read-only**: no `fetch`, `pull`, `checkout`, `commit`, `push`, or index mutation. Git is launched with a fixed argv, without a shell, with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, neutralized global/system configuration, `LC_ALL=C`, `--no-pager --literal-pathspecs`, `core.fsmonitor=false`, `core.quotePath=false`, `core.hooksPath=/dev/null`, explicit `GIT_WORK_TREE` and `GIT_CEILING_DIRECTORIES`, a 5 s timeout (8 s for diffs), and an output cap.
+- **Read-only**: no `fetch`, `pull`, `checkout`, `commit`, `push`, or index mutation. Git is launched with a fixed argv, without a shell, with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, neutralized global/system configuration (with only allowlisted scalar working-tree defaults — `core.autocrlf`, `core.eol`, `core.longpaths` — read once with `--no-includes` and forwarded as fallbacks when not locally overridden in `.git/config` or `config.worktree`), `LC_ALL=C`, `--no-pager --literal-pathspecs`, `core.fsmonitor=false`, `core.quotePath=false`, `core.hooksPath=/dev/null`, explicit `GIT_WORK_TREE` and `GIT_CEILING_DIRECTORIES`, a 5 s timeout (10 s on Windows, 8 s for diffs), and an output cap.
 - Inherited `GIT_*` variables are removed from Git process environments.
 - Repository identifiers are validated against repositories actually discovered. Diff paths and references are validated against traversal, root escapes, and symlinks.
 - `.git` markers must resolve inside the root. Symlinks are not followed by the scan.

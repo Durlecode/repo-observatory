@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 
 use crate::branches::{self, BranchInspection};
 use crate::contracts::{
@@ -63,8 +64,6 @@ const BASE_ARGS: &[&str] = &[
     "core.excludesFile=/dev/null",
     "-c",
     "core.attributesFile=/dev/null",
-    "-c",
-    "core.autocrlf=false",
     "-c",
     "core.untrackedCache=false",
     "-c",
@@ -126,6 +125,362 @@ const BASE_ARGS: &[&str] = &[
 ];
 
 static GIT_BINARY: LazyLock<String> = LazyLock::new(crate::platform::resolve_git_binary);
+static HOST_WORKING_TREE_DEFAULTS: OnceCell<WorkingTreeConfigDefaults> = OnceCell::const_new();
+
+/// Safe scalar working-tree settings read once from the host's system/global Git config
+/// (`--no-includes`, strictly allowlisted values) so isolated read-only Git commands still match
+/// the host's line-ending and long-path behavior (notably Git for Windows' `core.autocrlf=true`)
+/// without loading hooks, filters, includes, or external diff tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkingTreeConfigDefaults {
+    autocrlf: Option<&'static str>,
+    eol: Option<&'static str>,
+    longpaths: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LocalCoreOverrides {
+    autocrlf: bool,
+    eol: bool,
+    longpaths: bool,
+}
+
+impl LocalCoreOverrides {
+    fn all() -> Self {
+        Self {
+            autocrlf: true,
+            eol: true,
+            longpaths: true,
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.autocrlf |= other.autocrlf;
+        self.eol |= other.eol;
+        self.longpaths |= other.longpaths;
+    }
+}
+
+impl WorkingTreeConfigDefaults {
+    fn is_empty(self) -> bool {
+        self.autocrlf.is_none() && self.eol.is_none() && self.longpaths.is_none()
+    }
+
+    fn fallback_args(self, local: LocalCoreOverrides) -> Vec<String> {
+        let mut args = Vec::new();
+        if !local.autocrlf {
+            if let Some(value) = self.autocrlf {
+                args.push("-c".to_string());
+                args.push(format!("core.autocrlf={value}"));
+            }
+        }
+        if !local.eol {
+            if let Some(value) = self.eol {
+                args.push("-c".to_string());
+                args.push(format!("core.eol={value}"));
+            }
+        }
+        if !local.longpaths {
+            if let Some(value) = self.longpaths {
+                args.push("-c".to_string());
+                args.push(format!("core.longpaths={value}"));
+            }
+        }
+        args
+    }
+}
+
+fn normalize_git_bool(raw: Option<&str>) -> Option<&'static str> {
+    match raw {
+        // A bare key with no `=` in `git config --null --list` means implicit boolean `true`.
+        None => Some("true"),
+        Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => Some("true"),
+            "" | "false" | "no" | "off" | "0" => Some("false"),
+            _ => None,
+        },
+    }
+}
+
+fn normalize_autocrlf(raw: Option<&str>) -> Option<&'static str> {
+    if let Some(value) = raw {
+        if value.trim().eq_ignore_ascii_case("input") {
+            return Some("input");
+        }
+    }
+    normalize_git_bool(raw)
+}
+
+fn normalize_eol(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "lf" => Some("lf"),
+        "crlf" => Some("crlf"),
+        "native" => Some("native"),
+        _ => None,
+    }
+}
+
+fn parse_working_tree_defaults(output: &str, defaults: &mut WorkingTreeConfigDefaults) {
+    for record in output.split('\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let (key, value) = match record.split_once('\n') {
+            Some((key, value)) => (key, Some(value)),
+            None => (record, None),
+        };
+        if key.eq_ignore_ascii_case("core.autocrlf") {
+            if let Some(normalized) = normalize_autocrlf(value) {
+                defaults.autocrlf = Some(normalized);
+            }
+        } else if key.eq_ignore_ascii_case("core.eol") {
+            if let Some(normalized) = normalize_eol(value) {
+                defaults.eol = Some(normalized);
+            }
+        } else if key.eq_ignore_ascii_case("core.longpaths") {
+            if let Some(normalized) = normalize_git_bool(value) {
+                defaults.longpaths = Some(normalized);
+            }
+        }
+    }
+}
+
+fn neutral_cwd() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if temp.is_dir() {
+        temp
+    } else {
+        PathBuf::from("/")
+    }
+}
+
+fn set_env_var(environment: &mut Vec<(String, String)>, key: &str, value: String) {
+    #[cfg(windows)]
+    let matches_key = |existing: &str| existing.eq_ignore_ascii_case(key);
+    #[cfg(not(windows))]
+    let matches_key = |existing: &str| existing == key;
+
+    environment.retain(|(existing, _)| !matches_key(existing));
+    environment.push((key.to_string(), value));
+}
+
+fn host_config_environment(extra_env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut environment = Vec::new();
+    push_os_git_base_env(&mut environment);
+    environment.extend([
+        ("LC_ALL".to_string(), "C".to_string()),
+        ("LANG".to_string(), "C".to_string()),
+        ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        ("GIT_PAGER".to_string(), "cat".to_string()),
+        ("PAGER".to_string(), "cat".to_string()),
+        ("GIT_NO_LAZY_FETCH".to_string(), "1".to_string()),
+    ]);
+    for key in [
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.is_empty() {
+                set_env_var(&mut environment, key, value);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(program_data) = std::env::var("PROGRAMDATA") {
+        if !program_data.is_empty() {
+            set_env_var(&mut environment, "PROGRAMDATA", program_data);
+        }
+    }
+    for (key, value) in extra_env {
+        set_env_var(&mut environment, key, value.clone());
+    }
+    environment
+}
+
+async fn run_host_config_scope(
+    scope_flag: &str,
+    environment: &[(String, String)],
+) -> Option<String> {
+    let mut spec = CommandSpec::new(git_binary(), neutral_cwd());
+    spec.args = vec![
+        "config".to_string(),
+        scope_flag.to_string(),
+        "--no-includes".to_string(),
+        "--null".to_string(),
+        "--list".to_string(),
+    ];
+    spec.env = environment.to_vec();
+    spec.timeout = GIT_TIMEOUT;
+    spec.max_stdout = CONFIG_MAX_BYTES;
+    spec.max_stderr = STDERR_MAX_BYTES;
+    let output = run_command(spec).await.ok()?;
+    if output.code == Some(0) && !output.timed_out && !output.overflow {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+async fn read_host_working_tree_defaults(
+    extra_env: &[(String, String)],
+) -> WorkingTreeConfigDefaults {
+    let environment = host_config_environment(extra_env);
+    let mut defaults = WorkingTreeConfigDefaults::default();
+
+    #[cfg(windows)]
+    {
+        let nosystem = environment
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("GIT_CONFIG_NOSYSTEM") && value == "1");
+        let explicit_system = environment
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("GIT_CONFIG_SYSTEM") && !value.is_empty());
+        if !nosystem && !explicit_system {
+            if let Some((_, program_data)) = environment
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("PROGRAMDATA"))
+            {
+                let program_data_config = PathBuf::from(program_data).join("Git").join("config");
+                if let Ok(metadata) = fs::metadata(&program_data_config) {
+                    if metadata.is_file() && metadata.len() <= MAX_CONFIG_FILE_BYTES {
+                        if let Ok(output) = run_config_file(&program_data_config).await {
+                            if output.code == Some(0) && !output.timed_out && !output.overflow {
+                                parse_working_tree_defaults(&output.stdout, &mut defaults);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(system_stdout) = run_host_config_scope("--system", &environment).await {
+        parse_working_tree_defaults(&system_stdout, &mut defaults);
+    }
+    if let Some(global_stdout) = run_host_config_scope("--global", &environment).await {
+        parse_working_tree_defaults(&global_stdout, &mut defaults);
+    }
+    defaults
+}
+
+async fn host_working_tree_defaults() -> WorkingTreeConfigDefaults {
+    *HOST_WORKING_TREE_DEFAULTS
+        .get_or_init(|| async { read_host_working_tree_defaults(&[]).await })
+        .await
+}
+
+fn parse_plain_config_core_keys(bytes: &[u8]) -> Option<LocalCoreOverrides> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || bytes.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut in_core_section = false;
+    let mut overrides = LocalCoreOverrides::default();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim_end().ends_with('\\') {
+            return None;
+        }
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            let (header, after) = rest.split_once(']')?;
+            if header.contains('[') {
+                return None;
+            }
+            let trailing = after.trim_start_matches([' ', '\t']);
+            if !trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';') {
+                return None;
+            }
+            in_core_section = header.trim().eq_ignore_ascii_case("core");
+            continue;
+        }
+        if !in_core_section {
+            continue;
+        }
+        let key = trimmed
+            .split_once('=')
+            .map_or(trimmed, |(left, _)| left)
+            .split(['#', ';'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches([' ', '\t']);
+        if key.eq_ignore_ascii_case("autocrlf") {
+            overrides.autocrlf = true;
+        } else if key.eq_ignore_ascii_case("eol") {
+            overrides.eol = true;
+        } else if key.eq_ignore_ascii_case("longpaths") {
+            overrides.longpaths = true;
+        }
+    }
+    Some(overrides)
+}
+
+fn parse_null_config_core_overrides(output: &str) -> LocalCoreOverrides {
+    let mut overrides = LocalCoreOverrides::default();
+    for record in output.split('\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let key = match record.split_once('\n') {
+            Some((key, _)) => key,
+            None => record,
+        };
+        if key.eq_ignore_ascii_case("core.autocrlf") {
+            overrides.autocrlf = true;
+        } else if key.eq_ignore_ascii_case("core.eol") {
+            overrides.eol = true;
+        } else if key.eq_ignore_ascii_case("core.longpaths") {
+            overrides.longpaths = true;
+        }
+    }
+    overrides
+}
+
+async fn config_file_core_overrides(path: &Path, boundary: &Path) -> LocalCoreOverrides {
+    use std::io::Read;
+
+    let validated = match validate_config_file(path, boundary) {
+        Ok(Some(file)) => file,
+        Ok(None) => return LocalCoreOverrides::default(),
+        Err(_) => return LocalCoreOverrides::all(),
+    };
+    if let Ok(handle) = fs::File::open(&validated) {
+        let mut bytes = Vec::new();
+        if handle
+            .take(MAX_CONFIG_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() as u64 <= MAX_CONFIG_FILE_BYTES
+        {
+            if let Some(parsed) = parse_plain_config_core_keys(&bytes) {
+                return parsed;
+            }
+        }
+    }
+    match run_config_file(&validated).await {
+        Ok(output) if output.code == Some(0) && !output.timed_out && !output.overflow => {
+            parse_null_config_core_overrides(&output.stdout)
+        }
+        _ => LocalCoreOverrides::all(),
+    }
+}
+
+async fn local_working_tree_overrides(metadata: &GitMetadata) -> LocalCoreOverrides {
+    let mut overrides =
+        config_file_core_overrides(&metadata.common_dir.join("config"), &metadata.common_dir)
+            .await;
+    let worktree_overrides =
+        config_file_core_overrides(&metadata.git_dir.join("config.worktree"), &metadata.git_dir)
+            .await;
+    overrides.merge(worktree_overrides);
+    overrides
+}
 
 pub fn git_binary() -> &'static str {
     GIT_BINARY.as_str()
@@ -263,11 +618,33 @@ pub(crate) async fn run_git(
     timeout: Duration,
     max_stdout: usize,
 ) -> std::io::Result<CommandOutput> {
+    let host_defaults = host_working_tree_defaults().await;
+    run_git_with_defaults(repo, metadata, args, timeout, max_stdout, host_defaults).await
+}
+
+async fn run_git_with_defaults(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout: usize,
+    host_defaults: WorkingTreeConfigDefaults,
+) -> std::io::Result<CommandOutput> {
+    let fallback_args = if host_defaults.is_empty() {
+        Vec::new()
+    } else {
+        let local_overrides = match metadata {
+            Some(meta) => local_working_tree_overrides(meta).await,
+            None => LocalCoreOverrides::default(),
+        };
+        host_defaults.fallback_args(local_overrides)
+    };
     let mut spec = CommandSpec::new(git_binary(), repo.to_path_buf());
     spec.args = BASE_ARGS
         .iter()
-        .chain(args.iter())
         .map(|value| (*value).to_string())
+        .chain(fallback_args)
+        .chain(args.iter().map(|value| (*value).to_string()))
         .collect();
     spec.env = git_environment(repo, metadata);
     spec.timeout = timeout;
@@ -279,7 +656,7 @@ pub(crate) async fn run_git(
 /// Reads one explicitly validated config file from a neutral non-repository cwd. Git parses the
 /// keys without following includes; the returned keys are then screened before repository use.
 async fn run_config_file(file: &Path) -> std::io::Result<CommandOutput> {
-    let mut spec = CommandSpec::new(git_binary(), PathBuf::from("/"));
+    let mut spec = CommandSpec::new(git_binary(), neutral_cwd());
     spec.args = vec![
         "config".to_string(),
         "--file".to_string(),
@@ -2367,5 +2744,213 @@ mod tests {
 
         let unborn = parse_status("# branch.oid (initial)\0# branch.head main\0");
         assert_eq!(unborn.head_oid, None);
+    }
+
+    #[test]
+    fn working_tree_defaults_allowlist_and_precedence() {
+        let mut defaults = WorkingTreeConfigDefaults::default();
+        parse_working_tree_defaults(
+            "core.autocrlf\ntrue\0core.eol\nCRLF\0core.longpaths\nyes\0core.hooksPath\n/tmp/evil\0diff.external\n/tmp/evil\0",
+            &mut defaults,
+        );
+        assert_eq!(defaults.autocrlf, Some("true"));
+        assert_eq!(defaults.eol, Some("crlf"));
+        assert_eq!(defaults.longpaths, Some("true"));
+
+        // Global overrides system; invalid values are ignored; empty boolean is false; bare key is true.
+        parse_working_tree_defaults(
+            "core.autocrlf\ninput\0core.eol\n$(evil)\0core.longpaths\n\0",
+            &mut defaults,
+        );
+        assert_eq!(defaults.autocrlf, Some("input"));
+        assert_eq!(defaults.eol, Some("crlf"));
+        assert_eq!(defaults.longpaths, Some("false"));
+
+        parse_working_tree_defaults("core.autocrlf\0core.longpaths\0", &mut defaults);
+        assert_eq!(defaults.autocrlf, Some("true"));
+        assert_eq!(defaults.longpaths, Some("true"));
+
+        let fallback = defaults.fallback_args(LocalCoreOverrides {
+            autocrlf: true,
+            eol: false,
+            longpaths: false,
+        });
+        assert_eq!(
+            fallback,
+            vec!["-c", "core.eol=crlf", "-c", "core.longpaths=true"]
+        );
+    }
+
+    #[test]
+    fn plain_config_core_key_detection_and_fallbacks() {
+        let plain = b"[core]\n\tfilemode = false\n\tautocrlf = false # comment\n[core \"sub\"]\n\teol = lf\n[CORE]\n\tlongpaths\n";
+        let overrides = parse_plain_config_core_keys(plain).expect("plain config");
+        assert!(overrides.autocrlf);
+        assert!(!overrides.eol);
+        assert!(overrides.longpaths);
+
+        for fallback in [
+            b"\xEF\xBB\xBF[core]\n\tautocrlf = false\n".as_slice(),
+            b"[core] autocrlf = false\n".as_slice(),
+            b"[core]\n\tautocrlf = \\\n\tfalse\n".as_slice(),
+        ] {
+            assert!(
+                parse_plain_config_core_keys(fallback).is_none(),
+                "expected fallback for {:?}",
+                String::from_utf8_lossy(fallback)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_working_tree_defaults_reads_system_and_global_without_includes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let included = dir.path().join("included.gitconfig");
+        let system = dir.path().join("system.gitconfig");
+        let global = dir.path().join("global.gitconfig");
+        fs::write(&included, "[core]\n\tautocrlf = false\n\teol = crlf\n").unwrap();
+        fs::write(
+            &system,
+            "[core]\n\tautocrlf = true\n\tlongpaths = true\n\teol = native\n\thooksPath = /tmp/evil\n",
+        )
+        .unwrap();
+        fs::write(
+            &global,
+            format!(
+                "[include]\n\tpath = {}\n[core]\n\teol = lf\n[diff]\n\texternal = /tmp/evil\n",
+                included.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+
+        let defaults = read_host_working_tree_defaults(&[
+            (
+                "GIT_CONFIG_SYSTEM".to_string(),
+                system.to_string_lossy().into_owned(),
+            ),
+            (
+                "GIT_CONFIG_GLOBAL".to_string(),
+                global.to_string_lossy().into_owned(),
+            ),
+            ("GIT_CONFIG_NOSYSTEM".to_string(), "0".to_string()),
+        ])
+        .await;
+
+        assert_eq!(defaults.autocrlf, Some("true"));
+        assert_eq!(defaults.eol, Some("lf"));
+        assert_eq!(defaults.longpaths, Some("true"));
+    }
+
+    #[tokio::test]
+    async fn crlf_working_tree_respects_host_autocrlf_and_local_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = crate::platform::canonicalize_path(dir.path()).expect("canonical root");
+        let repo = root.join("crlf-repo");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_setup_git = |args: &[&str]| {
+            let status = std::process::Command::new(git_binary())
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+
+        run_setup_git(&["init", "-q", "-b", "main"]);
+        run_setup_git(&["config", "user.name", "Test User"]);
+        run_setup_git(&["config", "user.email", "test@example.com"]);
+        run_setup_git(&["config", "commit.gpgSign", "false"]);
+        fs::write(repo.join("tracked.txt"), "line1\nline2\nline3\n").unwrap();
+        run_setup_git(&["add", "tracked.txt"]);
+        run_setup_git(&["commit", "-q", "-m", "initial"]);
+
+        // Simulate a Windows checkout under `core.autocrlf=true` (LF in index, CRLF on disk),
+        // then advance mtime so `.git/index` stat-cache cannot short-circuit content comparison.
+        let tracked_path = repo.join("tracked.txt");
+        fs::remove_file(&tracked_path).unwrap();
+        run_setup_git(&["-c", "core.autocrlf=true", "checkout", "--", "tracked.txt"]);
+        assert_eq!(fs::read(&tracked_path).unwrap(), b"line1\r\nline2\r\nline3\r\n");
+        let future = std::time::SystemTime::now() + Duration::from_secs(60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&tracked_path)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        let metadata = crate::metadata::validate_repository_metadata(&repo, &root)
+            .expect("repository metadata");
+
+        let host_true = WorkingTreeConfigDefaults {
+            autocrlf: Some("true"),
+            eol: None,
+            longpaths: None,
+        };
+        let status_clean = run_git_with_defaults(
+            &repo,
+            Some(&metadata),
+            &["status", "--porcelain=v2", "-z", "--untracked-files=normal"],
+            GIT_TIMEOUT,
+            STATUS_MAX_BYTES,
+            host_true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status_clean.code, Some(0));
+        assert!(parse_status(&status_clean.stdout).entries.is_empty());
+
+        // Local `.git/config` `core.autocrlf = false` must override the host default `true`.
+        run_setup_git(&["config", "core.autocrlf", "false"]);
+        let numstat_local_false = run_git_with_defaults(
+            &repo,
+            Some(&metadata),
+            &["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z"],
+            GIT_TIMEOUT,
+            NUMSTAT_MAX_BYTES,
+            host_true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(numstat_local_false.code, Some(0));
+        let stats = parse_numstat(&numstat_local_false.stdout);
+        let tracked = stats.get("tracked.txt").expect("CRLF diff reported");
+        assert_eq!((tracked.additions, tracked.deletions), (3, 3));
+
+        // Local `.git/config` `core.autocrlf = true` must work even with empty host defaults.
+        run_setup_git(&["config", "core.autocrlf", "true"]);
+        let status_local_true = run_git_with_defaults(
+            &repo,
+            Some(&metadata),
+            &["status", "--porcelain=v2", "-z", "--untracked-files=normal"],
+            GIT_TIMEOUT,
+            STATUS_MAX_BYTES,
+            WorkingTreeConfigDefaults::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status_local_true.code, Some(0));
+        assert!(parse_status(&status_local_true.stdout).entries.is_empty());
+
+        // Worktree config (`config.worktree`) must also win over host defaults.
+        run_setup_git(&["config", "--unset", "core.autocrlf"]);
+        run_setup_git(&["config", "extensions.worktreeConfig", "true"]);
+        run_setup_git(&["config", "--worktree", "core.autocrlf", "false"]);
+        let numstat_worktree_false = run_git_with_defaults(
+            &repo,
+            Some(&metadata),
+            &["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z"],
+            GIT_TIMEOUT,
+            NUMSTAT_MAX_BYTES,
+            host_true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(numstat_worktree_false.code, Some(0));
+        let wt_stats = parse_numstat(&numstat_worktree_false.stdout);
+        assert_eq!(wt_stats.get("tracked.txt").map(|s| (s.additions, s.deletions)), Some((3, 3)));
     }
 }
