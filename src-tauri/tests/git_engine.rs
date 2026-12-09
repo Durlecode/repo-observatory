@@ -894,3 +894,38 @@ async fn repository_detail_returns_bounded_recent_ahead_and_behind_commits_and_h
     assert_eq!(detail.commits.behind[0].subject, "remote commit 2");
     assert_eq!(detail.commits.behind[1].subject, "remote commit 1");
 }
+
+#[tokio::test]
+async fn local_autocrlf_is_preserved_for_crlf_working_tree() {
+    let fixture = Fixture::new();
+    let repo = init_repo(&fixture.root, "crlf-local");
+    let tracked = repo.join("tracked.txt");
+    write(&tracked, "one\ntwo\nthree\n");
+    commit(&repo, "initial");
+
+    // Simulate a CRLF checkout with stale index stat metadata.
+    std::fs::remove_file(&tracked).unwrap();
+    git(&repo, &["-c", "core.autocrlf=true", "checkout", "--", "tracked.txt"]);
+    assert_eq!(std::fs::read(&tracked).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tracked)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+
+    let meta = common::metadata_for(&fixture, &repo);
+    git(&repo, &["config", "core.autocrlf", "true"]);
+    let clean = git::inspect_repository(&repo, Some(&meta)).await.unwrap();
+    assert_eq!(clean.summary.unstaged, 0);
+    assert_eq!(clean.summary.additions, 0);
+    assert_eq!(clean.summary.deletions, 0);
+    assert!(clean.files.is_empty());
+
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let dirty = git::inspect_repository(&repo, Some(&meta)).await.unwrap();
+    assert_eq!(dirty.summary.unstaged, 1);
+    assert_eq!(dirty.summary.additions, 3);
+    assert_eq!(dirty.summary.deletions, 3);
+}
