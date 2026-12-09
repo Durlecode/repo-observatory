@@ -6,4 +6,5 @@
 - The headless CLI and stdio MCP server share the same read-only Rust engine (`pnpm build:cli` -> `src-tauri/target/release/repo-observatory-cli`).
 - Verification gates: `pnpm typecheck`, `pnpm lint`, `pnpm test:parser`, `pnpm test:activity`, `pnpm test:rust`, `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`, `pnpm build`, and `pnpm build:cli`.
 - IPC commands, payloads, and events are defined in `src/lib/contracts.ts` and `src/lib/tauri-api.ts`. Errors crossing IPC or MCP boundaries must remain sanitized, user-safe strings.
+- Whenever the inputs hashed into `activity_fingerprint` in `src-tauri/src/git.rs` change, increment `FINGERPRINT_VERSION` in `src-tauri/src/activity.rs` (without bumping `STORE_VERSION`) so persisted records silently re-anchor per repository instead of triggering false `Active` timestamps on upgrade.
 - See `docs/ARCHITECTURE.md` for the full security model, discovery bounds, and protocol contracts. Do not commit local ignored artifacts or personal paths.

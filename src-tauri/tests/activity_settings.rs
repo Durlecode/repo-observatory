@@ -3,7 +3,9 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
-use repo_observatory::activity::ActivityStore;
+use repo_observatory::activity::{
+    load_readonly_records, ActivityStore, FINGERPRINT_VERSION,
+};
 use repo_observatory::contracts::{ActivityThreshold, RepoGroup, Settings, SettingsPatch, Theme};
 use repo_observatory::{metadata, settings};
 use repo_observatory::settings::SettingsStore;
@@ -143,6 +145,123 @@ fn activity_reports_unreadable_and_oversized_files() {
         .warnings()
         .iter()
         .any(|warning| warning.contains("new baseline")));
+}
+
+#[test]
+fn activity_reanchors_legacy_v1_fingerprints_per_record_across_multiple_roots() {
+    let fixture = Fixture::new();
+    let root_a_changed = fixture.root.join("root-a").join("alpha");
+    let root_a_none = fixture.root.join("root-a").join("beta");
+    let root_b_later = fixture.root.join("root-b").join("gamma");
+    let invalid_version = fixture.root.join("root-b").join("corrupt");
+
+    let repo_a_changed = root_a_changed.to_str().unwrap();
+    let repo_a_none = root_a_none.to_str().unwrap();
+    let repo_b_later = root_b_later.to_str().unwrap();
+    let repo_invalid = invalid_version.to_str().unwrap();
+
+    // Simulate a legacy v0.9.x activity.json (no `fingerprintVersion` field) spanning two roots,
+    // plus one record with a malformed `fingerprintVersion: 0` that must be dropped safely.
+    common::write(
+        &fixture.root.join("activity.json"),
+        &json!({
+            "version": 1,
+            "repositories": {
+                repo_a_changed: {
+                    "firstObservedAt": "2026-01-01T00:00:00.000Z",
+                    "lastObservedAt": "2026-01-01T12:00:00.000Z",
+                    "lastChangedAt": "2026-01-01T10:00:00.000Z",
+                    "fingerprint": fingerprint('1')
+                },
+                repo_a_none: {
+                    "firstObservedAt": "2026-01-01T00:00:00.000Z",
+                    "lastObservedAt": "2026-01-01T12:00:00.000Z",
+                    "lastChangedAt": null,
+                    "fingerprint": fingerprint('2')
+                },
+                repo_b_later: {
+                    "firstObservedAt": "2025-12-20T00:00:00.000Z",
+                    "lastObservedAt": "2025-12-28T09:00:00.000Z",
+                    "lastChangedAt": "2025-12-27T08:00:00.000Z",
+                    "fingerprint": fingerprint('3')
+                },
+                repo_invalid: {
+                    "firstObservedAt": "2025-12-20T00:00:00.000Z",
+                    "lastObservedAt": "2025-12-28T09:00:00.000Z",
+                    "lastChangedAt": null,
+                    "fingerprint": fingerprint('4'),
+                    "fingerprintVersion": 0
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    let (clock_value, now) = clock();
+    let store = ActivityStore::with_clock(fixture.root.clone(), now);
+
+    // Scan Root A first with brand-new v2 fingerprints: neither repo must jump to Active (`now`).
+    let a1 = store.observe_deferred(repo_a_changed, &fingerprint('a')).unwrap();
+    let a2 = store.observe_deferred(repo_a_none, &fingerprint('b')).unwrap();
+    store.flush();
+    assert!(store.warnings().is_empty());
+
+    assert_eq!(a1.first_observed_at, "2026-01-01T00:00:00.000Z");
+    assert_eq!(a1.last_changed_at.as_deref(), Some("2026-01-01T10:00:00.000Z"));
+    assert_eq!(a2.first_observed_at, "2026-01-01T00:00:00.000Z");
+    assert_eq!(a2.last_changed_at, None);
+
+    // Persisted JSON must stamp Root A with FINGERPRINT_VERSION while keeping Root B at v1, and
+    // must have dropped the malformed `fingerprintVersion: 0` entry.
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.root.join("activity.json")).unwrap())
+            .unwrap();
+    let repos = saved["repositories"].as_object().unwrap();
+    assert_eq!(
+        repos[repo_a_changed]["fingerprintVersion"].as_u64(),
+        Some(FINGERPRINT_VERSION as u64)
+    );
+    assert_eq!(
+        repos[repo_a_none]["fingerprintVersion"].as_u64(),
+        Some(FINGERPRINT_VERSION as u64)
+    );
+    assert_eq!(repos[repo_b_later]["fingerprintVersion"].as_u64(), Some(1));
+    assert!(!repos.contains_key(repo_invalid));
+
+    // Read-only loader (CLI/MCP) must accept mixed v1/v2 records cleanly with zero warnings.
+    let (readonly, ro_warnings) = load_readonly_records(&fixture.root);
+    assert!(ro_warnings.is_empty());
+    assert_eq!(readonly.len(), 3);
+    assert_eq!(
+        readonly[repo_b_later].last_changed_at.as_deref(),
+        Some("2025-12-27T08:00:00.000Z")
+    );
+
+    // A genuine subsequent change on Root A (now at current FINGERPRINT_VERSION) updates lastChangedAt.
+    {
+        let mut current = clock_value.lock().unwrap();
+        *current += Duration::minutes(10);
+    }
+    let a1_changed = store.observe(repo_a_changed, &fingerprint('c')).unwrap();
+    assert_eq!(
+        a1_changed.last_changed_at.as_deref(),
+        Some("2026-01-02T03:14:05.000Z")
+    );
+
+    // Reload and switch to Root B later: Root B still re-anchors from v1 without false Active.
+    let (_, later_now) = clock();
+    let reloaded = ActivityStore::with_clock(fixture.root.clone(), later_now);
+    let b1 = reloaded.observe(repo_b_later, &fingerprint('d')).unwrap();
+    assert!(reloaded.warnings().is_empty());
+    assert_eq!(b1.first_observed_at, "2025-12-20T00:00:00.000Z");
+    assert_eq!(b1.last_changed_at.as_deref(), Some("2025-12-27T08:00:00.000Z"));
+
+    // A real change on Root B after re-anchoring now records lastChangedAt normally.
+    let b1_changed = reloaded.observe(repo_b_later, &fingerprint('e')).unwrap();
+    assert_eq!(
+        b1_changed.last_changed_at.as_deref(),
+        Some("2026-01-02T03:04:05.000Z")
+    );
 }
 
 #[test]

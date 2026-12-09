@@ -1839,6 +1839,7 @@ pub(crate) async fn observe_status(
     // Exclude `.git/index` mtime/size from `activity_fingerprint`: `status --porcelain=v2` already
     // records every staged/unstaged entry and index blob OID, whereas an external `git status`
     // refreshing `.git/index` stat-cache on a clean repository must not register as new activity.
+    // Any change to the inputs hashed here MUST increment `crate::activity::FINGERPRINT_VERSION`.
     let activity_fingerprint = hex(&Sha256::digest(parts.join("\n").as_bytes()));
     if let Some(common_dir) = common_dir {
         for relative in [
