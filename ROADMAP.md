@@ -52,6 +52,13 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Six read-only tools (`observatory_overview`, `observatory_alignment_report`, `observatory_repo_detail`, `observatory_repo_diff`, `observatory_active_agents`, and `observatory_list_groups`) with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.9.1
+
+- **Idle WebView2 CPU/GPU & window-pause optimization (PR #35)** — replaced the continuous pulse on the titlebar `Live` watcher dot with a calm static ring, migrated `.signal-pulse` and `.agent-pulse` from non-composited `box-shadow` keyframes to GPU-composited `::after` rings (`transform` + `opacity`), and added native `observatory:window-active` lifecycle notifications to pause CSS animations and the periodic `useNow` timer while minimized or hidden.
+- **Anti false-positive `Active` activity fingerprint (PR #35)** — excluded `.git/index` stat-cache mtime/size from `activity_fingerprint` (retained in the scan-cache `fingerprint`), so external `git status` refreshes on clean repositories no longer trigger false `Active` timestamps while real edits, staging, commits, branch switches, and `git fetch` still register immediately.
+- **Remote tab cached-state honesty during errors (PR #34)** — attenuated stale green `in sync` / `CI passed` / `up to date` badges to muted `in sync (cached)` and `cached` indicators with failure-reason tooltips whenever an active repository error or degraded host state (`authMissing`, `unreachable`, `degraded`) supersedes older preserved probe, fetch, or forge data.
+- **Windows benchmark workspace generator (PR #33, PR #35)** — added `scripts/create-windows-bench-workspace.ps1` (PowerShell 5.1 & 7+, offline, white-label, ReadOnly-safe `.git/objects` handling) for reproducible 60-repository Windows NTFS and CRLF scale testing.
+
 ## Shipped in v0.9
 
 - **Windows working-tree EOL & long-path compatibility (PR #28)** — removed hardcoded `-c core.autocrlf=false` from `BASE_ARGS` and added a single cached, `--no-includes`, strictly allowlisted read of host working-tree scalars (`core.autocrlf`, `core.eol`, `core.longpaths`, including `%PROGRAMDATA%\Git\config` on Windows) forwarded only as fallbacks when not locally overridden in `.git/config` or `config.worktree`, eliminating false full-file `+N / -N` CRLF diffs on Windows while preserving full defensive Git isolation.
