@@ -52,6 +52,11 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Six read-only tools (`observatory_overview`, `observatory_alignment_report`, `observatory_repo_detail`, `observatory_repo_diff`, `observatory_active_agents`, and `observatory_list_groups`) with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.9.2
+
+- **Upgrade-safe per-record `fingerprintVersion` re-anchoring (PR #37)** — versioned `activity_fingerprint` per repository record (`FINGERPRINT_VERSION = 2`, defaulting legacy v0.9.x entries to `1` without touching `STORE_VERSION`) so formula changes re-anchor silently across single- and multi-root workspaces without rewriting `lastChangedAt` or causing one-time false `Active` spikes on upgrade.
+- **README remote companion & v0.9 documentation alignment** — documented the optional decoupled companion [repo-observatory-remote](https://github.com/Durlecode/repo-observatory-remote) alongside bring-your-own-fetch workflows, and refreshed Highlights for the offline Tree viewer, IntelliJ IDEA support, and Copy name actions.
+
 ## Shipped in v0.9.1
 
 - **Idle WebView2 CPU/GPU & window-pause optimization (PR #35)** — replaced the continuous pulse on the titlebar `Live` watcher dot with a calm static ring, migrated `.signal-pulse` and `.agent-pulse` from non-composited `box-shadow` keyframes to GPU-composited `::after` rings (`transform` + `opacity`), and added native `observatory:window-active` lifecycle notifications to pause CSS animations and the periodic `useNow` timer while minimized or hidden.

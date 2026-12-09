@@ -23,7 +23,7 @@
 
 - **Live Native Radar (macOS & Windows)** — a stable four-column grid with state dots, nested-path disambiguation, branch, counters, compact dates, pins, `Priority / Recent / Name` sorting, recent roots switcher, keyboard navigation, and targeted refreshes via FSEvents (macOS) or `ReadDirectoryChangesW` (Windows) when repositories change on disk.
 - **Universal Multi-Agent & Hygiene Signals** — detects live `claude`, `codex`, `opencode`, `aider`, and `omp` processes read-only via macOS `libproc`, Windows Win32/PEB, or Linux `/proc` (no shell, no transcript reads, no environment reads), with optional Tern priority on macOS for rich `omp` states and click-to-focus. Flags legacy `master`, behind upstream, detached HEAD, fast-forward hint, `AGENTS.md`/`CLAUDE.md`, `agent/*` branches, linked/outside-root/prunable worktrees, submodule status (`clean`/`dirty`/`drifted`/`uninitialized`), and unversioned top-level folders (highlighting live agent work outside Git, with one-click exclusion).
-- **Diff, Commit, Branch & Submodule Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), a read-only **Submodules** section (clean/dirty/drifted/uninitialized + white-label intra-workspace link to shared root repositories), **Worktrees** with `outside root` / `prunable` hygiene badges, and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code) plus Finder/Explorer and Terminal hand-offs.
+- **Diff, Tree, Commit, Branch & Submodule Inspector** — unstaged, staged, untracked, and `ref...HEAD` comparison modes with unified or side-by-side Git line numbers, a lazy read-only **Tree** explorer with offline syntax highlighting (22 languages, zero `innerHTML`) and minimal Catppuccin-inspired file/folder glyphs, a bounded read-only **Commits** tab (`↑` / `↓` ahead/behind and last 15 commits), a read-only **Branches** tab surfacing local branches with factual `merged` and `upstream gone` signals (no `fetch`, no deletion), a read-only **Submodules** section (clean/dirty/drifted/uninitialized + white-label intra-workspace link to shared root repositories), **Worktrees** with `outside root` / `prunable` hygiene badges, one-click **Copy name** / **Copy path** / **Copy branch**, and auto-detected **Open in Editor** (Antigravity, Cursor, Zed, VS Code, IntelliJ IDEA) plus Finder/Explorer and Terminal hand-offs.
 - **⌘K / Ctrl+K Playbooks & Configurable Targets** — repository playbooks (including *Create isolated worktree* and *Clean up stale branches*) and global workspace hygiene playbooks (*Align workspace*, *Initialize standardized repo*) executed via your chosen Settings target: **Tern / omp** (macOS default), **Copy prompt** (Windows default, universal Markdown brief + escaped context), or **Terminal**.
 - **Standalone, any Git folder** — choose any local project root. No hosted account, no index service, no background daemon, and no repository layout convention beyond ordinary Git.
 
@@ -32,6 +32,24 @@
 | ![Submodules white-label root link and local Branches tab in Light mode](docs/assets/inspector-submodules-branches-light.png) | ![Conflict diff inspector in Light mode](docs/assets/inspector-diff-light.png) |
 
 ![Command palette ⌘K with context-aware playbooks and bounded commit preview in Dark mode](docs/assets/command-palette-dark.png)
+
+## Optional remote visibility (strictly decoupled)
+
+Repo Observatory never makes network calls, never runs `git fetch`, and never invokes external remote binaries. If you also want live remote drift, MR/PR status, or CI visibility without compromising that offline boundary, you have two decoupled paths:
+
+1. **Use the official companion — [repo-observatory-remote](https://github.com/Durlecode/repo-observatory-remote):** a separate, MIT-licensed Rust CLI & MCP stdio server (macOS, Windows, Linux) that performs zero-write `git ls-remote` drift probes, opt-in targeted `fetch --drifted`, and read-only GitLab/GitHub forge sync (open MR/PRs, review state, conflicts, default-branch CI + failed jobs, latest remote commits, and latest release). It writes an atomic local `remote-snapshot.json` (`schemaVersion: 1`, mode `0600`) inside Repo Observatory's application data folder. Repo Observatory watches that local file completely offline — surfacing discrete Radar badges (`drift`, MR/PR count, `CI ✕`) and an inspector **Remote** tab (including explicit `cached` badges when an active auth or host error supersedes older data):
+
+   ```bash
+   # macOS (Homebrew)
+   brew install durlecode/tap/repo-observatory-remote
+
+   # Windows (Scoop)
+   scoop install durlecode/repo-observatory-remote
+   ```
+
+2. **Bring your own fetch workflow:** keep using manual `git fetch`, IDE auto-fetch, a cron/LaunchAgent, or your own scripts. Repo Observatory's native file watcher automatically picks up updated local tracking refs and `FETCH_HEAD` on disk (while ignoring stat-cache-only `.git/index` refreshes from external `git status` calls so clean repositories stay quiet in **Active**).
+
+When `remote-snapshot.json` is absent, Repo Observatory remains 100 % local and unchanged.
 
 ## CLI & MCP
 
