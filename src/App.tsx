@@ -76,6 +76,8 @@ function resolveEditorLabel(
       return "Zed";
     case "vscode":
       return "VS Code";
+    case "intellij":
+      return "IntelliJ IDEA";
     case "auto": {
       const detected = availableEditors.find((editor) => editor.installed);
       if (!detected) {

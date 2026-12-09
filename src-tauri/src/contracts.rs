@@ -322,6 +322,7 @@ pub enum EditorPreference {
     Cursor,
     Zed,
     Vscode,
+    Intellij,
 }
 
 impl Default for EditorPreference {

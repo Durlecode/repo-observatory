@@ -26,8 +26,8 @@ export const TRAY_SETTING_LABEL: string = IS_MACOS
   : "System tray icon";
 
 export const EDITOR_SCAN_DESCRIPTION: string = IS_MACOS
-  ? "Read-only detection in /Applications (Antigravity, Cursor, Zed, VS Code). Open in Editor applies the same root confinement check as Finder and Terminal."
-  : "Read-only detection of installed editors (Antigravity, Cursor, Zed, VS Code). Open in Editor applies the same root confinement check as Explorer and Terminal.";
+  ? "Read-only detection in /Applications (Antigravity, Cursor, Zed, VS Code, IntelliJ IDEA). Open in Editor applies the same root confinement check as Finder and Terminal."
+  : "Read-only detection of installed editors (Antigravity, Cursor, Zed, VS Code, IntelliJ IDEA). Open in Editor applies the same root confinement check as Explorer and Terminal.";
 
 export function formatShortcut(key: string): string {
   return IS_MACOS ? `⌘${key}` : `Ctrl+${key}`;
