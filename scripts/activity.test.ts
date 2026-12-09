@@ -51,7 +51,11 @@ import {
   ciStateMeta,
   fetchStatusMeta,
   hostStatusMeta,
+  isHostDegraded,
+  isRemoteDataCached,
+  probeBadgeMeta,
   providerLabel,
+  remoteFailureContext,
   remoteRadarSignals,
   remoteSourceLabel,
   remoteTabBadge,
@@ -73,6 +77,7 @@ import {
 import type {
   ActiveAgentSession,
   DirectoryListing,
+  HostHealth,
   FileChange,
   RepoRemoteSnapshot,
   RepositoryActivity,
@@ -1507,6 +1512,118 @@ test("remoteRadarSignals emits discrete factual signals with provenance and stay
   assert.equal(reviewStateMeta("unknown"), null);
   assert.equal(fetchStatusMeta("skippedLocked").label, "skipped (locked)");
   assert.equal(hostStatusMeta("authMissing").label, "auth missing");
+});
+
+test("remoteFailureContext and probeBadgeMeta mark preserved probe/forge data as cached on 401 or degraded host", () => {
+  const fourMinAgo = new Date(NOW_MS - 4 * 60 * 1_000).toISOString();
+  const twoMinAgo = new Date(NOW_MS - 2 * 60 * 1_000).toISOString();
+  const twentyMinAgo = new Date(NOW_MS - 20 * 60 * 1_000).toISOString();
+  const eighteenHoursAgo = new Date(NOW_MS - 18 * 60 * 60 * 1_000).toISOString();
+
+  const okHost: HostHealth = {
+    provider: "gitlab",
+    status: "ok",
+    checkedAt: fourMinAgo,
+    consecutiveFailures: 0,
+  };
+  const skippedHost: HostHealth = {
+    provider: "gitlab",
+    status: "skipped",
+    checkedAt: fourMinAgo,
+    consecutiveFailures: 0,
+  };
+  const authMissingHost: HostHealth = {
+    provider: "gitlab",
+    status: "authMissing",
+    checkedAt: fourMinAgo,
+    consecutiveFailures: 2,
+    message: "gitlab returned 401 Unauthorized",
+  };
+
+  assert.equal(isHostDegraded(undefined), false);
+  assert.equal(isHostDegraded(okHost), false);
+  assert.equal(isHostDegraded(skippedHost), false);
+  assert.equal(isHostDegraded(authMissingHost), true);
+
+  const baseRepo: RepoRemoteSnapshot = {
+    repositoryId: "0123456789abcdef0123",
+    name: "portfolio",
+    relativePath: "portfolio",
+    provider: "gitlab",
+    remoteHost: "gitlab.example.com",
+    probe: {
+      checkedAt: eighteenHoursAgo,
+      upstreamGone: false,
+      drifted: false,
+      remoteBranchCount: 13,
+    },
+    forge: {
+      syncedAt: twentyMinAgo,
+      openRequests: [],
+      latestRemoteCommits: [],
+    },
+  };
+
+  // Healthy or skipped host with no repo error: never cached.
+  assert.equal(remoteFailureContext(baseRepo, okHost, fourMinAgo), null);
+  assert.equal(remoteFailureContext(baseRepo, skippedHost, fourMinAgo), null);
+  assert.equal(isRemoteDataCached(eighteenHoursAgo, null), false);
+  const freshProbe = probeBadgeMeta(baseRepo.probe!, false);
+  assert.equal(freshProbe.label, "in sync");
+  assert.match(freshProbe.toneClass, /text-success/);
+
+  // 401 Unauthorized + repo error: older probe (18h) and forge (20m) are cached.
+  const failingRepo: RepoRemoteSnapshot = {
+    ...baseRepo,
+    error: "No forge response received for repository",
+  };
+  const authFailure = remoteFailureContext(
+    failingRepo,
+    authMissingHost,
+    fourMinAgo,
+  );
+  assert.ok(authFailure);
+  assert.equal(authFailure.failedAt, fourMinAgo);
+  assert.equal(authFailure.reason, "gitlab returned 401 Unauthorized");
+  assert.equal(isRemoteDataCached(eighteenHoursAgo, authFailure), true);
+  assert.equal(isRemoteDataCached(twentyMinAgo, authFailure), true);
+  assert.equal(isRemoteDataCached(undefined, authFailure), true);
+  assert.equal(isRemoteDataCached("not-a-date", authFailure), true);
+
+  const cachedProbe = probeBadgeMeta(failingRepo.probe!, true);
+  assert.equal(cachedProbe.label, "in sync (cached)");
+  assert.match(cachedProbe.toneClass, /text-muted-foreground/);
+  const cachedDrifted = probeBadgeMeta(
+    { ...failingRepo.probe!, drifted: true },
+    true,
+  );
+  assert.equal(cachedDrifted.label, "drifted (cached)");
+  assert.match(cachedDrifted.toneClass, /text-muted-foreground/);
+
+  // A probe refreshed AFTER the host 401 failure (e.g. via SSH) is not cached, while older forge is.
+  const hostOnlyFailure = remoteFailureContext(
+    baseRepo,
+    authMissingHost,
+    twoMinAgo,
+  );
+  assert.ok(hostOnlyFailure);
+  assert.equal(hostOnlyFailure.failedAt, fourMinAgo);
+  assert.equal(isRemoteDataCached(twoMinAgo, hostOnlyFailure), false);
+  assert.equal(isRemoteDataCached(twentyMinAgo, hostOnlyFailure), true);
+
+  // Single-repo error on an otherwise healthy host falls back to snapshotGeneratedAt.
+  const repoOnlyFailure = remoteFailureContext(
+    failingRepo,
+    okHost,
+    fourMinAgo,
+  );
+  assert.ok(repoOnlyFailure);
+  assert.equal(repoOnlyFailure.failedAt, fourMinAgo);
+  assert.equal(
+    repoOnlyFailure.reason,
+    "No forge response received for repository",
+  );
+  assert.equal(isRemoteDataCached(twentyMinAgo, repoOnlyFailure), true);
 });
 
 test("tree helpers format sizes, join native paths, index changed files, split lines, and filter loaded nodes", () => {
