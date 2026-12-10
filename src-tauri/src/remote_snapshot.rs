@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_util::{read_bounded_utf8, BoundedRead};
 use crate::platform;
+use crate::submodules::sanitize_remote_url;
 
 /// Filename written atomically by the decoupled `repo-observatory-remote` companion inside
 /// Repo Observatory's application data directory.
@@ -96,6 +97,31 @@ pub struct RepoRemoteSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SubmoduleProbeInfo {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_sha: Option<String>,
+    #[serde(default)]
+    pub drifted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_mismatch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ProbeInfo {
     pub checked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +146,8 @@ pub struct ProbeInfo {
     pub remote_branch_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleProbeInfo>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -194,6 +222,10 @@ pub struct OpenMergeRequest {
     pub ci_status: CiState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_discussions: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_current_branch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_agent_branch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,7 +311,7 @@ pub fn load_remote_snapshot(data_dir: &Path, active_root: Option<&Path>) -> Opti
         | BoundedRead::TooLarge
         | BoundedRead::Unreadable => return None,
     };
-    let snapshot: RemoteSnapshot = serde_json::from_str(&raw).ok()?;
+    let mut snapshot: RemoteSnapshot = serde_json::from_str(&raw).ok()?;
     if snapshot.schema_version != REMOTE_SNAPSHOT_SCHEMA_VERSION {
         return None;
     }
@@ -287,7 +319,18 @@ pub fn load_remote_snapshot(data_dir: &Path, active_root: Option<&Path>) -> Opti
     if !roots_match(snapshot_root, active_root) {
         return None;
     }
+    sanitize_snapshot(&mut snapshot);
     Some(snapshot)
+}
+
+fn sanitize_snapshot(snapshot: &mut RemoteSnapshot) {
+    for repo in snapshot.repositories.values_mut() {
+        if let Some(probe) = repo.probe.as_mut() {
+            for submodule in &mut probe.submodules {
+                submodule.url = sanitize_remote_url(&submodule.url).unwrap_or_default();
+            }
+        }
+    }
 }
 
 /// Checks whether a serialized snapshot root refers to the same directory as `active_root`.
@@ -317,4 +360,89 @@ fn normalize_root_for_comparison(path: &Path) -> PathBuf {
         None => path.to_path_buf(),
     };
     cleaned.components().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_v03_submodules_and_branch_flags_and_sanitizes_urls() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = crate::platform::canonicalize_path(workspace).unwrap();
+
+        let payload = serde_json::json!({
+            "schemaVersion": 1,
+            "generatedAt": "2026-12-10T10:15:00.000Z",
+            "root": workspace.to_string_lossy(),
+            "hosts": {},
+            "repositories": {
+                "aaaaaaaaaaaaaaaaaaaa": {
+                    "repositoryId": "aaaaaaaaaaaaaaaaaaaa",
+                    "name": "aurora-api",
+                    "relativePath": "aurora-api",
+                    "provider": "gitlab",
+                    "probe": {
+                        "checkedAt": "2026-12-10T10:15:00.000Z",
+                        "upstreamGone": false,
+                        "drifted": false,
+                        "remoteBranchCount": 4,
+                        "submodules": [
+                            {
+                                "name": "shared-core",
+                                "path": "libs/shared-core",
+                                "url": "https://oauth2:secret@gitlab.example.com/org/shared-core.git",
+                                "remoteHost": "gitlab.example.com",
+                                "targetBranch": "main",
+                                "pinnedSha": "1111111111111111111111111111111111111111",
+                                "localHeadSha": "1111111111111111111111111111111111111111",
+                                "remoteSha": "2222222222222222222222222222222222222222",
+                                "drifted": true,
+                                "localMismatch": false
+                            }
+                        ]
+                    },
+                    "forge": {
+                        "syncedAt": "2026-12-10T10:15:00.000Z",
+                        "openRequests": [
+                            {
+                                "number": 42,
+                                "title": "feat: sync telemetry",
+                                "sourceBranch": "agent/telemetry",
+                                "targetBranch": "main",
+                                "draft": false,
+                                "reviewState": "pending",
+                                "hasConflicts": false,
+                                "ciStatus": "success",
+                                "unresolvedDiscussions": 2,
+                                "isCurrentBranch": true,
+                                "isAgentBranch": true
+                            }
+                        ],
+                        "latestRemoteCommits": []
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            snapshot_path(temp.path()),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_remote_snapshot(temp.path(), Some(&workspace)).expect("valid snapshot");
+        let repo = &loaded.repositories["aaaaaaaaaaaaaaaaaaaa"];
+        let sub = &repo.probe.as_ref().unwrap().submodules[0];
+        assert_eq!(sub.path, "libs/shared-core");
+        assert_eq!(sub.url, "https://gitlab.example.com/org/shared-core.git");
+        assert!(sub.drifted);
+        assert!(!sub.local_mismatch);
+
+        let mr = &repo.forge.as_ref().unwrap().open_requests[0];
+        assert!(mr.is_current_branch);
+        assert!(mr.is_agent_branch);
+        assert_eq!(mr.unresolved_discussions, Some(2));
+    }
 }

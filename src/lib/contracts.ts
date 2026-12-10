@@ -405,6 +405,20 @@ export type HostHealth = {
   message?: string;
 };
 
+export type SubmoduleProbeInfo = {
+  name: string;
+  path: string;
+  url: string;
+  remoteHost?: string;
+  targetBranch?: string;
+  pinnedSha?: string;
+  localHeadSha?: string;
+  remoteSha?: string;
+  drifted: boolean;
+  localMismatch?: boolean;
+  error?: string;
+};
+
 export type ProbeInfo = {
   checkedAt: string;
   defaultBranch?: string;
@@ -418,6 +432,7 @@ export type ProbeInfo = {
   drifted: boolean;
   remoteBranchCount: number;
   latestTag?: string;
+  submodules?: SubmoduleProbeInfo[];
 };
 
 export type FetchStatus =
@@ -463,6 +478,8 @@ export type OpenMergeRequest = {
   hasConflicts: boolean;
   ciStatus: CiState;
   unresolvedDiscussions?: number;
+  isCurrentBranch?: boolean;
+  isAgentBranch?: boolean;
   updatedAt?: string;
   url?: string;
 };
@@ -524,6 +541,63 @@ export type RemoteSnapshot = {
   repositories: Record<string, RepoRemoteSnapshot>;
 };
 
+export type EventSeverity = "info" | "warning" | "critical" | "unknown";
+
+export type RemoteEventKind =
+  | "driftDetected"
+  | "driftResolved"
+  | "upstreamGone"
+  | "submoduleDrifted"
+  | "ciFailed"
+  | "ciRecovered"
+  | "mergeRequestOpened"
+  | "mergeRequestClosed"
+  | "mergeRequestConflicts"
+  | "mergeRequestUnresolvedIncreased"
+  | "releasePublished"
+  | "unknown";
+
+export type RemoteEventDetails = {
+  branch?: string;
+  localSha?: string;
+  remoteSha?: string;
+  previousRemoteSha?: string;
+  upstream?: string;
+  submodulePath?: string;
+  targetBranch?: string;
+  pinnedSha?: string;
+  sha?: string;
+  failedJobs?: string[];
+  url?: string;
+  number?: number;
+  sourceBranch?: string;
+  draft?: boolean;
+  previousUnresolved?: number;
+  unresolvedDiscussions?: number;
+  tag?: string;
+  previousTag?: string;
+};
+
+export type RemoteEvent = {
+  id: string;
+  detectedAt: string;
+  kind: RemoteEventKind;
+  severity: EventSeverity;
+  repositoryId: string;
+  repositoryName: string;
+  relativePath: string;
+  summary: string;
+  details?: RemoteEventDetails;
+};
+
+/** Optional bounded offline transition journal written by `repo-observatory-remote` (`remote-events.json`). */
+export type RemoteEventsLog = {
+  schemaVersion: number;
+  updatedAt: string;
+  root?: string;
+  events: RemoteEvent[];
+};
+
 export type InspectorTab = "files" | "tree" | "commits" | "branches" | "remote";
 
 /** Opt-in isolated demo launch configuration (`REPO_OBSERVATORY_DEMO_*`). */
@@ -539,6 +613,7 @@ export type DemoLaunchView = {
   filePath: string | null;
   openPalette: boolean;
   openSettings: boolean;
+  openRemoteChanges: boolean;
 };
 
 export type DemoReadyPayload = {
@@ -550,4 +625,5 @@ export type DemoReadyPayload = {
   activeTab: InspectorTab | null;
   paletteOpen: boolean;
   settingsOpen: boolean;
+  remoteChangesOpen: boolean;
 };

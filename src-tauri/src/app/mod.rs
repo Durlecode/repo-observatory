@@ -28,13 +28,14 @@ use crate::watcher;
 
 use self::agents::AgentRegistry;
 use self::demo::DemoLaunchConfig;
-use self::remote::RemoteSnapshotCache;
+use self::remote::{RemoteEventsCache, RemoteSnapshotCache};
 pub use self::commands::{
     focus_agent_session, get_active_agents, get_available_editors, get_demo_launch,
-    get_remote_snapshot, get_repository_detail, get_repository_diff, get_settings,
-    get_watcher_status, get_workspace, launch_agent_playbook, list_repository_directory,
-    open_in_editor, open_in_finder, open_in_terminal, read_repository_file, refresh_workspace,
-    report_demo_ready, scan_workspace, show_main, update_settings,
+    get_remote_events, get_remote_snapshot, get_repository_detail, get_repository_diff,
+    get_settings, get_watcher_status, get_workspace, launch_agent_playbook,
+    list_repository_directory, open_in_editor, open_in_finder, open_in_terminal,
+    read_repository_file, refresh_workspace, report_demo_ready, scan_workspace, show_main,
+    update_settings,
 };
 
 #[derive(Debug, Clone)]
@@ -113,6 +114,7 @@ pub struct AppState<R: Runtime = Wry> {
     last_full_scan_at: StdMutex<Option<Instant>>,
     agents: StdMutex<AgentRegistry>,
     remote_snapshot: StdMutex<RemoteSnapshotCache>,
+    remote_events: StdMutex<RemoteEventsCache>,
     settings_warnings: StdMutex<Vec<String>>,
     window_active: AtomicBool,
     demo_launch: Option<DemoLaunchConfig>,
@@ -175,6 +177,7 @@ impl<R: Runtime> AppState<R> {
             last_full_scan_at: StdMutex::new(None),
             agents: StdMutex::new(AgentRegistry::default()),
             remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
+            remote_events: StdMutex::new(RemoteEventsCache::default()),
             settings_warnings: StdMutex::new(warnings),
             window_active: AtomicBool::new(true),
             demo_launch,
@@ -420,7 +423,7 @@ impl<R: Runtime> AppState<R> {
             let _ = self.commit_scan_locked(&mut inner, &root, outcome);
         }
         self.refresh_tray().await;
-        let _ = self.sync_remote_snapshot().await;
+        self.sync_remote_cache().await;
     }
 }
 
@@ -548,6 +551,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             commands::get_watcher_status,
             commands::get_active_agents,
             commands::get_remote_snapshot,
+            commands::get_remote_events,
             commands::focus_agent_session,
             commands::launch_agent_playbook,
             commands::get_demo_launch,

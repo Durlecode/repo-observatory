@@ -1,9 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircleIcon,
-  CheckIcon,
   CloudIcon,
-  CopyIcon,
   DownloadIcon,
   GitCommitHorizontalIcon,
   GitPullRequestIcon,
@@ -15,9 +13,16 @@ import {
   XCircleIcon,
 } from "lucide-react";
 
+import { RemoteEventsSection } from "@/components/remote-events-section";
+import {
+  CachedBadge,
+  CopyableSha,
+  CopyUrlButton,
+  TimestampBadge,
+} from "@/components/remote-primitives";
+import { RemoteSubmodulesSection } from "@/components/remote-submodules-section";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Empty,
   EmptyDescription,
@@ -39,6 +44,7 @@ import type {
   OpenMergeRequest,
   ProbeInfo,
   RemoteCommitInfo,
+  RemoteEvent,
   RemoteReleaseInfo,
   RepoRemoteSnapshot,
 } from "@/lib/contracts";
@@ -52,6 +58,8 @@ import {
   fetchStatusMeta,
   hostStatusMeta,
   isRemoteDataCached,
+  isRequestAgentBranch,
+  isRequestCurrentBranch,
   probeBadgeMeta,
   providerLabel,
   remoteFailureContext,
@@ -59,149 +67,10 @@ import {
   remoteSourceLabel,
   requestTerminology,
   reviewStateMeta,
+  sortOpenRequests,
   type RemoteFailureContext,
 } from "@/lib/remote";
 import { cn } from "@/lib/utils";
-
-function TimestampBadge({
-  prefix,
-  timestamp,
-  now,
-}: {
-  prefix?: string;
-  timestamp: string | null | undefined;
-  now: number;
-}) {
-  if (!timestamp) {
-    return null;
-  }
-  const age = formatActivityAge(timestamp, now);
-  const exact = `${formatExactDateTime(timestamp)} (${timestamp})`;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className="shrink-0 font-mono text-[10px] text-muted-foreground/85 tabular outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
-        >
-          {prefix ? `${prefix} ${age}` : age}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" className="text-[11px]">
-        {exact}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function CopyableSha({
-  sha,
-  shortSha,
-  copiedKey,
-  onCopy,
-}: {
-  sha: string;
-  shortSha?: string;
-  copiedKey: string | null;
-  onCopy: (key: string, value: string) => void;
-}) {
-  const key = `sha:${sha}`;
-  const copied = copiedKey === key;
-  const label = shortSha ?? sha.slice(0, 7);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          onClick={() => onCopy(key, sha)}
-          aria-label={`Copy commit ${label}`}
-          className="inline-flex h-5 min-w-[60px] shrink-0 items-center justify-center gap-1 rounded border border-border/60 bg-muted/30 px-1.5 font-mono text-[10px] text-muted-foreground transition-colors outline-none hover:border-border hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          {copied ? (
-            <CheckIcon aria-hidden className="size-2.5 text-success" />
-          ) : (
-            label
-          )}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" className="font-mono text-[10.5px]">
-        {copied ? "SHA copied" : `Copy ${sha}`}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function CopyUrlButton({
-  url,
-  label,
-  copiedKey,
-  onCopy,
-}: {
-  url: string;
-  label: string;
-  copiedKey: string | null;
-  onCopy: (key: string, value: string) => void;
-}) {
-  const key = `url:${url}`;
-  const copied = copiedKey === key;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={label}
-          onClick={() => onCopy(key, url)}
-          className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
-        >
-          {copied ? (
-            <CheckIcon aria-hidden className="size-2.5 text-success" />
-          ) : (
-            <CopyIcon aria-hidden className="size-2.5" />
-          )}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" className="max-w-96 break-all text-[10.5px]">
-        {copied ? "URL copied" : `Copy URL: ${url}`}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function CachedBadge({
-  failure,
-  now,
-  subject = "sync",
-}: {
-  failure: RemoteFailureContext;
-  now: number;
-  subject?: string;
-}) {
-  const failedAge = failure.failedAt
-    ? ` (${formatActivityAge(failure.failedAt, now)})`
-    : "";
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge
-          variant="outline"
-          tabIndex={0}
-          className="h-4 rounded border-border/70 bg-muted/40 px-1.5 font-mono text-[9.5px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
-        >
-          cached
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent
-        side="bottom"
-        className="max-w-72 text-[11px] leading-relaxed"
-      >
-        Preserved from an earlier {subject}; the latest remote check failed
-        {failedAge}: {failure.reason}.
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 
 function ProbeCard({
   probe,
@@ -521,11 +390,13 @@ function DefaultBranchCiSection({
 
 function MergeRequestRow({
   request,
+  localBranch,
   now,
   copiedKey,
   onCopy,
 }: {
   request: OpenMergeRequest;
+  localBranch?: string | null;
   now: number;
   copiedKey: string | null;
   onCopy: (key: string, value: string) => void;
@@ -534,9 +405,16 @@ function MergeRequestRow({
   const showCi =
     request.ciStatus !== "none" && request.ciStatus !== "unknown";
   const ci = showCi ? ciStateMeta(request.ciStatus) : null;
+  const isCurrent = isRequestCurrentBranch(request, localBranch);
+  const isAgent = isRequestAgentBranch(request);
 
   return (
-    <li className="flex flex-col gap-1 border-b border-border/40 px-3 py-2 text-[11.5px] transition-colors last:border-b-0 hover:bg-accent/25">
+    <li
+      className={cn(
+        "flex flex-col gap-1 border-b border-border/40 px-3 py-2 text-[11.5px] transition-colors last:border-b-0 hover:bg-accent/25",
+        isCurrent && "border-l-2 border-l-foreground/45 bg-accent/20 pl-2.5",
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular">
           #{request.number}
@@ -568,6 +446,22 @@ function MergeRequestRow({
           <span className="font-mono text-[10px] text-muted-foreground/75">
             · {request.author}
           </span>
+        ) : null}
+        {isCurrent ? (
+          <Badge
+            variant="outline"
+            className="h-4 rounded border-foreground/25 bg-accent/70 px-1 font-mono text-[9px] text-foreground"
+          >
+            current
+          </Badge>
+        ) : null}
+        {isAgent ? (
+          <Badge
+            variant="outline"
+            className="h-4 rounded border-agent/30 bg-agent/10 px-1 font-mono text-[9px] text-agent"
+          >
+            agent
+          </Badge>
         ) : null}
         {request.draft ? (
           <Badge
@@ -602,13 +496,22 @@ function MergeRequestRow({
           </Badge>
         ) : null}
         {request.unresolvedDiscussions && request.unresolvedDiscussions > 0 ? (
-          <Badge
-            variant="outline"
-            className="h-4 gap-0.5 rounded border-warning/40 bg-warning/10 px-1 font-mono text-[9px] text-warning tabular"
-          >
-            <MessageSquareWarningIcon aria-hidden className="size-2.5" />
-            {pluralize(request.unresolvedDiscussions, "thread")}
-          </Badge>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge
+                variant="outline"
+                tabIndex={0}
+                className="h-4 gap-0.5 rounded border-warning/40 bg-warning/10 px-1 font-mono text-[9px] text-warning tabular outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
+              >
+                <MessageSquareWarningIcon aria-hidden className="size-2.5" />
+                {pluralize(request.unresolvedDiscussions, "thread")}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="text-[11px]">
+              {pluralize(request.unresolvedDiscussions, "unresolved discussion")}{" "}
+              on remote
+            </TooltipContent>
+          </Tooltip>
         ) : null}
       </div>
     </li>
@@ -753,6 +656,7 @@ function ReleaseSection({
 function ForgeRequestsSection({
   forge,
   provider,
+  localBranch,
   cached,
   failure,
   now,
@@ -761,6 +665,7 @@ function ForgeRequestsSection({
 }: {
   forge: ForgeInfo;
   provider: RepoRemoteSnapshot["provider"];
+  localBranch?: string | null;
   cached: boolean;
   failure: RemoteFailureContext | null;
   now: number;
@@ -770,6 +675,10 @@ function ForgeRequestsSection({
   const terms = requestTerminology(provider);
   const title =
     provider === "gitlab" ? "Open Merge Requests" : "Open Pull Requests";
+  const orderedRequests = useMemo(
+    () => sortOpenRequests(forge.openRequests, localBranch),
+    [forge.openRequests, localBranch],
+  );
   return (
     <section className="overflow-hidden rounded-md border border-border/60 bg-card/30">
       <header className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1.5">
@@ -791,16 +700,17 @@ function ForgeRequestsSection({
           <TimestampBadge prefix="synced" timestamp={forge.syncedAt} now={now} />
         </span>
       </header>
-      {forge.openRequests.length === 0 ? (
+      {orderedRequests.length === 0 ? (
         <p className="px-3 py-2 text-[11px] text-muted-foreground">
           No {terms.plural} as of {formatExactDateTime(forge.syncedAt)}.
         </p>
       ) : (
         <ul className="m-0 list-none p-0">
-          {forge.openRequests.map((request) => (
+          {orderedRequests.map((request) => (
             <MergeRequestRow
               key={request.number}
               request={request}
+              localBranch={localBranch}
               now={now}
               copiedKey={copiedKey}
               onCopy={onCopy}
@@ -812,15 +722,21 @@ function ForgeRequestsSection({
   );
 }
 
+const EMPTY_EVENTS: readonly RemoteEvent[] = [];
+
 export function RemotePanel({
   remote,
   hostHealth,
   snapshotGeneratedAt,
+  localBranch,
+  events = EMPTY_EVENTS,
   now,
 }: {
   remote: RepoRemoteSnapshot;
   hostHealth?: HostHealth;
   snapshotGeneratedAt: string;
+  localBranch?: string | null;
+  events?: readonly RemoteEvent[];
   now: number;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -991,6 +907,18 @@ export function RemotePanel({
         </div>
       ) : null}
 
+      {remote.probe && (remote.probe.submodules?.length ?? 0) > 0 ? (
+        <RemoteSubmodulesSection
+          submodules={remote.probe.submodules ?? []}
+          checkedAt={remote.probe.checkedAt}
+          cached={probeCached}
+          failure={failure}
+          now={now}
+          copiedKey={copiedKey}
+          onCopy={handleCopy}
+        />
+      ) : null}
+
       {forge?.defaultBranchCi ? (
         <DefaultBranchCiSection
           ci={forge.defaultBranchCi}
@@ -1008,8 +936,18 @@ export function RemotePanel({
         <ForgeRequestsSection
           forge={forge}
           provider={remote.provider}
+          localBranch={localBranch}
           cached={forgeCached}
           failure={failure}
+          now={now}
+          copiedKey={copiedKey}
+          onCopy={handleCopy}
+        />
+      ) : null}
+
+      {events.length > 0 ? (
+        <RemoteEventsSection
+          events={events}
           now={now}
           copiedKey={copiedKey}
           onCopy={handleCopy}

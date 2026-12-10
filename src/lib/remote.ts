@@ -1,12 +1,18 @@
 import type {
   CiState,
+  EventSeverity,
   FetchStatus,
   ForgeProvider,
   HostHealth,
   HostStatus,
+  OpenMergeRequest,
   ProbeInfo,
+  RemoteEvent,
+  RemoteEventKind,
+  RemoteSnapshot,
   RepoRemoteSnapshot,
   ReviewState,
+  SubmoduleProbeInfo,
 } from "@/lib/contracts";
 import {
   formatActivityAge,
@@ -204,6 +210,51 @@ export function remoteSourceExact(
 }
 
 /**
+ * Reconciles whether an open MR/PR matches the repository's active local branch.
+ * Live local branch state from FSEvents takes precedence over the snapshot boolean
+ * so switching branches never leaves a stale `current` marker.
+ */
+export function isRequestCurrentBranch(
+  request: OpenMergeRequest,
+  localBranch?: string | null,
+): boolean {
+  const trimmed = localBranch?.trim();
+  if (trimmed && trimmed !== "HEAD") {
+    return request.sourceBranch === trimmed;
+  }
+  return Boolean(request.isCurrentBranch);
+}
+
+export function isRequestAgentBranch(request: OpenMergeRequest): boolean {
+  return (
+    Boolean(request.isAgentBranch) || request.sourceBranch.startsWith("agent/")
+  );
+}
+
+/**
+ * Stably surfaces the current branch's open request(s) first, then agent-branch
+ * requests, while preserving the companion's original ordering within each tier.
+ */
+export function sortOpenRequests(
+  requests: readonly OpenMergeRequest[],
+  localBranch?: string | null,
+): OpenMergeRequest[] {
+  const rank = (request: OpenMergeRequest): number => {
+    if (isRequestCurrentBranch(request, localBranch)) {
+      return 0;
+    }
+    if (isRequestAgentBranch(request)) {
+      return 1;
+    }
+    return 2;
+  };
+  return requests
+    .map((request, index) => ({ request, index, tier: rank(request) }))
+    .sort((left, right) => left.tier - right.tier || left.index - right.index)
+    .map((entry) => entry.request);
+}
+
+/**
  * Computes discrete, strictly factual Radar micro-signals for one repository from the optional
  * offline `remote-snapshot.json` cache. Returns an empty array when the repository is absent or
  * has no notable remote signal.
@@ -212,6 +263,7 @@ export function remoteRadarSignals(
   repo: RepoRemoteSnapshot | undefined,
   snapshotGeneratedAt: string | undefined,
   now: number,
+  localBranch?: string | null,
 ): RemoteRadarSignal[] {
   if (!repo) {
     return [];
@@ -237,11 +289,31 @@ export function remoteRadarSignals(
     const terms = requestTerminology(repo.provider);
     const timestamp = repo.forge?.syncedAt || snapshotGeneratedAt;
     const hostSuffix = repo.remoteHost ? ` on ${repo.remoteHost}` : "";
+    const conflictCount = openRequests.filter((req) => req.hasConflicts).length;
+    const unresolvedCount = openRequests.reduce(
+      (sum, req) => sum + Math.max(0, req.unresolvedDiscussions ?? 0),
+      0,
+    );
+    const currentCount = openRequests.filter((req) =>
+      isRequestCurrentBranch(req, localBranch),
+    ).length;
+    const details: string[] = [];
+    if (currentCount > 0) {
+      details.push("matches current branch");
+    }
+    if (conflictCount > 0) {
+      details.push(`${conflictCount} with conflicts`);
+    }
+    if (unresolvedCount > 0) {
+      details.push(pluralize(unresolvedCount, "unresolved discussion"));
+    }
+    const detailSuffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+    const needsAttention = conflictCount > 0 || unresolvedCount > 0;
     signals.push({
       kind: "requests",
       label: `${openRequests.length} ${terms.short}`,
-      hint: `${pluralize(openRequests.length, terms.singular, terms.plural)}${hostSuffix}. ${remoteSourceLabel(timestamp, now)}.`,
-      tone: "neutral",
+      hint: `${pluralize(openRequests.length, terms.singular, terms.plural)}${detailSuffix}${hostSuffix}. ${remoteSourceLabel(timestamp, now)}.`,
+      tone: needsAttention ? "warning" : "neutral",
     });
   }
 
@@ -276,12 +348,15 @@ export function remoteTabBadge(
       toneClass: "text-danger",
     };
   }
-  const openCount = repo.forge?.openRequests.length ?? 0;
-  if (openCount > 0) {
+  const openRequests = repo.forge?.openRequests ?? [];
+  if (openRequests.length > 0) {
     const terms = requestTerminology(repo.provider);
+    const needsAttention = openRequests.some(
+      (req) => req.hasConflicts || (req.unresolvedDiscussions ?? 0) > 0,
+    );
     return {
-      label: `${openCount} ${terms.short}`,
-      toneClass: "text-muted-foreground/80",
+      label: `${openRequests.length} ${terms.short}`,
+      toneClass: needsAttention ? "text-warning" : "text-muted-foreground/80",
     };
   }
   if (repo.probe?.drifted) {
@@ -290,7 +365,58 @@ export function remoteTabBadge(
       toneClass: repo.probe.upstreamGone ? "text-warning" : "text-info",
     };
   }
+  const driftedSubmodules = (repo.probe?.submodules ?? []).filter(
+    (sub) => sub.drifted,
+  ).length;
+  if (driftedSubmodules > 0) {
+    return {
+      label: "sub drift",
+      toneClass: "text-info",
+    };
+  }
   return null;
+}
+
+export function submoduleProbeStatusMeta(
+  submodule: SubmoduleProbeInfo,
+  cached: boolean,
+): RemoteStatusMeta {
+  if (submodule.error) {
+    return {
+      label: "probe error",
+      toneClass: "border-danger/40 bg-danger/10 text-danger",
+    };
+  }
+  if (cached) {
+    return {
+      label: submodule.drifted ? "remote drifted (cached)" : "in sync (cached)",
+      toneClass: CACHED_BADGE_TONE,
+    };
+  }
+  if (submodule.drifted) {
+    return {
+      label: "remote drifted",
+      toneClass: "border-info/35 bg-info/10 text-info",
+    };
+  }
+  return {
+    label: "in sync",
+    toneClass: "border-success/35 bg-success/10 text-success",
+  };
+}
+
+export function findRemoteSubmodule(
+  submodules: readonly SubmoduleProbeInfo[] | undefined,
+  path: string,
+): SubmoduleProbeInfo | undefined {
+  if (!submodules || submodules.length === 0) {
+    return undefined;
+  }
+  const normalized = path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return submodules.find(
+    (sub) =>
+      sub.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") === normalized,
+  );
 }
 
 export function ciStateMeta(status: CiState): RemoteStatusMeta {
@@ -427,5 +553,324 @@ export function hostStatusMeta(status: HostStatus): RemoteStatusMeta {
         label: "unknown",
         toneClass: "border-border/70 bg-muted/35 text-muted-foreground",
       };
+  }
+}
+
+export type RemoteEventsWindow = "1h" | "24h" | "7d" | "all";
+export type RemoteEventsSeverityFilter = "all" | "warning" | "critical";
+
+export const REMOTE_EVENTS_WINDOW_OPTIONS: readonly {
+  value: RemoteEventsWindow;
+  label: string;
+  ms: number | null;
+}[] = [
+  { value: "1h", label: "1h", ms: 60 * 60 * 1_000 },
+  { value: "24h", label: "24h", ms: 24 * 60 * 60 * 1_000 },
+  { value: "7d", label: "7d", ms: 7 * 24 * 60 * 60 * 1_000 },
+  { value: "all", label: "All", ms: null },
+];
+
+export const REMOTE_EVENTS_SEVERITY_OPTIONS: readonly {
+  value: RemoteEventsSeverityFilter;
+  label: string;
+}[] = [
+  { value: "all", label: "All" },
+  { value: "warning", label: "Warning+" },
+  { value: "critical", label: "Critical" },
+];
+
+function severityRank(severity: EventSeverity): number {
+  switch (severity) {
+    case "critical":
+      return 3;
+    case "warning":
+      return 2;
+    case "info":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+export function remoteEventWindowMs(window: RemoteEventsWindow): number | null {
+  return (
+    REMOTE_EVENTS_WINDOW_OPTIONS.find((opt) => opt.value === window)?.ms ?? null
+  );
+}
+
+export function filterRemoteEvents(
+  events: readonly RemoteEvent[],
+  options: {
+    repositoryIds?: ReadonlySet<string>;
+    window?: RemoteEventsWindow;
+    minSeverity?: RemoteEventsSeverityFilter;
+    now?: number;
+  } = {},
+): RemoteEvent[] {
+  const {
+    repositoryIds,
+    window = "all",
+    minSeverity = "all",
+    now = Date.now(),
+  } = options;
+  const maxAgeMs = remoteEventWindowMs(window);
+  const minRank =
+    minSeverity === "critical" ? 3 : minSeverity === "warning" ? 2 : 0;
+
+  return events.filter((event) => {
+    if (repositoryIds && !repositoryIds.has(event.repositoryId)) {
+      return false;
+    }
+    if (minRank > 0 && severityRank(event.severity) < minRank) {
+      return false;
+    }
+    if (maxAgeMs !== null) {
+      const detectedMs = Date.parse(event.detectedAt);
+      if (Number.isNaN(detectedMs)) {
+        return false;
+      }
+      const elapsed = now - detectedMs;
+      if (elapsed > maxAgeMs) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/**
+ * Returns true when an alert-level historical event has since been superseded by a newer recovery
+ * event or contradicted by a clean current `remote-snapshot.json` state, preventing stale red
+ * indicators in the TitleBar after the underlying issue has already been resolved.
+ */
+export function isRemoteEventResolved(
+  event: RemoteEvent,
+  newerEventsForRepo: readonly RemoteEvent[],
+  repoSnapshot: RepoRemoteSnapshot | undefined,
+): boolean {
+  switch (event.kind) {
+    case "ciFailed":
+      if (newerEventsForRepo.some((other) => other.kind === "ciRecovered")) {
+        return true;
+      }
+      return (
+        repoSnapshot?.forge?.defaultBranchCi !== undefined &&
+        repoSnapshot.forge.defaultBranchCi.status !== "failed"
+      );
+    case "driftDetected":
+      if (newerEventsForRepo.some((other) => other.kind === "driftResolved")) {
+        return true;
+      }
+      return repoSnapshot?.probe !== undefined && !repoSnapshot.probe.drifted;
+    case "upstreamGone":
+      return (
+        repoSnapshot?.probe !== undefined && !repoSnapshot.probe.upstreamGone
+      );
+    case "submoduleDrifted": {
+      const subPath = event.details?.submodulePath;
+      if (!subPath || !repoSnapshot?.probe?.submodules) {
+        return false;
+      }
+      const current = findRemoteSubmodule(
+        repoSnapshot.probe.submodules,
+        subPath,
+      );
+      return current !== undefined && !current.drifted;
+    }
+    case "mergeRequestConflicts": {
+      const num = event.details?.number;
+      if (num === undefined) {
+        return false;
+      }
+      if (
+        newerEventsForRepo.some(
+          (other) =>
+            other.kind === "mergeRequestClosed" &&
+            other.details?.number === num,
+        )
+      ) {
+        return true;
+      }
+      if (!repoSnapshot?.forge) {
+        return false;
+      }
+      const open = repoSnapshot.forge.openRequests.find(
+        (mr) => mr.number === num,
+      );
+      return open === undefined || !open.hasConflicts;
+    }
+    case "mergeRequestUnresolvedIncreased": {
+      const num = event.details?.number;
+      if (num === undefined) {
+        return false;
+      }
+      if (
+        newerEventsForRepo.some(
+          (other) =>
+            other.kind === "mergeRequestClosed" &&
+            other.details?.number === num,
+        )
+      ) {
+        return true;
+      }
+      if (!repoSnapshot?.forge) {
+        return false;
+      }
+      const open = repoSnapshot.forge.openRequests.find(
+        (mr) => mr.number === num,
+      );
+      return open === undefined || (open.unresolvedDiscussions ?? 0) === 0;
+    }
+    default:
+      return false;
+  }
+}
+
+export type ActiveRemoteEventsSummary = {
+  totalScoped: number;
+  recentCount: number;
+  activeCritical: number;
+  activeWarning: number;
+  highestActiveSeverity: "critical" | "warning" | "none";
+};
+
+/**
+ * Summarizes scoped transition events for the subtle TitleBar indicator.
+ * `remote-events.json` is newest-first; only unresolved recent warnings/criticals
+ * elevate the indicator tone.
+ */
+export function activeRemoteEventsSummary(
+  events: readonly RemoteEvent[],
+  options: {
+    repositoryIds?: ReadonlySet<string>;
+    window: RemoteEventsWindow;
+    snapshot: RemoteSnapshot | null;
+    now: number;
+  },
+): ActiveRemoteEventsSummary {
+  const scoped = filterRemoteEvents(events, {
+    repositoryIds: options.repositoryIds,
+    window: "all",
+    now: options.now,
+  });
+  const recent = filterRemoteEvents(scoped, {
+    window: options.window,
+    now: options.now,
+  });
+
+  // Track newer events seen per repository while iterating newest-first.
+  const seenByRepo = new Map<string, RemoteEvent[]>();
+  const recentIds = new Set(recent.map((event) => event.id));
+  let activeCritical = 0;
+  let activeWarning = 0;
+
+  for (const event of scoped) {
+    const newer = seenByRepo.get(event.repositoryId) ?? [];
+    if (
+      recentIds.has(event.id) &&
+      (event.severity === "critical" || event.severity === "warning")
+    ) {
+      const repoSnap = options.snapshot?.repositories[event.repositoryId];
+      if (!isRemoteEventResolved(event, newer, repoSnap)) {
+        if (event.severity === "critical") {
+          activeCritical += 1;
+        } else {
+          activeWarning += 1;
+        }
+      }
+    }
+    newer.push(event);
+    seenByRepo.set(event.repositoryId, newer);
+  }
+
+  return {
+    totalScoped: scoped.length,
+    recentCount: recent.length,
+    activeCritical,
+    activeWarning,
+    highestActiveSeverity:
+      activeCritical > 0
+        ? "critical"
+        : activeWarning > 0
+          ? "warning"
+          : "none",
+  };
+}
+
+export function remoteEventKindMeta(kind: RemoteEventKind): RemoteStatusMeta {
+  switch (kind) {
+    case "ciFailed":
+      return {
+        label: "CI failed",
+        toneClass: "border-danger/40 bg-danger/10 text-danger",
+      };
+    case "ciRecovered":
+      return {
+        label: "CI recovered",
+        toneClass: "border-success/35 bg-success/10 text-success",
+      };
+    case "driftDetected":
+      return {
+        label: "drift",
+        toneClass: "border-warning/40 bg-warning/10 text-warning",
+      };
+    case "driftResolved":
+      return {
+        label: "drift resolved",
+        toneClass: "border-success/35 bg-success/10 text-success",
+      };
+    case "upstreamGone":
+      return {
+        label: "upstream gone",
+        toneClass: "border-warning/40 bg-warning/10 text-warning",
+      };
+    case "submoduleDrifted":
+      return {
+        label: "sub drift",
+        toneClass: "border-info/35 bg-info/10 text-info",
+      };
+    case "mergeRequestOpened":
+      return {
+        label: "MR opened",
+        toneClass: "border-info/35 bg-info/10 text-info",
+      };
+    case "mergeRequestClosed":
+      return {
+        label: "MR closed",
+        toneClass: "border-border/70 bg-muted/40 text-muted-foreground",
+      };
+    case "mergeRequestConflicts":
+      return {
+        label: "MR conflicts",
+        toneClass: "border-danger/40 bg-danger/10 text-danger",
+      };
+    case "mergeRequestUnresolvedIncreased":
+      return {
+        label: "discussions",
+        toneClass: "border-warning/40 bg-warning/10 text-warning",
+      };
+    case "releasePublished":
+      return {
+        label: "release",
+        toneClass: "border-info/35 bg-info/10 text-info",
+      };
+    default:
+      return {
+        label: "transition",
+        toneClass: "border-border/70 bg-muted/40 text-muted-foreground",
+      };
+  }
+}
+
+export function remoteEventSeverityDotClass(severity: EventSeverity): string {
+  switch (severity) {
+    case "critical":
+      return "bg-danger";
+    case "warning":
+      return "bg-warning";
+    case "info":
+      return "bg-info";
+    default:
+      return "bg-muted-foreground/50";
   }
 }

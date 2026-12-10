@@ -83,12 +83,17 @@ import type {
   DiffResult,
   HostHealth,
   InspectorTab,
+  RemoteEvent,
   RepoGroup,
   RepoRemoteSnapshot,
   RepositoryDetail,
   RepositorySummary,
 } from "@/lib/contracts";
-import { remoteTabBadge } from "@/lib/remote";
+import {
+  findRemoteSubmodule,
+  remoteSourceLabel,
+  remoteTabBadge,
+} from "@/lib/remote";
 import { summarizeDiffFiles, type DiffView } from "@/lib/diff";
 import {
   filesForMode,
@@ -225,6 +230,7 @@ export function RepositoryView({
   remoteRepo,
   remoteHostHealth,
   remoteGeneratedAt,
+  remoteEvents = [],
   pinned,
   pinDisabled = false,
   groups = [],
@@ -237,6 +243,7 @@ export function RepositoryView({
   onFocusAgentSession,
   onSelectRepository,
   forcedTab = null,
+  preferredTab = null,
 }: {
   root?: string | null;
   detail: RepositoryDetail;
@@ -267,6 +274,7 @@ export function RepositoryView({
   remoteRepo?: RepoRemoteSnapshot;
   remoteHostHealth?: HostHealth;
   remoteGeneratedAt?: string;
+  remoteEvents?: readonly RemoteEvent[];
   pinned: boolean;
   pinDisabled?: boolean;
   groups?: readonly RepoGroup[];
@@ -282,6 +290,7 @@ export function RepositoryView({
   onFocusAgentSession: (blockId: number) => void;
   onSelectRepository?: (id: string) => void;
   forcedTab?: { repoId: string; tab: InspectorTab; filePath?: string | null } | null;
+  preferredTab?: { repoId: string; tab: InspectorTab; token: number } | null;
 }) {
   const now = useNow();
   const repository = detail.repository;
@@ -304,21 +313,32 @@ export function RepositoryView({
   const [tabSelection, setTabSelection] = useState<{
     repoId: string;
     tab: InspectorTab;
+    preferredToken?: number;
   } | null>(null);
   const defaultTab: InspectorTab =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
       ? "commits"
       : "files";
-  const requestedTab: InspectorTab =
-    tabSelection?.repoId === repository.id
-      ? tabSelection.tab
+  const preferredMatches =
+    preferredTab !== null && preferredTab.repoId === repository.id;
+  const userSelectionMatches =
+    tabSelection?.repoId === repository.id &&
+    (!preferredMatches || tabSelection.preferredToken === preferredTab.token);
+  const requestedTab: InspectorTab = userSelectionMatches
+    ? tabSelection.tab
+    : preferredMatches
+      ? preferredTab.tab
       : forcedTab?.repoId === repository.id
         ? forcedTab.tab
         : defaultTab;
   const inspectorTab: InspectorTab =
     requestedTab === "remote" && !remoteRepo ? defaultTab : requestedTab;
   const setInspectorTab = (tab: InspectorTab) => {
-    setTabSelection({ repoId: repository.id, tab });
+    setTabSelection({
+      repoId: repository.id,
+      tab,
+      preferredToken: preferredMatches ? preferredTab.token : undefined,
+    });
   };
   const remoteBadge = remoteRepo ? remoteTabBadge(remoteRepo) : null;
   const localBranches = detail.branches ?? [];
@@ -1043,6 +1063,14 @@ export function RepositoryView({
               {submodules.map((submodule) => {
                 const expectedShort = submodule.expectedCommit?.slice(0, 7) ?? null;
                 const checkedShort = submodule.checkedOutCommit?.slice(0, 7) ?? null;
+                const remoteSub = findRemoteSubmodule(
+                  remoteRepo?.probe?.submodules,
+                  submodule.path,
+                );
+                const remoteSubAttention =
+                  remoteSub && (remoteSub.drifted || Boolean(remoteSub.error))
+                    ? remoteSub
+                    : null;
                 const stateTone =
                   submodule.state === "dirty"
                     ? "border-warning/40 bg-warning/10 text-warning"
@@ -1100,6 +1128,40 @@ export function RepositoryView({
                     >
                       {submodule.state}
                     </Badge>
+                    {remoteSubAttention && remoteRepo ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => setInspectorTab("remote")}
+                            className={cn(
+                              "inline-flex h-4 shrink-0 items-center rounded border px-1 font-mono text-[9px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
+                              remoteSubAttention.error
+                                ? "border-danger/40 bg-danger/10 text-danger hover:bg-danger/15"
+                                : "border-info/35 bg-info/10 text-info hover:bg-info/15",
+                            )}
+                          >
+                            {remoteSubAttention.error
+                              ? "probe error"
+                              : "remote drifted"}
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="bottom"
+                          className="max-w-80 text-[11px] leading-relaxed"
+                        >
+                          {remoteSubAttention.error
+                            ? `Remote submodule probe error: ${remoteSubAttention.error}`
+                            : `Remote ${remoteSubAttention.targetBranch ?? "HEAD"} (${remoteSubAttention.remoteSha?.slice(0, 7) ?? "—"}) differs from pinned ${remoteSubAttention.pinnedSha?.slice(0, 7) ?? "—"}`}
+                          {" · "}
+                          {remoteSourceLabel(
+                            remoteRepo.probe?.checkedAt ?? remoteGeneratedAt,
+                            now,
+                          )}
+                          . Click to open Remote tab.
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : null}
                     {submodule.behindLinkedHead ? (
                       <Badge
                         variant="outline"
@@ -1198,6 +1260,8 @@ export function RepositoryView({
           remote={remoteRepo}
           hostHealth={remoteHostHealth}
           snapshotGeneratedAt={remoteGeneratedAt ?? ""}
+          localBranch={repository.branch}
+          events={remoteEvents}
           now={now}
         />
       ) : (

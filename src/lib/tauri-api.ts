@@ -12,6 +12,7 @@ import type {
   FilePreview,
   InstalledEditor,
   LaunchPlaybookRequest,
+  RemoteEventsLog,
   RemoteSnapshot,
   RepositoryDetail,
   RepositoryUpdateEvent,
@@ -134,6 +135,11 @@ export function getRemoteSnapshot(): Promise<RemoteSnapshot | null> {
   return call<RemoteSnapshot | null>("get_remote_snapshot");
 }
 
+/** Optional bounded offline companion transition log (`remote-events.json`), or null when unavailable. */
+export function getRemoteEvents(): Promise<RemoteEventsLog | null> {
+  return call<RemoteEventsLog | null>("get_remote_events");
+}
+
 export function focusAgentSession(blockId: number): Promise<void> {
   return call<void>("focus_agent_session", { blockId });
 }
@@ -196,6 +202,7 @@ export type ObservatoryEventHandlers = {
   onSelectRepository: (event: SelectRepositoryEvent) => void;
   onAgentsUpdated: (agents: ActiveAgents) => void;
   onRemoteSnapshotUpdated: (snapshot: RemoteSnapshot | null) => void;
+  onRemoteEventsUpdated: (events: RemoteEventsLog | null) => void;
 };
 
 /**
@@ -236,6 +243,10 @@ export async function subscribeObservatory(
       register(
         "observatory:remote-snapshot-updated",
         handlers.onRemoteSnapshotUpdated,
+      ),
+      register(
+        "observatory:remote-events-updated",
+        handlers.onRemoteEventsUpdated,
       ),
     ]);
   } catch (error) {

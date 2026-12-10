@@ -5,6 +5,7 @@ import {
   FolderOpenIcon,
   LayersIcon,
   PlusIcon,
+  RadioIcon,
   RefreshCwIcon,
   SearchIcon,
   Settings2Icon,
@@ -32,6 +33,8 @@ import {
 import type { LiveStatus } from "@/hooks/use-observatory";
 import type { RepoGroup, WatcherStatus } from "@/lib/contracts";
 import { abbreviateRoot, formatShortcut, IS_MACOS } from "@/lib/platform";
+import type { ActiveRemoteEventsSummary } from "@/lib/remote";
+import { pluralize } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export interface TitleBarProps {
@@ -48,6 +51,7 @@ export interface TitleBarProps {
   selectedId: string | null;
   cursorId: string | null;
   searchRef: RefObject<HTMLInputElement | null>;
+  remoteEventsSummary?: ActiveRemoteEventsSummary | null;
   onSelectRecentRoot: (nextRoot: string) => void;
   onSelectGroup: (id: string | null) => void;
   onOpenGroupManager: (groupId?: string | null) => void;
@@ -56,6 +60,7 @@ export interface TitleBarProps {
   onQueryChange: (value: string) => void;
   onSelectRepository: (id: string) => void;
   onOpenPalette: (targetId?: string | null, trigger?: HTMLElement | null) => void;
+  onOpenRemoteChanges?: () => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
 }
@@ -74,6 +79,7 @@ export function TitleBar({
   selectedId,
   cursorId,
   searchRef,
+  remoteEventsSummary = null,
   onSelectRecentRoot,
   onSelectGroup,
   onOpenGroupManager,
@@ -82,6 +88,7 @@ export function TitleBar({
   onQueryChange,
   onSelectRepository,
   onOpenPalette,
+  onOpenRemoteChanges,
   onRefresh,
   onOpenSettings,
 }: TitleBarProps) {
@@ -300,6 +307,66 @@ export function TitleBar({
             /
           </kbd>
         </div>
+
+        {remoteEventsSummary &&
+        remoteEventsSummary.totalScoped > 0 &&
+        onOpenRemoteChanges ? (() => {
+          const displayCount =
+            remoteEventsSummary.recentCount > 0
+              ? remoteEventsSummary.recentCount
+              : remoteEventsSummary.totalScoped;
+          const activeSeverity = remoteEventsSummary.highestActiveSeverity;
+          const details: string[] = [];
+          if (remoteEventsSummary.activeCritical > 0) {
+            details.push(
+              `${remoteEventsSummary.activeCritical} active critical`,
+            );
+          }
+          if (remoteEventsSummary.activeWarning > 0) {
+            details.push(`${remoteEventsSummary.activeWarning} active warning`);
+          }
+          const detailSuffix =
+            details.length > 0 ? ` · ${details.join(", ")}` : "";
+          const hint = `${pluralize(remoteEventsSummary.recentCount, "recent remote transition")} (${remoteEventsSummary.totalScoped} in log)${detailSuffix}`;
+          return (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={hint}
+                  onClick={onOpenRemoteChanges}
+                  className={cn(
+                    "h-7 gap-1 px-1.5 font-mono text-[10.5px] tabular",
+                    activeSeverity === "critical"
+                      ? "text-danger hover:text-danger"
+                      : activeSeverity === "warning"
+                        ? "text-warning hover:text-warning"
+                        : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {activeSeverity !== "none" ? (
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        activeSeverity === "critical"
+                          ? "bg-danger"
+                          : "bg-warning",
+                      )}
+                    />
+                  ) : null}
+                  <RadioIcon aria-hidden className="size-3" />
+                  <span>{displayCount}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="text-[11px]">
+                {hint}
+              </TooltipContent>
+            </Tooltip>
+          );
+        })() : null}
 
         <Tooltip>
           <TooltipTrigger asChild>

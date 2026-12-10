@@ -52,6 +52,14 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Six read-only tools (`observatory_overview`, `observatory_alignment_report`, `observatory_repo_detail`, `observatory_repo_diff`, `observatory_active_agents`, and `observatory_list_groups`) with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.9.3
+
+- **Remote companion v0.2/v0.3 offline UI integration** — extended the strictly read-only, offline `schemaVersion: 1` companion integration with:
+  - Open MR/PR `current` / `agent` branch badges reconciled against live FSEvents branch state, stable priority ordering, and Radar/tab warning tones for merge conflicts and unresolved discussions without adding new Radar pills;
+  - Remote `.gitmodules` submodule visibility (`probe.submodules[]`) in a dedicated conditional **Submodules** section inside the **Remote** tab, a clickable `remote drifted` bridge badge in the local **Submodules** panel, and blended `N sub · remote` Radar pill enrichment;
+  - Bounded read-only `remote-events.json` loader (`1 MiB` / `200` events cap, forward-compatible `#[serde(other)] Unknown` variants, sanitized URLs) sharing the single non-recursive AppData watcher, surfaced in a per-repository **Recent Transitions** section and a filterable workspace/group-scoped **Remote Transitions** dialog (`TitleBar` + `⌘K`) with resolved-event suppression.
+- **Isolated demo launch mode & refreshed gallery (PR #39 + v0.9.3 presets)** — opt-in `REPO_OBSERVATORY_DEMO_*` isolated launch presets (including `inspector-remote-dark` and `remote-changes-dark`) plus an offline fixture seeder (`scripts/seed-demo-remote.mjs`) and refreshed README screenshots.
+
 ## Shipped in v0.9.2
 
 - **Upgrade-safe per-record `fingerprintVersion` re-anchoring (PR #37)** — versioned `activity_fingerprint` per repository record (`FINGERPRINT_VERSION = 2`, defaulting legacy v0.9.x entries to `1` without touching `STORE_VERSION`) so formula changes re-anchor silently across single- and multi-root workspaces without rewriting `lastChangedAt` or causing one-time false `Active` spikes on upgrade.

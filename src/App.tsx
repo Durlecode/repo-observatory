@@ -11,6 +11,7 @@ import {
 import { CommandPalette } from "@/components/command-palette";
 import { FilterRail } from "@/components/filter-rail";
 import { GroupManagerDialog } from "@/components/group-manager-dialog";
+import { RemoteChangesDialog } from "@/components/remote-changes-dialog";
 import { RepoRadarList } from "@/components/repo-radar-list";
 import { RepositoryView } from "@/components/repository-view";
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -37,9 +38,11 @@ import {
 import type {
   ActiveAgentSession,
   EditorPreference,
+  InspectorTab,
   InstalledEditor,
   NonGitFolder,
   PlaybookTarget,
+  RemoteEvent,
   RepoGroup,
   RepositorySummary,
   UnversionedAgentSession,
@@ -50,6 +53,7 @@ import {
   toggleRepoInGroup,
 } from "@/lib/groups";
 import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
+import { activeRemoteEventsSummary, filterRemoteEvents } from "@/lib/remote";
 import { useDemoLaunch } from "@/hooks/use-demo-launch";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
@@ -63,6 +67,7 @@ const EMPTY_PINNED_REPOS: readonly string[] = [];
 const EMPTY_REPO_GROUPS: readonly RepoGroup[] = [];
 const EMPTY_SESSIONS: readonly ActiveAgentSession[] = [];
 const EMPTY_UNVERSIONED_SESSIONS: readonly UnversionedAgentSession[] = [];
+const EMPTY_REMOTE_EVENTS: readonly RemoteEvent[] = [];
 const MAX_PINNED_REPOS = 100;
 
 function resolveEditorLabel(
@@ -159,6 +164,13 @@ export function App() {
   >(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTargetId, setPaletteTargetId] = useState<string | null>(null);
+  const [remoteChangesOpen, setRemoteChangesOpen] = useState(false);
+  const [preferredTab, setPreferredTab] = useState<{
+    repoId: string;
+    tab: InspectorTab;
+    token: number;
+  } | null>(null);
+  const preferredTabSeqRef = useRef(0);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [cursorFocusToken, setCursorFocusToken] = useState(0);
   const [pinBusy, setPinBusy] = useState(false);
@@ -227,6 +239,43 @@ export function App() {
   const scopedRepositories = resolvedActiveGroup
     ? resolvedActiveGroup.matched
     : repositories;
+
+  const scopedRepositoryIds = useMemo(
+    () => new Set(scopedRepositories.map((repository) => repository.id)),
+    [scopedRepositories],
+  );
+
+  const scopedRemoteEvents = useMemo(() => {
+    const rawEvents = observatory.remoteEvents?.events;
+    if (!rawEvents || rawEvents.length === 0) {
+      return EMPTY_REMOTE_EVENTS;
+    }
+    return filterRemoteEvents(rawEvents, {
+      repositoryIds: scopedRepositoryIds,
+      window: "all",
+      now,
+    });
+  }, [now, observatory.remoteEvents?.events, scopedRepositoryIds]);
+
+  const remoteEventsSummary = useMemo(() => {
+    if (scopedRemoteEvents.length === 0) {
+      return null;
+    }
+    return activeRemoteEventsSummary(scopedRemoteEvents, {
+      window: threshold,
+      snapshot: observatory.remoteSnapshot,
+      now,
+    });
+  }, [now, observatory.remoteSnapshot, scopedRemoteEvents, threshold]);
+
+  const selectedRepoRemoteEvents = useMemo(() => {
+    const detailId = observatory.detail?.repository.id;
+    const rawEvents = observatory.remoteEvents?.events;
+    if (!detailId || !rawEvents || rawEvents.length === 0) {
+      return EMPTY_REMOTE_EVENTS;
+    }
+    return rawEvents.filter((event) => event.repositoryId === detailId);
+  }, [observatory.detail?.repository.id, observatory.remoteEvents?.events]);
 
   const activeGroupContext = useMemo<ActiveGroupPlaybookContext | null>(() => {
     if (!activeGroup || !resolvedActiveGroup) {
@@ -448,10 +497,29 @@ export function App() {
   const handleSelect = useCallback(
     (id: string) => {
       setCursorId(id);
+      setPreferredTab(null);
       selectRepository(id);
     },
     [selectRepository],
   );
+
+  const handleOpenRepositoryRemote = useCallback(
+    (id: string) => {
+      preferredTabSeqRef.current += 1;
+      setPreferredTab({
+        repoId: id,
+        tab: "remote",
+        token: preferredTabSeqRef.current,
+      });
+      setCursorId(id);
+      selectRepository(id);
+    },
+    [selectRepository],
+  );
+
+  const handleOpenRemoteChanges = useCallback(() => {
+    setRemoteChangesOpen(true);
+  }, []);
 
   const handleCursorChange = useCallback((id: string) => {
     setCursorId(id);
@@ -643,6 +711,9 @@ export function App() {
     branchLoading: observatory.branchLoading,
     paletteOpen,
     settingsOpen,
+    remoteChangesOpen,
+    remoteSnapshotReady: observatory.remoteSnapshot !== null,
+    remoteEventsReady: observatory.remoteEvents !== null,
     updateSettings,
     setRadarFilter,
     setActiveGroupId,
@@ -651,10 +722,11 @@ export function App() {
     selectFile: observatory.selectFile,
     openPalette,
     setSettingsOpen,
+    setRemoteChangesOpen,
   });
 
   useRadarShortcuts({
-    settingsOpen: settingsOpen || groupManagerOpen,
+    settingsOpen: settingsOpen || groupManagerOpen || remoteChangesOpen,
     paletteOpen,
     selectedId: observatory.selectedId,
     cursorId,
@@ -688,6 +760,7 @@ export function App() {
           selectedId={observatory.selectedId}
           cursorId={cursorId}
           searchRef={searchRef}
+          remoteEventsSummary={remoteEventsSummary}
           onSelectRecentRoot={handleSelectRecentRoot}
           onSelectGroup={handleSelectGroup}
           onOpenGroupManager={handleOpenGroupManager}
@@ -696,6 +769,7 @@ export function App() {
           onQueryChange={handleQueryChange}
           onSelectRepository={handleSelect}
           onOpenPalette={openPalette}
+          onOpenRemoteChanges={handleOpenRemoteChanges}
           onRefresh={handleRefresh}
           onOpenSettings={handleOpenSettings}
         />
@@ -892,6 +966,7 @@ export function App() {
                     : undefined;
                 })()}
                 remoteGeneratedAt={observatory.remoteSnapshot?.generatedAt}
+                remoteEvents={selectedRepoRemoteEvents}
                 pinned={pinnedRepos.includes(observatory.detail.repository.id)}
                 pinDisabled={pinBusy || observatory.settingsBusy}
                 groups={rootGroups}
@@ -904,6 +979,7 @@ export function App() {
                 onFocusAgentSession={handleFocusAgentSession}
                 onSelectRepository={handleSelect}
                 forcedTab={demoForcedTab}
+                preferredTab={preferredTab}
               />
             ) : observatory.detailLoading ? (
               <DetailLoading />
@@ -1051,9 +1127,11 @@ export function App() {
           pinnedRepos={pinnedRepos}
           agents={observatory.agents}
           agentsError={observatory.agentsError}
+          remoteEventsCount={scopedRemoteEvents.length}
           onSelectRepository={handleSelect}
           onSelectGroup={handleSelectGroup}
           onOpenGroupManager={handleOpenGroupManager}
+          onOpenRemoteChanges={handleOpenRemoteChanges}
           onTogglePin={handleTogglePin}
           onOpenFinder={handleOpenFinder}
           onOpenTerminal={handleOpenTerminal}
@@ -1062,6 +1140,18 @@ export function App() {
           playbookTarget={playbookTarget}
           onLaunchPlaybook={launchPlaybook}
           onCloseAutoFocus={handlePaletteCloseAutoFocus}
+        />
+
+        <RemoteChangesDialog
+          open={remoteChangesOpen}
+          onOpenChange={setRemoteChangesOpen}
+          events={scopedRemoteEvents}
+          updatedAt={observatory.remoteEvents?.updatedAt ?? null}
+          remoteSnapshot={observatory.remoteSnapshot}
+          activeGroupName={activeGroup?.name ?? null}
+          defaultWindow={threshold}
+          now={now}
+          onOpenRepositoryRemote={handleOpenRepositoryRemote}
         />
       </div>
     </TooltipProvider>

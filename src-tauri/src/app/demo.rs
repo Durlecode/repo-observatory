@@ -32,6 +32,7 @@ const DEMO_ENV_KEYS: &[&str] = &[
     "REPO_OBSERVATORY_DEMO_FILE",
     "REPO_OBSERVATORY_DEMO_PALETTE",
     "REPO_OBSERVATORY_DEMO_SETTINGS",
+    "REPO_OBSERVATORY_DEMO_REMOTE_CHANGES",
     "REPO_OBSERVATORY_DEMO_READY_FILE",
 ];
 
@@ -62,6 +63,7 @@ pub struct DemoLaunchConfig {
     pub file_path: Option<String>,
     pub open_palette: bool,
     pub open_settings: bool,
+    pub open_remote_changes: bool,
     pub ready_file: Option<PathBuf>,
 }
 
@@ -80,6 +82,7 @@ pub struct DemoLaunchView {
     pub file_path: Option<String>,
     pub open_palette: bool,
     pub open_settings: bool,
+    pub open_remote_changes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +96,8 @@ pub struct DemoReadyPayload {
     pub active_tab: Option<String>,
     pub palette_open: bool,
     pub settings_open: bool,
+    #[serde(default)]
+    pub remote_changes_open: bool,
 }
 
 impl Default for DemoLaunchConfig {
@@ -116,6 +121,7 @@ impl Default for DemoLaunchConfig {
             file_path: None,
             open_palette: false,
             open_settings: false,
+            open_remote_changes: false,
             ready_file: None,
         }
     }
@@ -239,6 +245,11 @@ impl DemoLaunchConfig {
             config.open_settings = parse_bool(&raw_settings, "REPO_OBSERVATORY_DEMO_SETTINGS")?;
         }
 
+        if let Some(raw_remote_changes) = get("REPO_OBSERVATORY_DEMO_REMOTE_CHANGES") {
+            config.open_remote_changes =
+                parse_bool(&raw_remote_changes, "REPO_OBSERVATORY_DEMO_REMOTE_CHANGES")?;
+        }
+
         if let Some(raw_ready) = get("REPO_OBSERVATORY_DEMO_READY_FILE") {
             config.ready_file = Some(validate_ready_file_path(&raw_ready)?);
         }
@@ -292,9 +303,22 @@ impl DemoLaunchConfig {
                 self.tab = Some("tree".into());
                 self.file_path = Some("health.ts".into());
             }
+            "inspector-remote-dark" => {
+                self.theme = Some(Theme::Dark);
+                self.pin_repos = vec!["aurora-api".into()];
+                self.repo = Some("aurora-api".into());
+                self.tab = Some("remote".into());
+            }
+            "remote-changes-dark" => {
+                self.theme = Some(Theme::Dark);
+                self.radar_sort = Some(RadarSort::Recent);
+                self.activity_threshold = Some(ActivityThreshold::OneDay);
+                self.pin_repos = vec!["aurora-api".into()];
+                self.open_remote_changes = true;
+            }
             _ => {
                 return Err(format!(
-                    "Unknown demo preset '{preset}'. Expected one of: hero-radar-dark, radar-group-dark, command-palette-dark, inspector-diff-light, inspector-submodules-branches-light, inspector-tree-dark"
+                    "Unknown demo preset '{preset}'. Expected one of: hero-radar-dark, radar-group-dark, command-palette-dark, inspector-diff-light, inspector-submodules-branches-light, inspector-tree-dark, inspector-remote-dark, remote-changes-dark"
                 ));
             }
         }
@@ -361,6 +385,7 @@ impl DemoLaunchConfig {
             file_path: self.file_path.clone(),
             open_palette: self.open_palette,
             open_settings: self.open_settings,
+            open_remote_changes: self.open_remote_changes,
         }
     }
 
@@ -660,6 +685,7 @@ mod tests {
             active_tab: None,
             palette_open: false,
             settings_open: false,
+            remote_changes_open: false,
         };
         config
             .write_ready_signal(&payload)
@@ -668,5 +694,27 @@ mod tests {
         let raw = fs::read_to_string(&target).expect("read ready signal");
         let decoded: DemoReadyPayload = serde_json::from_str(&raw).expect("decode json");
         assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn loads_remote_demo_presets() {
+        let inspector = DemoLaunchConfig::from_lookup(lookup_from(&[(
+            "REPO_OBSERVATORY_DEMO_PRESET",
+            "inspector-remote-dark",
+        )]))
+        .expect("parse inspector-remote-dark")
+        .expect("demo config present");
+        assert_eq!(inspector.repo.as_deref(), Some("aurora-api"));
+        assert_eq!(inspector.tab.as_deref(), Some("remote"));
+        assert!(!inspector.open_remote_changes);
+
+        let changes = DemoLaunchConfig::from_lookup(lookup_from(&[(
+            "REPO_OBSERVATORY_DEMO_PRESET",
+            "remote-changes-dark",
+        )]))
+        .expect("parse remote-changes-dark")
+        .expect("demo config present");
+        assert!(changes.open_remote_changes);
+        assert_eq!(changes.repo, None);
     }
 }

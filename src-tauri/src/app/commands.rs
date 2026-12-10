@@ -13,6 +13,7 @@ use crate::error::AppError;
 use crate::groups;
 use crate::harness::{ActiveAgents, HarnessKind, PlaybookId};
 use crate::metadata;
+use crate::remote_events::RemoteEventsLog;
 use crate::remote_snapshot::RemoteSnapshot;
 use crate::settings;
 use crate::tree::{self, DirectoryListing, FilePreview};
@@ -200,7 +201,7 @@ impl<R: Runtime> AppState<R> {
                 };
                 let decorated = self.decorate_snapshot(&snapshot, &base);
                 self.publish_workspace(decorated).await;
-                let _ = self.sync_remote_snapshot().await;
+                self.sync_remote_cache().await;
             }
             Some(None) => {
                 let snapshot = {
@@ -532,6 +533,14 @@ pub async fn get_remote_snapshot(
 ) -> Result<Option<RemoteSnapshot>, AppError> {
     let state = Arc::clone(state.inner());
     Ok(state.sync_remote_snapshot().await)
+}
+
+#[tauri::command]
+pub async fn get_remote_events(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<RemoteEventsLog>, AppError> {
+    let state = Arc::clone(state.inner());
+    Ok(state.sync_remote_events().await)
 }
 
 #[tauri::command]

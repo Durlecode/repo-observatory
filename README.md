@@ -42,7 +42,7 @@
 
 Repo Observatory never makes network calls, never runs `git fetch`, and never invokes external remote binaries. If you also want live remote drift, MR/PR status, or CI visibility without compromising that offline boundary, you have two decoupled paths:
 
-1. **Use the official companion — [repo-observatory-remote](https://github.com/Durlecode/repo-observatory-remote):** a separate, MIT-licensed Rust CLI & MCP stdio server (macOS, Windows, Linux) that performs zero-write `git ls-remote` drift probes, opt-in targeted `fetch --drifted`, and read-only GitLab/GitHub forge sync (open MR/PRs, review state, conflicts, default-branch CI + failed jobs, latest remote commits, and latest release). It writes an atomic local `remote-snapshot.json` (`schemaVersion: 1`, mode `0600`) inside Repo Observatory's application data folder. Repo Observatory watches that local file completely offline — surfacing discrete Radar badges (`drift`, MR/PR count, `CI ✕`) and an inspector **Remote** tab (including explicit `cached` badges when an active auth or host error supersedes older data):
+1. **Use the official companion — [repo-observatory-remote](https://github.com/Durlecode/repo-observatory-remote):** a separate, MIT-licensed Rust CLI & MCP stdio server (macOS, Windows, Linux) that performs zero-write `git ls-remote` drift probes (including `.gitmodules` remote submodule tracking), opt-in targeted `fetch --drifted`, and read-only GitLab/GitHub forge sync (open MR/PRs with `current` / `agent` branch flags, review state, conflicts, unresolved discussions, default-branch CI + failed jobs, latest remote commits, and latest release). It atomically writes local `remote-snapshot.json` and bounded `remote-events.json` transition logs (`schemaVersion: 1`, mode `0600`) inside Repo Observatory's application data folder. Repo Observatory watches those two local files completely offline — surfacing discrete Radar badges (`drift`, `sub · remote`, MR/PR count, `CI ✕`), an inspector **Remote** tab (including remote submodule drift, per-repo recent transitions, and explicit `cached` badges when an active auth or host error supersedes older data), and a filterable **Remote Transitions** dialog from the title bar and `⌘K` palette:
 
    ```bash
    # macOS (Homebrew)
@@ -52,9 +52,13 @@ Repo Observatory never makes network calls, never runs `git fetch`, and never in
    scoop install durlecode/repo-observatory-remote
    ```
 
+| Remote inspector, submodules & MR/PR threads (Dark mode) | Offline Remote Transitions journal (Dark mode) |
+| --- | --- |
+| ![Remote inspector showing remote submodule drift, default-branch CI, and open merge requests with current/agent branch and unresolved thread badges](docs/assets/inspector-remote-dark.png) | ![Offline Remote Transitions dialog filtering severity and time windows with resolved-event dimming](docs/assets/remote-changes-dark.png) |
+
 2. **Bring your own fetch workflow:** keep using manual `git fetch`, IDE auto-fetch, a cron/LaunchAgent, or your own scripts. Repo Observatory's native file watcher automatically picks up updated local tracking refs and `FETCH_HEAD` on disk (while ignoring stat-cache-only `.git/index` refreshes from external `git status` calls so clean repositories stay quiet in **Active**).
 
-When `remote-snapshot.json` is absent, Repo Observatory remains 100 % local and unchanged.
+When `remote-snapshot.json` and `remote-events.json` are absent, Repo Observatory remains 100 % local and unchanged.
 
 ## CLI & MCP
 
