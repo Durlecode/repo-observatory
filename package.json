@@ -1,6 +1,6 @@
 {
   "name": "repo-observatory",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Native, read-only desktop radar, CLI, and MCP server for local Git workspaces and AI coding agents",
   "private": true,
   "license": "MIT",
@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test:parser": "node --import tsx --test scripts/diff-parser.test.ts",
     "test:activity": "node --import tsx --test scripts/activity.test.ts",
+    "test:graph": "node --import tsx --test scripts/commit-graph.test.ts",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {

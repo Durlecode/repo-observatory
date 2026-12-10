@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, Runtime, State};
 
+use crate::commit_graph::{CommitDetail, CommitGraphPage};
 use crate::contracts::{
     DiffResult, InstalledEditor, RepositoryDetail, Settings, SettingsPatch, WatcherStatus,
     WorkspaceSnapshot,
@@ -442,6 +443,41 @@ pub async fn get_repository_diff(
     let state = Arc::clone(state.inner());
     state
         .repository_diff(&id, mode, file_path, compare_ref)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_commit_graph(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    scope: Option<String>,
+    limit: Option<usize>,
+) -> Result<CommitGraphPage, AppError> {
+    let state = Arc::clone(state.inner());
+    state.repository_commit_graph(&id, scope, limit).await
+}
+
+#[tauri::command]
+pub async fn get_commit_detail(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    hash: String,
+) -> Result<CommitDetail, AppError> {
+    let state = Arc::clone(state.inner());
+    state.repository_commit_detail(&id, hash).await
+}
+
+#[tauri::command]
+pub async fn get_commit_file_diff(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    hash: String,
+    file_path: String,
+    previous_path: Option<String>,
+) -> Result<DiffResult, AppError> {
+    let state = Arc::clone(state.inner());
+    state
+        .repository_commit_file_diff(&id, hash, file_path, previous_path)
         .await
 }
 

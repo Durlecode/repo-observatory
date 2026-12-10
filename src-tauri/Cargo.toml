@@ -1,6 +1,6 @@
 [package]
 name = "repo-observatory"
-version = "0.9.3"
+version = "0.9.4"
 description = "Native, read-only desktop radar, CLI, and MCP server for local Git workspaces and AI coding agents"
 authors = ["Durlecode"]
 license = "MIT"

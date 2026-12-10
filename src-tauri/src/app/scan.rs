@@ -512,6 +512,54 @@ impl<R: Runtime> AppState<R> {
         .await
     }
 
+    pub async fn repository_commit_graph(
+        self: &Arc<Self>,
+        id: &str,
+        scope: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<crate::commit_graph::CommitGraphPage, AppError> {
+        let _ = self.get_workspace().await;
+        let (path, binding) = self.lookup_metadata(id).await?;
+        git::ensure_config_safe(Some(&binding)).await?;
+        let parsed_scope = match scope.as_deref() {
+            Some(value) => crate::commit_graph::CommitGraphScope::parse(value)
+                .ok_or_else(|| AppError::new("Commit graph scope must be all or current"))?,
+            None => crate::commit_graph::CommitGraphScope::All,
+        };
+        crate::commit_graph::commit_graph(&path, Some(&binding), parsed_scope, limit).await
+    }
+
+    pub async fn repository_commit_detail(
+        self: &Arc<Self>,
+        id: &str,
+        hash: String,
+    ) -> Result<crate::commit_graph::CommitDetail, AppError> {
+        let _ = self.get_workspace().await;
+        let (path, binding) = self.lookup_metadata(id).await?;
+        git::ensure_config_safe(Some(&binding)).await?;
+        crate::commit_graph::commit_detail(&path, Some(&binding), &hash).await
+    }
+
+    pub async fn repository_commit_file_diff(
+        self: &Arc<Self>,
+        id: &str,
+        hash: String,
+        file_path: String,
+        previous_path: Option<String>,
+    ) -> Result<crate::contracts::DiffResult, AppError> {
+        let _ = self.get_workspace().await;
+        let (path, binding) = self.lookup_metadata(id).await?;
+        git::ensure_config_safe(Some(&binding)).await?;
+        crate::commit_graph::commit_file_diff(
+            &path,
+            Some(&binding),
+            &hash,
+            &file_path,
+            previous_path.as_deref(),
+        )
+        .await
+    }
+
     pub async fn handle_watcher_batch(
         self: &Arc<Self>,
         generation: u64,

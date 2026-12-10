@@ -4,6 +4,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
   ActiveAgents,
+  CommitDetail,
+  CommitGraphPage,
+  CommitGraphScope,
   DemoLaunchView,
   DemoReadyPayload,
   DiffMode,
@@ -85,6 +88,51 @@ export function getRepositoryDiff({
     mode,
     filePath,
     compareRef,
+  });
+}
+
+export function getCommitGraph({
+  id,
+  scope = "all",
+  limit = 80,
+}: {
+  id: string;
+  scope?: CommitGraphScope;
+  limit?: number;
+}): Promise<CommitGraphPage> {
+  return call<CommitGraphPage>("get_commit_graph", {
+    id,
+    scope,
+    limit,
+  });
+}
+
+export function getCommitDetail(
+  id: string,
+  hash: string,
+): Promise<CommitDetail> {
+  return call<CommitDetail>("get_commit_detail", {
+    id,
+    hash,
+  });
+}
+
+export function getCommitFileDiff({
+  id,
+  hash,
+  filePath,
+  previousPath = null,
+}: {
+  id: string;
+  hash: string;
+  filePath: string;
+  previousPath?: string | null;
+}): Promise<DiffResult> {
+  return call<DiffResult>("get_commit_file_diff", {
+    id,
+    hash,
+    filePath,
+    previousPath,
   });
 }
 

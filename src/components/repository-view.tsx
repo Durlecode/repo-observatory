@@ -64,7 +64,7 @@ import {
 } from "@/components/ui/tooltip";
 import { BranchList } from "@/components/branch-list";
 import { ChangeList } from "@/components/change-list";
-import { CommitList } from "@/components/commit-list";
+import { CommitGraphView } from "@/components/commit-graph-view";
 import { DiffViewer } from "@/components/diff-viewer";
 import { RemotePanel } from "@/components/remote-panel";
 import { TreeViewer } from "@/components/tree-viewer";
@@ -1239,13 +1239,20 @@ export function RepositoryView({
           }
         />
       ) : inspectorTab === "commits" ? (
-        <CommitList
+        <CommitGraphView
+          repositoryId={repository.id}
           commits={detail.commits}
           branch={repository.branch}
           upstream={repository.upstream}
           ahead={repository.ahead}
           behind={repository.behind}
+          refsCount={detail.refs.length}
+          worktrees={worktrees}
+          remoteRepo={remoteRepo ?? null}
+          remoteGeneratedAt={remoteGeneratedAt ?? null}
           now={now}
+          view={view}
+          onViewChange={onViewChange}
         />
       ) : inspectorTab === "branches" ? (
         <BranchList

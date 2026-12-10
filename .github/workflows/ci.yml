@@ -50,6 +50,7 @@ jobs:
         run: |
           pnpm test:parser
           pnpm test:activity
+          pnpm test:graph
 
       - name: Build frontend
         run: pnpm build
@@ -127,6 +128,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm test:parser
           pnpm test:activity
+          pnpm test:graph
 
       - name: Build frontend
         shell: pwsh
