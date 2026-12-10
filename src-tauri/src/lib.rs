@@ -2,6 +2,7 @@ pub mod activity;
 #[cfg(feature = "desktop")]
 pub mod app;
 pub mod branches;
+pub mod commit_graph;
 pub mod contracts;
 pub mod editor;
 pub mod error;

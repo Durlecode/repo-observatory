@@ -206,6 +206,62 @@ export type RepositoryCommits = {
   behindTruncated: boolean;
 };
 
+export type CommitGraphScope = "all" | "current";
+
+export type CommitRefKind = "head" | "local" | "remote" | "tag";
+
+export type CommitGraphRef = {
+  name: string;
+  kind: CommitRefKind;
+  isCurrent: boolean;
+  isAgentBranch: boolean;
+};
+
+export type CommitGraphNode = {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  refs: CommitGraphRef[];
+  subject: string;
+  author: string;
+  authoredAt: string;
+};
+
+export type CommitGraphPage = {
+  scope: CommitGraphScope;
+  headHash?: string | null;
+  commits: CommitGraphNode[];
+  hasMore: boolean;
+  canLoadMore: boolean;
+  truncated: boolean;
+};
+
+export type CommitFileChange = {
+  path: string;
+  previousPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+};
+
+export type CommitDetail = {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authoredAt: string;
+  committer: string;
+  committedAt: string;
+  files: CommitFileChange[];
+  filesTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+};
+
 export type RepositoryDetail = {
   repository: RepositorySummary;
   files: FileChange[];

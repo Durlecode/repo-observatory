@@ -103,6 +103,7 @@ jobs:
           pnpm lint
           pnpm test:parser
           pnpm test:activity
+          pnpm test:graph
           pnpm build
           pnpm test:rust
           cargo check --manifest-path src-tauri/Cargo.toml --all-targets
@@ -197,6 +198,7 @@ jobs:
           pnpm lint
           pnpm test:parser
           pnpm test:activity
+          pnpm test:graph
           pnpm build
           pnpm test:rust
           cargo check --manifest-path src-tauri/Cargo.toml --all-targets

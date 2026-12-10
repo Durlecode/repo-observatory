@@ -303,6 +303,12 @@ impl DemoLaunchConfig {
                 self.tab = Some("tree".into());
                 self.file_path = Some("health.ts".into());
             }
+            "inspector-commits-dark" => {
+                self.theme = Some(Theme::Dark);
+                self.pin_repos = vec!["aurora-api".into()];
+                self.repo = Some("aurora-api".into());
+                self.tab = Some("commits".into());
+            }
             "inspector-remote-dark" => {
                 self.theme = Some(Theme::Dark);
                 self.pin_repos = vec!["aurora-api".into()];
@@ -318,7 +324,7 @@ impl DemoLaunchConfig {
             }
             _ => {
                 return Err(format!(
-                    "Unknown demo preset '{preset}'. Expected one of: hero-radar-dark, radar-group-dark, command-palette-dark, inspector-diff-light, inspector-submodules-branches-light, inspector-tree-dark, inspector-remote-dark, remote-changes-dark"
+                    "Unknown demo preset '{preset}'. Expected one of: hero-radar-dark, radar-group-dark, command-palette-dark, inspector-diff-light, inspector-submodules-branches-light, inspector-tree-dark, inspector-commits-dark, inspector-remote-dark, remote-changes-dark"
                 ));
             }
         }
@@ -719,5 +725,14 @@ mod tests {
         .expect("demo config present");
         assert!(changes.open_remote_changes);
         assert_eq!(changes.repo, None);
+
+        let commits = DemoLaunchConfig::from_lookup(lookup_from(&[(
+            "REPO_OBSERVATORY_DEMO_PRESET",
+            "inspector-commits-dark",
+        )]))
+        .expect("parse inspector-commits-dark")
+        .expect("demo config present");
+        assert_eq!(commits.repo.as_deref(), Some("aurora-api"));
+        assert_eq!(commits.tab.as_deref(), Some("commits"));
     }
 }

@@ -23,10 +23,10 @@ use crate::time_util::{iso_from_system_time, system_time_millis};
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(not(windows))]
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
-const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_MAX_BYTES: usize = 2 * 1024 * 1024;
 const NUMSTAT_MAX_BYTES: usize = 1024 * 1024;
-const DIFF_MAX_BYTES: usize = 512 * 1024;
+pub(crate) const DIFF_MAX_BYTES: usize = 512 * 1024;
 const CONFIG_MAX_BYTES: usize = 256 * 1024;
 const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
 const STDERR_MAX_BYTES: usize = 32 * 1024;
@@ -674,7 +674,7 @@ async fn run_config_file(file: &Path) -> std::io::Result<CommandOutput> {
 
 /// Public failure summary. Raw Git stderr can echo repository paths or remote URLs, so only the
 /// timeout and size-cap nature is preserved alongside a fixed reason.
-fn git_failure(output: &CommandOutput) -> &'static str {
+pub(crate) fn git_failure(output: &CommandOutput) -> &'static str {
     if output.timed_out {
         "Git command timed out"
     } else if output.overflow {
@@ -1971,7 +1971,7 @@ pub fn validate_ref_syntax(reference: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn is_oid(value: &str) -> bool {
+pub(crate) fn is_oid(value: &str) -> bool {
     (40..=64).contains(&value.len())
         && value
             .bytes()
@@ -2027,7 +2027,7 @@ pub async fn resolve_commit_ref(
     Ok(commit_oid.to_string())
 }
 
-async fn ensure_head_commit(
+pub(crate) async fn ensure_head_commit(
     repo: &Path,
     metadata: Option<&GitMetadata>,
 ) -> Result<String, AppError> {
@@ -2308,7 +2308,7 @@ pub struct DiffRequest {
     pub reference: Option<String>,
 }
 
-fn is_binary_patch(patch: &str) -> bool {
+pub(crate) fn is_binary_patch(patch: &str) -> bool {
     patch.contains("GIT binary patch")
         || patch
             .lines()
@@ -2444,7 +2444,7 @@ pub async fn repository_diff(
     diff_result_from(repo, metadata, &arg_refs, false).await
 }
 
-fn sanitize_commit_field(value: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_commit_field(value: &str, max_chars: usize) -> String {
     let cleaned: String = value
         .chars()
         .map(|character| {
