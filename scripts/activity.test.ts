@@ -48,18 +48,27 @@ import {
 } from "../src/lib/groups";
 import { abbreviateRoot } from "../src/lib/platform";
 import {
+  activeRemoteEventsSummary,
   ciStateMeta,
   fetchStatusMeta,
+  filterRemoteEvents,
+  findRemoteSubmodule,
   hostStatusMeta,
   isHostDegraded,
   isRemoteDataCached,
+  isRemoteEventResolved,
+  isRequestAgentBranch,
+  isRequestCurrentBranch,
   probeBadgeMeta,
   providerLabel,
+  remoteEventKindMeta,
   remoteFailureContext,
   remoteRadarSignals,
   remoteSourceLabel,
   remoteTabBadge,
   reviewStateMeta,
+  sortOpenRequests,
+  submoduleProbeStatusMeta,
 } from "../src/lib/remote";
 import { repositoryMarkdownContext } from "../src/lib/repository-context";
 import {
@@ -79,10 +88,14 @@ import type {
   DirectoryListing,
   HostHealth,
   FileChange,
+  OpenMergeRequest,
+  RemoteEvent,
+  RemoteSnapshot,
   RepoRemoteSnapshot,
   RepositoryActivity,
   RepositoryHygiene,
   RepositorySummary,
+  SubmoduleProbeInfo,
   TreeEntry,
   UnversionedAgentSession,
   WorktreeInfo,
@@ -1489,12 +1502,12 @@ test("remoteRadarSignals emits discrete factual signals with provenance and stay
     })),
     [
       { kind: "drift", label: "drift", tone: "warning" },
-      { kind: "requests", label: "2 MR", tone: "neutral" },
+      { kind: "requests", label: "2 MR", tone: "warning" },
       { kind: "ci_failed", label: "CI ✕", tone: "danger" },
     ],
   );
   assert.match(signals[0]!.hint, /via repo-observatory-remote · 4m/);
-  assert.match(signals[1]!.hint, /2 open merge requests on gitlab\.example\.com/);
+  assert.match(signals[1]!.hint, /2 open merge requests \(1 with conflicts\) on gitlab\.example\.com/);
   assert.match(signals[1]!.hint, /via repo-observatory-remote · 2m/);
   assert.match(signals[2]!.hint, /CI failed on main \(2 failed jobs\)/);
   assert.match(signals[2]!.hint, /via repo-observatory-remote · 3m/);
@@ -1731,4 +1744,210 @@ test("syntax highlighting and file icon classification handle languages, multi-l
   assert.equal(classifyFileIcon("Dockerfile"), "docker");
   assert.equal(classifyFileIcon(".gitignore"), "git");
   assert.equal(classifyFileIcon("notes.txt"), "default");
+});
+
+test("v0.3 remote MR branch reconciliation, sorting, submodule badges, and transition events filtering", () => {
+  const mrs: OpenMergeRequest[] = [
+    {
+      number: 1,
+      title: "chore: deps",
+      sourceBranch: "chore/deps",
+      targetBranch: "main",
+      draft: false,
+      reviewState: "pending",
+      hasConflicts: false,
+      ciStatus: "success",
+      isCurrentBranch: true,
+      isAgentBranch: false,
+    },
+    {
+      number: 2,
+      title: "feat: agent refactor",
+      sourceBranch: "agent/refactor",
+      targetBranch: "main",
+      draft: false,
+      reviewState: "pending",
+      hasConflicts: false,
+      ciStatus: "running",
+      unresolvedDiscussions: 2,
+      isCurrentBranch: false,
+      isAgentBranch: true,
+    },
+    {
+      number: 3,
+      title: "fix: live checked out branch",
+      sourceBranch: "fix/live",
+      targetBranch: "main",
+      draft: false,
+      reviewState: "approved",
+      hasConflicts: false,
+      ciStatus: "success",
+      isCurrentBranch: false,
+      isAgentBranch: false,
+    },
+  ];
+
+  // Live localBranch overrides stale snapshot isCurrentBranch=true on MR #1.
+  assert.equal(isRequestCurrentBranch(mrs[0]!, "fix/live"), false);
+  assert.equal(isRequestCurrentBranch(mrs[2]!, "fix/live"), true);
+  assert.equal(isRequestCurrentBranch(mrs[0]!, "HEAD"), true);
+  assert.equal(isRequestAgentBranch(mrs[1]!), true);
+  assert.deepEqual(
+    sortOpenRequests(mrs, "fix/live").map((mr) => mr.number),
+    [3, 2, 1],
+  );
+
+  // Submodule remote drift blends into the single Radar pill without adding a 2nd pill.
+  const remoteSubs: SubmoduleProbeInfo[] = [
+    {
+      name: "shared-core",
+      path: "libs/shared-core",
+      url: "https://gitlab.example.com/org/shared-core.git",
+      remoteHost: "gitlab.example.com",
+      targetBranch: "main",
+      pinnedSha: "1111111111111111111111111111111111111111",
+      localHeadSha: "1111111111111111111111111111111111111111",
+      remoteSha: "2222222222222222222222222222222222222222",
+      drifted: true,
+      localMismatch: false,
+    },
+  ];
+  const fiveMinAgo = new Date(NOW_MS - 5 * 60 * 1_000).toISOString();
+  const cleanLocalWithRemoteDrift = submoduleBadge(
+    { total: 1, dirty: 0, drifted: 0, uninitialized: 0 },
+    1,
+    remoteSubs,
+    fiveMinAgo,
+    NOW_MS,
+  );
+  assert.ok(cleanLocalWithRemoteDrift);
+  assert.equal(cleanLocalWithRemoteDrift.label, "1 sub · remote");
+  assert.equal(cleanLocalWithRemoteDrift.severity, "info");
+  assert.match(
+    cleanLocalWithRemoteDrift.hint,
+    /1 remote drifted \(libs\/shared-core\) via repo-observatory-remote · 5m/,
+  );
+
+  assert.equal(
+    findRemoteSubmodule(remoteSubs, "libs/shared-core")?.drifted,
+    true,
+  );
+  assert.equal(
+    submoduleProbeStatusMeta(remoteSubs[0]!, false).label,
+    "remote drifted",
+  );
+  assert.equal(
+    submoduleProbeStatusMeta(remoteSubs[0]!, true).label,
+    "remote drifted (cached)",
+  );
+
+  const subDriftRepo: RepoRemoteSnapshot = {
+    repositoryId: "aaaaaaaaaaaaaaaaaaaa",
+    name: "aurora-api",
+    relativePath: "aurora-api",
+    provider: "gitlab",
+    probe: {
+      checkedAt: fiveMinAgo,
+      upstreamGone: false,
+      drifted: false,
+      remoteBranchCount: 3,
+      submodules: remoteSubs,
+    },
+  };
+  assert.equal(remoteTabBadge(subDriftRepo)?.label, "sub drift");
+
+  // Transition events: scope, window, severity, and resolved-event suppression.
+  const twoMinAgo = new Date(NOW_MS - 2 * 60 * 1_000).toISOString();
+  const tenMinAgo = new Date(NOW_MS - 10 * 60 * 1_000).toISOString();
+  const twoDaysAgo = new Date(NOW_MS - 48 * 60 * 60 * 1_000).toISOString();
+
+  const events: RemoteEvent[] = [
+    {
+      id: "ev-recovered",
+      detectedAt: twoMinAgo,
+      kind: "ciRecovered",
+      severity: "info",
+      repositoryId: "aaaaaaaaaaaaaaaaaaaa",
+      repositoryName: "aurora-api",
+      relativePath: "aurora-api",
+      summary: "Default-branch CI recovered on main",
+    },
+    {
+      id: "ev-ci-failed",
+      detectedAt: tenMinAgo,
+      kind: "ciFailed",
+      severity: "critical",
+      repositoryId: "aaaaaaaaaaaaaaaaaaaa",
+      repositoryName: "aurora-api",
+      relativePath: "aurora-api",
+      summary: "Default-branch CI failed on main (unit-tests)",
+    },
+    {
+      id: "ev-sub-drift",
+      detectedAt: tenMinAgo,
+      kind: "submoduleDrifted",
+      severity: "warning",
+      repositoryId: "aaaaaaaaaaaaaaaaaaaa",
+      repositoryName: "aurora-api",
+      relativePath: "aurora-api",
+      summary: "Submodule 'libs/shared-core' remote moved ahead",
+      details: { submodulePath: "libs/shared-core" },
+    },
+    {
+      id: "ev-old-other",
+      detectedAt: twoDaysAgo,
+      kind: "driftDetected",
+      severity: "warning",
+      repositoryId: "bbbbbbbbbbbbbbbbbbbb",
+      repositoryName: "other-repo",
+      relativePath: "other-repo",
+      summary: "Origin moved ahead on main",
+    },
+  ];
+
+  const scopedIds = new Set(["aaaaaaaaaaaaaaaaaaaa"]);
+  assert.equal(
+    filterRemoteEvents(events, { repositoryIds: scopedIds, now: NOW_MS }).length,
+    3,
+  );
+  assert.equal(
+    filterRemoteEvents(events, {
+      repositoryIds: scopedIds,
+      window: "1h",
+      minSeverity: "warning",
+      now: NOW_MS,
+    }).length,
+    2,
+  );
+
+  // ev-ci-failed is superseded by ev-recovered, while ev-sub-drift remains active.
+  assert.equal(
+    isRemoteEventResolved(events[1]!, [events[0]!], subDriftRepo),
+    true,
+  );
+  assert.equal(
+    isRemoteEventResolved(events[2]!, [events[0]!, events[1]!], subDriftRepo),
+    false,
+  );
+
+  const snapshot: RemoteSnapshot = {
+    schemaVersion: 1,
+    generatedAt: twoMinAgo,
+    root: "/tmp/ws",
+    hosts: {},
+    repositories: { aaaaaaaaaaaaaaaaaaaa: subDriftRepo },
+  };
+  const summary = activeRemoteEventsSummary(events, {
+    repositoryIds: scopedIds,
+    window: "24h",
+    snapshot,
+    now: NOW_MS,
+  });
+  assert.equal(summary.totalScoped, 3);
+  assert.equal(summary.recentCount, 3);
+  assert.equal(summary.activeCritical, 0);
+  assert.equal(summary.activeWarning, 1);
+  assert.equal(summary.highestActiveSeverity, "warning");
+  assert.equal(remoteEventKindMeta("submoduleDrifted").label, "sub drift");
+  assert.equal(remoteEventKindMeta("unknown").label, "transition");
 });

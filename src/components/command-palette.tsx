@@ -14,6 +14,7 @@ import {
   Code2Icon,
   FolderOpenIcon,
   LayersIcon,
+  RadioIcon,
   SearchIcon,
   SquareTerminalIcon,
   StarIcon,
@@ -66,6 +67,7 @@ type PaletteItem =
   | { kind: "repository"; repository: RepositorySummary; key: string }
   | { kind: "playbook"; playbook: PlaybookDefinition; key: string }
   | { kind: "workspace"; playbook: PlaybookDefinition; key: string }
+  | { kind: "remote"; label: string; meta: string; key: string }
   | { kind: "group"; group: GroupPaletteAction; key: string }
   | { kind: "utility"; utility: UtilityKind; label: string; key: string };
 
@@ -148,9 +150,11 @@ export function CommandPalette({
   pinnedRepos,
   agents,
   agentsError,
+  remoteEventsCount = 0,
   onSelectRepository,
   onSelectGroup,
   onOpenGroupManager,
+  onOpenRemoteChanges,
   onTogglePin,
   onOpenFinder,
   onOpenTerminal,
@@ -173,9 +177,11 @@ export function CommandPalette({
   pinnedRepos: readonly string[];
   agents: ActiveAgents | null;
   agentsError: string | null;
+  remoteEventsCount?: number;
   onSelectRepository: (id: string) => void;
   onSelectGroup: (id: string | null) => void;
   onOpenGroupManager: (groupId?: string | null) => void;
+  onOpenRemoteChanges?: () => void;
   onTogglePin: (id: string) => Promise<boolean>;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => Promise<boolean> | void;
@@ -286,6 +292,25 @@ export function CommandPalette({
           }))
       : [];
 
+    const remoteItems: PaletteItem[] = [];
+    if (root && remoteEventsCount > 0 && onOpenRemoteChanges) {
+      const label = "View remote transitions…";
+      if (
+        !needle ||
+        normalizeSearch(label).includes(needle) ||
+        "remote".includes(needle) ||
+        "changes".includes(needle) ||
+        "events".includes(needle)
+      ) {
+        remoteItems.push({
+          kind: "remote",
+          label,
+          meta: `${remoteEventsCount} events`,
+          key: "remote:changes",
+        });
+      }
+    }
+
     const groupItems: PaletteItem[] = [];
     if (root) {
       if (activeGroupId !== null) {
@@ -366,6 +391,7 @@ export function CommandPalette({
     return [
       ...playbookItems,
       ...workspaceItems,
+      ...remoteItems,
       ...groupItems,
       ...utilityItems,
       ...repoItems,
@@ -375,9 +401,11 @@ export function CommandPalette({
     activeGroupId,
     editorLabel,
     groups,
+    onOpenRemoteChanges,
     pinned,
     playbooks,
     query,
+    remoteEventsCount,
     repositories,
     root,
     target,
@@ -621,6 +649,11 @@ export function CommandPalette({
         void runPlaybook(item.playbook);
         return;
       }
+      if (item.kind === "remote") {
+        closePalette();
+        onOpenRemoteChanges?.();
+        return;
+      }
       if (item.kind === "group") {
         if (item.group.action === "select") {
           onSelectGroup(item.group.groupId);
@@ -636,6 +669,7 @@ export function CommandPalette({
       activeGroupId,
       closePalette,
       onOpenGroupManager,
+      onOpenRemoteChanges,
       onSelectGroup,
       onSelectRepository,
       runPlaybook,
@@ -838,11 +872,13 @@ export function CommandPalette({
                     ? activeGroupContext
                       ? "Group & Workspace"
                       : "Workspace"
-                    : item.kind === "group"
-                      ? "Groups"
-                      : item.kind === "utility"
-                        ? "Actions"
-                        : "Repositories";
+                    : item.kind === "remote"
+                      ? "Remote"
+                      : item.kind === "group"
+                        ? "Groups"
+                        : item.kind === "utility"
+                          ? "Actions"
+                          : "Repositories";
               const sectionHeader = showSectionHeader ? (
                 <div
                   role="presentation"
@@ -938,6 +974,39 @@ export function CommandPalette({
                           {item.group.meta}
                         </span>
                       ) : null}
+                    </button>
+                  </Fragment>
+                );
+              }
+
+              if (item.kind === "remote") {
+                return (
+                  <Fragment key={item.key}>
+                    {sectionHeader}
+                    <button
+                      id={itemId}
+                      ref={(node) => setItemRef(item.key, node)}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onClick={() => activate(item)}
+                      className={cn(
+                        "flex w-full min-w-0 items-center gap-2 px-4 py-1.5 text-left outline-none",
+                        active ? "bg-accent/80" : "hover:bg-accent/40",
+                      )}
+                    >
+                      <RadioIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[12px]">
+                        {item.label}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular">
+                        {item.meta}
+                      </span>
                     </button>
                   </Fragment>
                 );

@@ -60,6 +60,9 @@ type UseDemoLaunchArgs = {
   branchLoading: boolean;
   paletteOpen: boolean;
   settingsOpen: boolean;
+  remoteChangesOpen: boolean;
+  remoteSnapshotReady: boolean;
+  remoteEventsReady: boolean;
   updateSettings: (patch: SettingsPatch) => Promise<boolean>;
   setRadarFilter: (filter: RadarFilter) => void;
   setActiveGroupId: (id: string | null) => void;
@@ -68,6 +71,7 @@ type UseDemoLaunchArgs = {
   selectFile: (path: string | null) => void;
   openPalette: (targetId?: string | null) => void;
   setSettingsOpen: (open: boolean) => void;
+  setRemoteChangesOpen: (open: boolean) => void;
 };
 
 /**
@@ -88,6 +92,9 @@ export function useDemoLaunch({
   branchLoading,
   paletteOpen,
   settingsOpen,
+  remoteChangesOpen,
+  remoteSnapshotReady,
+  remoteEventsReady,
   updateSettings,
   setRadarFilter,
   setActiveGroupId,
@@ -96,6 +103,7 @@ export function useDemoLaunch({
   selectFile,
   openPalette,
   setSettingsOpen,
+  setRemoteChangesOpen,
 }: UseDemoLaunchArgs): DemoTabOverride | null {
   const [demo, setDemo] = useState<DemoLaunchView | null>(null);
   const [phase, setPhase] = useState<DemoPhase>("idle");
@@ -228,6 +236,8 @@ export function useDemoLaunch({
       openPalette(targetRepo?.id ?? null);
     } else if (demo.openSettings && !settingsOpen) {
       setSettingsOpen(true);
+    } else if (demo.openRemoteChanges && !remoteChangesOpen) {
+      setRemoteChangesOpen(true);
     }
   }, [
     branchLoading,
@@ -238,6 +248,8 @@ export function useDemoLaunch({
     paletteOpen,
     phase,
     pinPending,
+    remoteChangesOpen,
+    setRemoteChangesOpen,
     setSettingsOpen,
     settingsBusy,
     settingsOpen,
@@ -263,6 +275,12 @@ export function useDemoLaunch({
     if (demo.openSettings && !settingsOpen) {
       return;
     }
+    if (demo.openRemoteChanges && (!remoteChangesOpen || !remoteEventsReady)) {
+      return;
+    }
+    if (demo.tab === "remote" && !remoteSnapshotReady) {
+      return;
+    }
 
     // Use a short timer rather than requestAnimationFrame so background
     // macOS WebViews do not stall readiness under App Nap throttling.
@@ -281,6 +299,7 @@ export function useDemoLaunch({
         activeTab: forcedTab?.tab ?? demo.tab,
         paletteOpen,
         settingsOpen,
+        remoteChangesOpen,
       }).catch(() => {
         // Non-fatal in interactive sessions without a ready file.
       });
@@ -298,6 +317,9 @@ export function useDemoLaunch({
     paletteOpen,
     phase,
     pinPending,
+    remoteChangesOpen,
+    remoteEventsReady,
+    remoteSnapshotReady,
     repositories.length,
     settingsBusy,
     settingsOpen,

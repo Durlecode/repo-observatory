@@ -350,8 +350,16 @@ function RepositoryRow({
   const submodulePill = submoduleBadge(
     repository.submodules,
     repository.submoduleCount,
+    remoteRepo?.probe?.submodules,
+    remoteRepo?.probe?.checkedAt ?? remoteGeneratedAt,
+    now,
   );
-  const remoteSignals = remoteRadarSignals(remoteRepo, remoteGeneratedAt, now);
+  const remoteSignals = remoteRadarSignals(
+    remoteRepo,
+    remoteGeneratedAt,
+    now,
+    repository.branch,
+  );
 
   const handleCopy = (
     kind: "name" | "path",

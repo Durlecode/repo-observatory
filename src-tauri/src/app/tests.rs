@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, RwLock};
 
 use super::agents::{AgentRegistry, AgentScope};
-use super::remote::RemoteSnapshotCache;
+use super::remote::{RemoteEventsCache, RemoteSnapshotCache};
 use super::{is_local_app_url, AppState, Inner, WatcherHealth};
 use crate::activity::ActivityStore;
 use crate::contracts::{RepoGroup, Settings, SettingsPatch};
@@ -43,6 +43,7 @@ fn test_state(
         last_full_scan_at: StdMutex::new(None),
         agents: StdMutex::new(AgentRegistry::default()),
         remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
+        remote_events: StdMutex::new(RemoteEventsCache::default()),
         settings_warnings: StdMutex::new(Vec::new()),
         window_active: AtomicBool::new(true),
         demo_launch: None,
@@ -776,6 +777,53 @@ async fn remote_snapshot_tracks_root_changes_and_local_cache_updates() {
 
     std::fs::remove_file(&snapshot_file).unwrap();
     assert!(state.sync_remote_snapshot().await.is_none());
+
+    // remote-events.json follows the same root-scoping and invalidation lifecycle.
+    assert!(state.sync_remote_events().await.is_none());
+    let events_file = crate::remote_events::events_path(&state.data_dir);
+    let events_payload = serde_json::json!({
+        "schemaVersion": 1,
+        "updatedAt": "2026-12-10T21:00:00.000Z",
+        "root": workspace_a.to_string_lossy(),
+        "events": [
+            {
+                "id": "0123456789abcdef",
+                "detectedAt": "2026-12-10T21:00:00.000Z",
+                "kind": "submoduleDrifted",
+                "severity": "warning",
+                "repositoryId": repo_a_id.clone(),
+                "repositoryName": "alpha",
+                "relativePath": "alpha",
+                "summary": "Submodule 'libs/core' remote moved ahead (1111111 -> 2222222)"
+            }
+        ]
+    });
+    std::fs::write(&events_file, serde_json::to_vec(&events_payload).unwrap()).unwrap();
+
+    let loaded_events = state
+        .sync_remote_events()
+        .await
+        .expect("matching remote events");
+    assert_eq!(loaded_events.events.len(), 1);
+    assert_eq!(
+        loaded_events.events[0].kind,
+        crate::remote_events::RemoteEventKind::SubmoduleDrifted
+    );
+
+    let _ = state
+        .activate_root(workspace_b.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(state.sync_remote_events().await.is_none());
+
+    let _ = state
+        .activate_root(workspace_a.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(state.sync_remote_events().await.is_some());
+
+    std::fs::remove_file(&events_file).unwrap();
+    assert!(state.sync_remote_events().await.is_none());
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ import type {
   FileChange,
   RepositorySummary,
   SubmoduleHygieneSummary,
+  SubmoduleProbeInfo,
 } from "@/lib/contracts";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
@@ -382,10 +383,15 @@ export type SubmoduleBadge = {
 /**
  * Compact factual pill for declared submodules on a radar row. Returns null when
  * no submodules are declared so repositories without `.gitmodules` stay uncluttered.
+ * Optionally blends remote submodule drift from `remote-snapshot.json` into the
+ * same pill without adding a second badge.
  */
 export function submoduleBadge(
   summary: SubmoduleHygieneSummary | undefined,
   fallbackCount?: number,
+  remoteSubmodules?: readonly SubmoduleProbeInfo[],
+  remoteTimestamp?: string | null,
+  now = Date.now(),
 ): SubmoduleBadge | null {
   const total = summary?.total ?? fallbackCount ?? 0;
   if (total === 0) {
@@ -394,6 +400,10 @@ export function submoduleBadge(
   const dirty = summary?.dirty ?? 0;
   const drifted = summary?.drifted ?? 0;
   const uninitialized = summary?.uninitialized ?? 0;
+  const remoteDrifted = (remoteSubmodules ?? []).filter((sub) => sub.drifted);
+  const remoteErrors = (remoteSubmodules ?? []).filter((sub) =>
+    Boolean(sub.error),
+  );
 
   let label = `${total} sub`;
   let severity: SubmoduleBadge["severity"] = "neutral";
@@ -402,6 +412,9 @@ export function submoduleBadge(
     severity = "warning";
   } else if (drifted > 0) {
     label = `${total} sub · drifted`;
+    severity = "info";
+  } else if (remoteDrifted.length > 0) {
+    label = `${total} sub · remote`;
     severity = "info";
   } else if (uninitialized > 0) {
     label = `${total} sub · uninit`;
@@ -413,13 +426,31 @@ export function submoduleBadge(
     parts.push(`${dirty} dirty`);
   }
   if (drifted > 0) {
-    parts.push(`${drifted} drifted`);
+    parts.push(`${drifted} local ≠ pin`);
   }
   if (uninitialized > 0) {
     parts.push(`${uninitialized} uninitialized`);
   }
-  const detail = parts.length > 0 ? parts.join(" · ") : "all clean locally";
-  const hint = `${pluralize(total, "submodule")} (${detail}) · read-only local view, no fetch or submodule update`;
+  const localDetail = parts.length > 0 ? parts.join(" · ") : "all clean locally";
+
+  const remoteParts: string[] = [];
+  if (remoteDrifted.length > 0) {
+    const names = remoteDrifted
+      .slice(0, 3)
+      .map((sub) => sub.path)
+      .join(", ");
+    const suffix = remoteDrifted.length > 3 ? ", …" : "";
+    remoteParts.push(`${remoteDrifted.length} remote drifted (${names}${suffix})`);
+  }
+  if (remoteErrors.length > 0) {
+    remoteParts.push(`${remoteErrors.length} remote probe error`);
+  }
+  const remoteSuffix =
+    remoteParts.length > 0
+      ? ` · ${remoteParts.join(" · ")} via repo-observatory-remote${remoteTimestamp ? ` · ${formatActivityAge(remoteTimestamp, now)}` : ""}`
+      : "";
+
+  const hint = `${pluralize(total, "submodule")} (${localDetail}) · read-only local view, no fetch or submodule update${remoteSuffix}`;
   return { label, hint, severity };
 }
 
