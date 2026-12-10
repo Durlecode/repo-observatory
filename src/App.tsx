@@ -50,6 +50,7 @@ import {
   toggleRepoInGroup,
 } from "@/lib/groups";
 import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
+import { useDemoLaunch } from "@/hooks/use-demo-launch";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
 import { useRadarShortcuts } from "@/hooks/use-radar-shortcuts";
@@ -628,6 +629,30 @@ export function App() {
     [focusSession],
   );
 
+  const demoForcedTab = useDemoLaunch({
+    snapshotReady:
+      observatory.snapshot !== null && !observatory.workspaceLoading,
+    repositories,
+    settingsBusy: observatory.settingsBusy,
+    selectedId: observatory.selectedId,
+    detail: observatory.detail,
+    detailLoading: observatory.detailLoading,
+    diffMode: observatory.mode,
+    diffPath: observatory.diffPath,
+    diffLoading: observatory.diffLoading,
+    branchLoading: observatory.branchLoading,
+    paletteOpen,
+    settingsOpen,
+    updateSettings,
+    setRadarFilter,
+    setActiveGroupId,
+    selectRepository: handleSelect,
+    changeMode: observatory.changeMode,
+    selectFile: observatory.selectFile,
+    openPalette,
+    setSettingsOpen,
+  });
+
   useRadarShortcuts({
     settingsOpen: settingsOpen || groupManagerOpen,
     paletteOpen,
@@ -878,6 +903,7 @@ export function App() {
                 onOpenPalette={openPalette}
                 onFocusAgentSession={handleFocusAgentSession}
                 onSelectRepository={handleSelect}
+                forcedTab={demoForcedTab}
               />
             ) : observatory.detailLoading ? (
               <DetailLoading />

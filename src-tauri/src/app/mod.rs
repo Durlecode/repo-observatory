@@ -1,5 +1,6 @@
 mod agents;
 mod commands;
+mod demo;
 mod remote;
 mod scan;
 #[cfg(test)]
@@ -26,13 +27,14 @@ use crate::tray;
 use crate::watcher;
 
 use self::agents::AgentRegistry;
+use self::demo::DemoLaunchConfig;
 use self::remote::RemoteSnapshotCache;
 pub use self::commands::{
-    focus_agent_session, get_active_agents, get_available_editors, get_remote_snapshot,
-    get_repository_detail, get_repository_diff, get_settings, get_watcher_status, get_workspace,
-    launch_agent_playbook, list_repository_directory, open_in_editor, open_in_finder,
-    open_in_terminal, read_repository_file, refresh_workspace, scan_workspace, show_main,
-    update_settings,
+    focus_agent_session, get_active_agents, get_available_editors, get_demo_launch,
+    get_remote_snapshot, get_repository_detail, get_repository_diff, get_settings,
+    get_watcher_status, get_workspace, launch_agent_playbook, list_repository_directory,
+    open_in_editor, open_in_finder, open_in_terminal, read_repository_file, refresh_workspace,
+    report_demo_ready, scan_workspace, show_main, update_settings,
 };
 
 #[derive(Debug, Clone)]
@@ -113,19 +115,46 @@ pub struct AppState<R: Runtime = Wry> {
     remote_snapshot: StdMutex<RemoteSnapshotCache>,
     settings_warnings: StdMutex<Vec<String>>,
     window_active: AtomicBool,
+    demo_launch: Option<DemoLaunchConfig>,
+    _demo_temp_dir: Option<tempfile::TempDir>,
 }
 
 impl<R: Runtime> AppState<R> {
     pub fn new(app: AppHandle<R>) -> Result<Arc<Self>, String> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "Could not resolve the application data folder".to_string())?;
-        create_private_dir(&data_dir)
-            .map_err(|_| "Could not create the application data folder".to_string())?;
+        let demo_launch = DemoLaunchConfig::from_env()?;
+        let (data_dir, demo_temp_dir) = if let Some(demo) = &demo_launch {
+            if let Some(custom_dir) = &demo.data_dir {
+                create_private_dir(custom_dir)
+                    .map_err(|_| "Could not create the demo data folder".to_string())?;
+                (custom_dir.clone(), None)
+            } else {
+                let temp_dir = tempfile::Builder::new()
+                    .prefix("repo-observatory-demo-")
+                    .tempdir()
+                    .map_err(|_| "Could not create an ephemeral demo folder".to_string())?;
+                let path = temp_dir.path().to_path_buf();
+                (path, Some(temp_dir))
+            }
+        } else {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|_| "Could not resolve the application data folder".to_string())?;
+            create_private_dir(&data_dir)
+                .map_err(|_| "Could not create the application data folder".to_string())?;
+            (data_dir, None)
+        };
 
         let settings_store = SettingsStore::new(data_dir.clone());
-        let (settings, warnings) = settings_store.load();
+        let (mut settings, mut warnings) = if demo_launch.is_some() {
+            (Settings::default(), Vec::new())
+        } else {
+            settings_store.load()
+        };
+        if let Some(demo) = &demo_launch {
+            demo.apply_to_settings(&mut settings);
+            warnings.clear();
+        }
         let root = settings
             .root
             .as_deref()
@@ -148,7 +177,13 @@ impl<R: Runtime> AppState<R> {
             remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
             settings_warnings: StdMutex::new(warnings),
             window_active: AtomicBool::new(true),
+            demo_launch,
+            _demo_temp_dir: demo_temp_dir,
         }))
+    }
+
+    pub fn demo_launch(&self) -> Option<&DemoLaunchConfig> {
+        self.demo_launch.as_ref()
     }
 
     pub(super) fn set_window_active(&self, active: bool) {
@@ -416,17 +451,30 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
                 Box::new(std::io::Error::other(error)) as Box<dyn std::error::Error>
             })?;
             app.manage(state.clone());
-            if tray::init(app.handle(), &state).is_err() {
-                state.add_settings_warning("Menu bar icon is unavailable");
+            if let Some(demo) = state.demo_launch() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_size(tauri::LogicalSize::new(
+                        f64::from(demo.width),
+                        f64::from(demo.height),
+                    ));
+                    if let Some(title) = &demo.window_title {
+                        let _ = window.set_title(title);
+                    }
+                    let _ = window.center();
+                }
+            } else {
+                if tray::init(app.handle(), &state).is_err() {
+                    state.add_settings_warning("Menu bar icon is unavailable");
+                }
+                let telemetry_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    telemetry_state.run_agent_telemetry().await;
+                });
+                let remote_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    remote_state.run_remote_snapshot_watcher().await;
+                });
             }
-            let telemetry_state = state.clone();
-            tauri::async_runtime::spawn(async move {
-                telemetry_state.run_agent_telemetry().await;
-            });
-            let remote_state = state.clone();
-            tauri::async_runtime::spawn(async move {
-                remote_state.run_remote_snapshot_watcher().await;
-            });
             tauri::async_runtime::spawn(async move {
                 state.initialize().await;
             });
@@ -438,6 +486,13 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             }
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let is_demo = window
+                        .app_handle()
+                        .try_state::<Arc<AppState>>()
+                        .is_some_and(|state| state.demo_launch().is_some());
+                    if is_demo {
+                        return;
+                    }
                     #[cfg(target_os = "macos")]
                     {
                         api.prevent_close();
@@ -494,7 +549,9 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             commands::get_active_agents,
             commands::get_remote_snapshot,
             commands::focus_agent_session,
-            commands::launch_agent_playbook
+            commands::launch_agent_playbook,
+            commands::get_demo_launch,
+            commands::report_demo_ready
         ])
 }
 

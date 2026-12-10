@@ -82,6 +82,7 @@ import type {
   DiffMode,
   DiffResult,
   HostHealth,
+  InspectorTab,
   RepoGroup,
   RepoRemoteSnapshot,
   RepositoryDetail,
@@ -235,6 +236,7 @@ export function RepositoryView({
   onOpenPalette,
   onFocusAgentSession,
   onSelectRepository,
+  forcedTab = null,
 }: {
   root?: string | null;
   detail: RepositoryDetail;
@@ -279,6 +281,7 @@ export function RepositoryView({
   onOpenPalette: (id: string, trigger?: HTMLElement | null) => void;
   onFocusAgentSession: (blockId: number) => void;
   onSelectRepository?: (id: string) => void;
+  forcedTab?: { repoId: string; tab: InspectorTab; filePath?: string | null } | null;
 }) {
   const now = useNow();
   const repository = detail.repository;
@@ -300,19 +303,21 @@ export function RepositoryView({
   const [submodulesOpen, setSubmodulesOpen] = useState(true);
   const [tabSelection, setTabSelection] = useState<{
     repoId: string;
-    tab: "files" | "tree" | "commits" | "branches" | "remote";
+    tab: InspectorTab;
   } | null>(null);
-  const defaultTab: "files" | "commits" | "branches" =
+  const defaultTab: InspectorTab =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
       ? "commits"
       : "files";
-  const requestedTab =
-    tabSelection?.repoId === repository.id ? tabSelection.tab : defaultTab;
-  const inspectorTab: "files" | "tree" | "commits" | "branches" | "remote" =
+  const requestedTab: InspectorTab =
+    tabSelection?.repoId === repository.id
+      ? tabSelection.tab
+      : forcedTab?.repoId === repository.id
+        ? forcedTab.tab
+        : defaultTab;
+  const inspectorTab: InspectorTab =
     requestedTab === "remote" && !remoteRepo ? defaultTab : requestedTab;
-  const setInspectorTab = (
-    tab: "files" | "tree" | "commits" | "branches" | "remote",
-  ) => {
+  const setInspectorTab = (tab: InspectorTab) => {
     setTabSelection({ repoId: repository.id, tab });
   };
   const remoteBadge = remoteRepo ? remoteTabBadge(remoteRepo) : null;
@@ -1165,6 +1170,11 @@ export function RepositoryView({
           editorLabel={editorLabel}
           onOpenEditor={onOpenEditor}
           onOpenFinder={onOpenFinder}
+          initialSelectedPath={
+            forcedTab?.repoId === repository.id && forcedTab.tab === "tree"
+              ? (forcedTab.filePath ?? null)
+              : null
+          }
         />
       ) : inspectorTab === "commits" ? (
         <CommitList

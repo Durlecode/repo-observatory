@@ -523,3 +523,31 @@ export type RemoteSnapshot = {
   hosts: Record<string, HostHealth>;
   repositories: Record<string, RepoRemoteSnapshot>;
 };
+
+export type InspectorTab = "files" | "tree" | "commits" | "branches" | "remote";
+
+/** Opt-in isolated demo launch configuration (`REPO_OBSERVATORY_DEMO_*`). */
+export type DemoLaunchView = {
+  preset: string | null;
+  windowTitle: string | null;
+  radarFilter: string | null;
+  group: string | null;
+  pinRepos: string[];
+  repo: string | null;
+  tab: InspectorTab | null;
+  diffMode: DiffMode | null;
+  filePath: string | null;
+  openPalette: boolean;
+  openSettings: boolean;
+};
+
+export type DemoReadyPayload = {
+  ready: boolean;
+  preset: string | null;
+  windowTitle: string | null;
+  repoCount: number;
+  selectedRepo: string | null;
+  activeTab: InspectorTab | null;
+  paletteOpen: boolean;
+  settingsOpen: boolean;
+};

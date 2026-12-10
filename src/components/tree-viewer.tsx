@@ -233,6 +233,7 @@ export function TreeViewer({
   editorLabel,
   onOpenEditor,
   onOpenFinder,
+  initialSelectedPath = null,
 }: {
   repositoryId: string;
   repositoryPath: string;
@@ -240,6 +241,7 @@ export function TreeViewer({
   editorLabel: string;
   onOpenEditor: (path: string) => void;
   onOpenFinder: (path: string) => void;
+  initialSelectedPath?: string | null;
 }) {
   const [listings, setListings] = useState<Record<string, DirectoryListing>>(
     {},
@@ -369,13 +371,16 @@ export function TreeViewer({
     setLoadingDirs(new Set());
     setDirErrors({});
     setExpandedDirs(new Set());
-    setSelectedPath(null);
+    setSelectedPath(initialSelectedPath);
     setPreview(null);
     setPreviewError(null);
     setPreviewLoading(false);
     setRevealedPaths(new Set());
     void loadDirectory(repositoryId, "", generation);
-  }, [loadDirectory, repositoryId]);
+    if (initialSelectedPath) {
+      void loadFile(repositoryId, initialSelectedPath, generation);
+    }
+  }, [initialSelectedPath, loadDirectory, loadFile, repositoryId]);
 
   useEffect(() => {
     resetAndLoadRoot();
