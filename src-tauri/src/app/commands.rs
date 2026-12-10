@@ -17,6 +17,7 @@ use crate::remote_snapshot::RemoteSnapshot;
 use crate::settings;
 use crate::tree::{self, DirectoryListing, FilePreview};
 
+use super::demo::{DemoLaunchView, DemoReadyPayload};
 use super::scan::resolve_root;
 use super::AppState;
 
@@ -554,4 +555,22 @@ pub async fn launch_agent_playbook(
     state
         .launch_agent_playbook(repository_id.as_deref(), playbook, harness, custom_prompt)
         .await
+}
+
+#[tauri::command]
+pub async fn get_demo_launch(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<DemoLaunchView>, AppError> {
+    Ok(state.demo_launch().map(|demo| demo.to_view()))
+}
+
+#[tauri::command]
+pub async fn report_demo_ready(
+    state: State<'_, Arc<AppState>>,
+    payload: DemoReadyPayload,
+) -> Result<(), AppError> {
+    let Some(demo) = state.demo_launch() else {
+        return Ok(());
+    };
+    demo.write_ready_signal(&payload).map_err(AppError::new)
 }

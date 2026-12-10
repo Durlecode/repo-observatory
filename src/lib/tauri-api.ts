@@ -4,6 +4,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
   ActiveAgents,
+  DemoLaunchView,
+  DemoReadyPayload,
   DiffMode,
   DiffResult,
   DirectoryListing,
@@ -160,6 +162,14 @@ export function openInEditor(path: string): Promise<void> {
 
 export function getAvailableEditors(): Promise<InstalledEditor[]> {
   return call<InstalledEditor[]>("get_available_editors");
+}
+
+export function getDemoLaunch(): Promise<DemoLaunchView | null> {
+  return call<DemoLaunchView | null>("get_demo_launch");
+}
+
+export function reportDemoReady(payload: DemoReadyPayload): Promise<void> {
+  return call<void>("report_demo_ready", { payload });
 }
 
 /** Native directory chooser; resolves null when the user cancels. */

@@ -45,6 +45,8 @@ fn test_state(
         remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
         settings_warnings: StdMutex::new(Vec::new()),
         window_active: AtomicBool::new(true),
+        demo_launch: None,
+        _demo_temp_dir: None,
     })
 }
 
