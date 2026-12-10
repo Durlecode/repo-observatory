@@ -480,7 +480,7 @@ fn validate_ready_file_path(raw: &str) -> Result<PathBuf, String> {
     }
     if !allowed_roots
         .iter()
-        .any(|root| canonical_parent.starts_with(root))
+        .any(|root| crate::platform::path_is_within(root, &canonical_parent))
     {
         return Err("REPO_OBSERVATORY_DEMO_READY_FILE must live under a temporary directory".into());
     }
@@ -660,12 +660,15 @@ mod tests {
 
     #[test]
     fn ready_file_is_confined_to_temp_and_writes_json_atomically() {
+        let non_temp = std::env::current_dir()
+            .expect("current dir")
+            .join("ready.json");
         let err = DemoLaunchConfig::from_lookup(lookup_from(&[(
             "REPO_OBSERVATORY_DEMO_READY_FILE",
-            "/etc/ready.json",
+            non_temp.to_str().expect("utf8"),
         )]))
         .expect_err("non-temp ready file must be refused");
-        assert!(err.contains("temporary directory"));
+        assert!(err.contains("temporary directory"), "unexpected error: {err}");
 
         let dir = TempDir::new().expect("temp dir");
         let target = dir.path().join("ready.json");
