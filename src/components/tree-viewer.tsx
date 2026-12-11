@@ -46,7 +46,9 @@ import {
 } from "@/lib/tauri-api";
 import {
   buildChangedStatusIndex,
+  canOpenSelectedTreeFile,
   filterTreeEntries,
+  findLoadedTreeEntry,
   formatByteSize,
   joinNativeRepoPath,
   splitPreviewLines,
@@ -441,10 +443,24 @@ export function TreeViewer({
 
   const rootLoading = loadingDirs.has("") && !("" in listings);
   const rootError = dirErrors[""];
+  const selectedEntry = useMemo(
+    () => findLoadedTreeEntry(selectedPath, listings),
+    [listings, selectedPath],
+  );
+  const isSensitiveFile = Boolean(
+    preview?.sensitive ?? selectedEntry?.sensitive,
+  );
   const isSensitiveVeiled =
     preview !== null &&
     preview.sensitive &&
     !revealedPaths.has(preview.path);
+  const canOpenFile = canOpenSelectedTreeFile({
+    selectedPath,
+    preview,
+    previewLoading,
+    selectedEntry,
+    revealedPaths,
+  });
   const previewLines = useMemo(
     () =>
       preview && !preview.binary && !isSensitiveVeiled
@@ -569,7 +585,7 @@ export function TreeViewer({
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5">
               {selectedFileName ? (
-                preview?.sensitive ? (
+                isSensitiveFile ? (
                   <LockIcon
                     aria-hidden
                     className="size-3.5 shrink-0 text-warning/80"
@@ -638,26 +654,30 @@ export function TreeViewer({
                   {copied === "content" ? "Copied" : "Content"}
                 </Button>
               ) : null}
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => onOpenEditor(selectedNativePath)}
-                title={`Open file in ${editorLabel}`}
-              >
-                <Code2Icon data-icon="inline-start" />
-                {editorLabel}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => onOpenFinder(selectedNativePath)}
-                title={`Reveal in ${FILE_MANAGER_LABEL}`}
-              >
-                <FolderOpenIcon data-icon="inline-start" />
-                {FILE_MANAGER_LABEL}
-              </Button>
+              {canOpenFile ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenEditor(selectedNativePath)}
+                    title={`Open file in ${editorLabel}`}
+                  >
+                    <Code2Icon data-icon="inline-start" />
+                    {editorLabel}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenFinder(selectedNativePath)}
+                    title={`Reveal in ${FILE_MANAGER_LABEL}`}
+                  >
+                    <FolderOpenIcon data-icon="inline-start" />
+                    {FILE_MANAGER_LABEL}
+                  </Button>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

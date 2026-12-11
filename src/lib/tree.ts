@@ -1,6 +1,7 @@
 import type {
   DirectoryListing,
   FileChange,
+  FilePreview,
   TreeEntry,
 } from "@/lib/contracts";
 
@@ -121,4 +122,50 @@ export function filterTreeEntries(
       entry.path.toLowerCase().includes(needle) ||
       (entry.kind === "dir" && hasMatchingDescendant(entry.path)),
   );
+}
+
+/** Looks up a selected file's `TreeEntry` inside the already-loaded directory listings. */
+export function findLoadedTreeEntry(
+  path: string | null,
+  listingsByPath: Readonly<Record<string, DirectoryListing>>,
+): TreeEntry | null {
+  if (!path) {
+    return null;
+  }
+  const slash = path.lastIndexOf("/");
+  const parentDir = slash > 0 ? path.slice(0, slash) : "";
+  const listing = listingsByPath[parentDir];
+  if (!listing) {
+    return null;
+  }
+  return listing.entries.find((entry) => entry.path === path) ?? null;
+}
+
+/**
+ * Determines whether external open actions (Open in Editor / Reveal in Finder) may be surfaced
+ * for the selected tree file. Fails closed while loading or while a sensitive file remains veiled.
+ */
+export function canOpenSelectedTreeFile({
+  selectedPath,
+  preview,
+  previewLoading,
+  selectedEntry,
+  revealedPaths,
+}: {
+  selectedPath: string | null;
+  preview: Pick<FilePreview, "path" | "sensitive"> | null;
+  previewLoading: boolean;
+  selectedEntry: Pick<TreeEntry, "path" | "sensitive"> | null;
+  revealedPaths: ReadonlySet<string>;
+}): boolean {
+  if (!selectedPath || previewLoading) {
+    return false;
+  }
+  if (preview && preview.path === selectedPath) {
+    return !preview.sensitive || revealedPaths.has(preview.path);
+  }
+  if (selectedEntry && selectedEntry.path === selectedPath) {
+    return !selectedEntry.sensitive || revealedPaths.has(selectedPath);
+  }
+  return false;
 }
