@@ -368,6 +368,39 @@ impl<R: Runtime> AppState<R> {
         Ok(decorated)
     }
 
+    /// Lightweight path lookup for non-Git working-tree reads (`TreeViewer`): validates repository
+    /// id and canonical confinement inside the active root on a blocking thread without scanning
+    /// `.git/objects/`, `refs/`, or `logs/`.
+    pub(super) async fn lookup_repository_path(&self, id: &str) -> Result<PathBuf, AppError> {
+        if !git::is_repository_id(id) {
+            return Err(AppError::new("Repository id is invalid"));
+        }
+        let root = self
+            .current_root()
+            .await
+            .ok_or_else(|| AppError::not_found("Repository not found"))?;
+        let repo_path = {
+            let inner = self.inner.lock().await;
+            inner
+                .metadata
+                .get(id)
+                .map(|meta| meta.path.clone())
+                .ok_or_else(|| AppError::not_found("Repository not found"))?
+        };
+        tokio::task::spawn_blocking(move || {
+            let canonical = crate::platform::canonicalize_path(&repo_path)
+                .map_err(|_| AppError::not_found("Repository folder is no longer available"))?;
+            if !crate::platform::path_is_within(&root, &canonical) || !canonical.is_dir() {
+                return Err(AppError::new(
+                    "Repository path is outside the selected folder",
+                ));
+            }
+            Ok(canonical)
+        })
+        .await
+        .map_err(|_| AppError::new("Could not validate repository path"))?
+    }
+
     pub(super) async fn lookup_metadata(&self, id: &str) -> Result<(PathBuf, GitMetadata), AppError> {
         if !git::is_repository_id(id) {
             return Err(AppError::new("Repository id is invalid"));
@@ -389,10 +422,13 @@ impl<R: Runtime> AppState<R> {
                 "Repository Git metadata is outside the selected folder",
             ));
         }
-        let validated =
-            metadata::validate_repository_metadata(&metadata.path, &root).ok_or_else(|| {
-                AppError::new("Repository Git metadata is outside the selected folder")
-            })?;
+        let path_for_check = metadata.path.clone();
+        let validated = tokio::task::spawn_blocking(move || {
+            metadata::validate_repository_metadata_checked(&path_for_check, &root)
+        })
+        .await
+        .map_err(|_| AppError::new("Could not validate repository Git metadata"))?
+        .map_err(|error| AppError::new(error.user_message()))?;
         Ok((metadata.path, validated))
     }
 
@@ -436,7 +472,8 @@ impl<R: Runtime> AppState<R> {
             activity_fingerprint,
         } = git::observe_status(&path, Some(&binding)).await?;
         let inspection =
-            git::inspect_observed_repository(&path, Some(&binding), status).await?;
+            git::inspect_observed_repository_without_submodules(&path, Some(&binding), status)
+                .await?;
         let mut detail = git::assemble_repository_detail(
             inspection,
             &path,
@@ -575,7 +612,7 @@ impl<R: Runtime> AppState<R> {
             return;
         }
         let Some(root) = self.current_root().await else {
-            self.note_watcher_event(generation);
+            self.clear_watcher_error_if_needed(generation);
             return;
         };
         let excluded = {
@@ -626,15 +663,26 @@ impl<R: Runtime> AppState<R> {
             filtered.push(path);
         }
         if filtered.is_empty() && !rescan {
-            self.note_watcher_event(generation);
+            self.clear_watcher_error_if_needed(generation);
             return;
         }
         if rescan {
-            if !self.within_full_rescan_cooldown(WATCHER_RESCAN_COOLDOWN) {
-                self.watcher_full_rescan_locked(root).await;
+            match self.remaining_full_rescan_cooldown(WATCHER_RESCAN_COOLDOWN) {
+                None => {
+                    self.watcher_full_rescan_locked(root).await;
+                    self.note_watcher_event(generation);
+                    return;
+                }
+                Some(remaining) => {
+                    self.schedule_deferred_rescan(generation, remaining);
+                    if filtered.is_empty() {
+                        self.clear_watcher_error_if_needed(generation);
+                        return;
+                    }
+                    // Continue routing the already-captured paths immediately so active
+                    // repositories refresh without waiting for cooldown to expire.
+                }
             }
-            self.note_watcher_event(generation);
-            return;
         }
 
         let discovery_needed = filtered.iter().any(|path| {
@@ -664,7 +712,7 @@ impl<R: Runtime> AppState<R> {
             return;
         }
         if route.ids.is_empty() {
-            self.note_watcher_event(generation);
+            self.clear_watcher_error_if_needed(generation);
             return;
         }
         // Refs and worktree HEAD changes can leave a repository's status fingerprint unchanged
@@ -724,17 +772,14 @@ impl<R: Runtime> AppState<R> {
                         ),
                     );
                 }
-                match metadata::validate_repository_metadata(&metadata.path, &root) {
-                    None => (
-                        id,
-                        Some(git::failed_summary(
-                            &metadata.path,
-                            "Repository Git metadata is outside the selected folder",
-                            metadata.is_worktree,
-                        )),
-                        format!("unavailable:metadata:{}", metadata.path.to_string_lossy()),
-                    ),
-                    Some(validated) => {
+                let path_for_check = metadata.path.clone();
+                let root_for_check = root.clone();
+                let validation = tokio::task::spawn_blocking(move || {
+                    metadata::validate_repository_metadata_checked(&path_for_check, &root_for_check)
+                })
+                .await;
+                match validation {
+                    Ok(Ok(validated)) => {
                         let (summary, fingerprint) = inspect_watcher_one(
                             metadata.path.clone(),
                             Some(validated),
@@ -746,6 +791,24 @@ impl<R: Runtime> AppState<R> {
                         .await;
                         (id, summary, fingerprint)
                     }
+                    Ok(Err(error)) => (
+                        id,
+                        Some(git::failed_summary(
+                            &metadata.path,
+                            error.user_message(),
+                            metadata.is_worktree,
+                        )),
+                        format!("unavailable:metadata:{}", metadata.path.to_string_lossy()),
+                    ),
+                    Err(_) => (
+                        id,
+                        Some(git::failed_summary(
+                            &metadata.path,
+                            "Could not validate repository Git metadata",
+                            metadata.is_worktree,
+                        )),
+                        format!("unavailable:metadata:{}", metadata.path.to_string_lossy()),
+                    ),
                 }
             });
         }
@@ -790,7 +853,7 @@ impl<R: Runtime> AppState<R> {
             }
             if !informative {
                 drop(inner);
-                self.note_watcher_event(generation);
+                self.clear_watcher_error_if_needed(generation);
                 return;
             }
             let repositories: Vec<RepositorySummary> = snapshot

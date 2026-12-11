@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{Mutex, RwLock};
@@ -41,6 +41,7 @@ fn test_state(
         watcher: Mutex::new(watcher::WatcherManager::new()),
         watcher_health: StdMutex::new(WatcherHealth::default()),
         last_full_scan_at: StdMutex::new(None),
+        pending_rescan: AtomicBool::new(false),
         agents: StdMutex::new(AgentRegistry::default()),
         remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
         remote_events: StdMutex::new(RemoteEventsCache::default()),
@@ -860,4 +861,46 @@ async fn repository_tree_commands_are_confined_and_read_only() {
         .list_repository_directory("ffffffffffffffffffff", None)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn rescan_during_cooldown_routes_captured_paths_and_arms_deferred_rescan() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = crate::platform::canonicalize_path(workspace).unwrap();
+    let alpha = init_git_repo(&workspace, "alpha");
+
+    let state = test_state(&temp, Some(workspace.clone()));
+    let initial = state.get_workspace().await;
+    let generation = state.watcher_generation();
+    assert!(!state.pending_rescan.load(Ordering::Acquire));
+
+    // Immediately after initial scan we are inside WATCHER_RESCAN_COOLDOWN.
+    // A burst setting `rescan = true` alongside captured file paths must still
+    // route and update `alpha` immediately AND arm a deferred full rescan.
+    std::fs::write(alpha.join("file.txt"), "one\nduring-cooldown\n").unwrap();
+    state
+        .handle_watcher_batch(generation, vec![alpha.join("file.txt")], true)
+        .await;
+
+    let after = state.get_workspace().await;
+    assert!(
+        after.revision > initial.revision,
+        "captured paths must still update during rescan cooldown"
+    );
+    let alpha_summary = after
+        .repositories
+        .iter()
+        .find(|repo| repo.path == alpha.to_string_lossy())
+        .unwrap();
+    assert_eq!(alpha_summary.unstaged, 1);
+    assert!(
+        state.pending_rescan.load(Ordering::Acquire),
+        "deferred full rescan should be armed while inside cooldown"
+    );
+
+    // A subsequent full scan commits and clears the pending deferred rescan flag.
+    let _ = state.refresh_workspace().await.unwrap();
+    assert!(!state.pending_rescan.load(Ordering::Acquire));
 }

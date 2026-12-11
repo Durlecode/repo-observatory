@@ -274,7 +274,7 @@ impl<R: Runtime> AppState<R> {
         id: &str,
         dir_path: Option<String>,
     ) -> Result<DirectoryListing, AppError> {
-        let (repo_path, _) = self.lookup_metadata(id).await?;
+        let repo_path = self.lookup_repository_path(id).await?;
         tokio::task::spawn_blocking(move || tree::list_directory(&repo_path, dir_path.as_deref()))
             .await
             .map_err(|_| AppError::new("Could not list directory contents"))?
@@ -285,7 +285,7 @@ impl<R: Runtime> AppState<R> {
         id: &str,
         file_path: String,
     ) -> Result<FilePreview, AppError> {
-        let (repo_path, _) = self.lookup_metadata(id).await?;
+        let repo_path = self.lookup_repository_path(id).await?;
         tokio::task::spawn_blocking(move || tree::read_file_preview(&repo_path, &file_path))
             .await
             .map_err(|_| AppError::new("Could not read file contents"))?

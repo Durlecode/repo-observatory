@@ -1518,7 +1518,17 @@ pub(crate) async fn inspect_observed_repository(
     metadata: Option<&GitMetadata>,
     status: RawStatus,
 ) -> Result<Inspection, AppError> {
-    inspect_observed_repository_with_catalog(repo, metadata, status, None).await
+    inspect_observed_repository_inner(repo, metadata, status, None, true).await
+}
+
+/// Variant used before `assemble_repository_detail`, which runs submodule inspection once with the
+/// workspace correlation catalog in parallel with refs and commits.
+pub(crate) async fn inspect_observed_repository_without_submodules(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    status: RawStatus,
+) -> Result<Inspection, AppError> {
+    inspect_observed_repository_inner(repo, metadata, status, None, false).await
 }
 
 /// Returns true when `<common_dir>/worktrees` exists and contains at least one entry (or cannot
@@ -1560,6 +1570,16 @@ async fn inspect_observed_repository_with_catalog(
     metadata: Option<&GitMetadata>,
     status: RawStatus,
     catalog: Option<&crate::submodules::WorkspaceSubmoduleCatalog>,
+) -> Result<Inspection, AppError> {
+    inspect_observed_repository_inner(repo, metadata, status, catalog, true).await
+}
+
+async fn inspect_observed_repository_inner(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    status: RawStatus,
+    catalog: Option<&crate::submodules::WorkspaceSubmoduleCatalog>,
+    include_submodules: bool,
 ) -> Result<Inspection, AppError> {
     let has_staged = status
         .entries
@@ -1664,8 +1684,11 @@ async fn inspect_observed_repository_with_catalog(
         has_agents_doc: has_agents_doc(repo),
     };
 
-    let submodule_inspection =
-        crate::submodules::inspect_submodules(repo, metadata, catalog).await;
+    let submodule_inspection = if include_submodules {
+        crate::submodules::inspect_submodules(repo, metadata, catalog).await
+    } else {
+        crate::submodules::SubmoduleInspection::default()
+    };
     let submodule_summary =
         crate::submodules::summarize_submodules(&submodule_inspection.submodules);
 
@@ -2340,6 +2363,85 @@ async fn diff_result_from(
     })
 }
 
+/// Checks whether any unmerged (conflicted) index entries exist for `relative_path` (or across the
+/// whole index when `None`) without scanning the working tree.
+async fn has_unmerged_entries(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    relative_path: Option<&str>,
+) -> Result<bool, AppError> {
+    let mut args = vec!["ls-files", "--unmerged", "-z"];
+    if let Some(relative) = relative_path {
+        args.push("--");
+        args.push(relative);
+    }
+    let output = run_git(repo, metadata, &args, GIT_TIMEOUT, STATUS_MAX_BYTES)
+        .await
+        .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.timed_out {
+        return Err(AppError::new("Git status timed out"));
+    }
+    if output.overflow {
+        return Err(AppError::new(
+            "Git status output exceeds the inspection limit",
+        ));
+    }
+    if output.code != Some(0) {
+        return Err(AppError::new("Could not read Git status"));
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+/// Returns true when any ancestor directory of `relative` inside `repo` contains a `.git` marker,
+/// mirroring `git status --ignore-submodules=all` which never reports files inside nested repos.
+fn has_nested_git_ancestor(repo: &Path, relative: &str) -> bool {
+    let mut cursor = repo.to_path_buf();
+    let segments: Vec<&str> = relative.split('/').collect();
+    if segments.len() <= 1 {
+        return false;
+    }
+    for segment in &segments[..segments.len() - 1] {
+        cursor.push(segment);
+        if fs::symlink_metadata(cursor.join(".git")).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks whether a single resolved relative path is an untracked, non-ignored file without
+/// walking unrelated directories in the repository.
+async fn is_untracked_file(
+    repo: &Path,
+    metadata: Option<&GitMetadata>,
+    relative: &str,
+) -> Result<bool, AppError> {
+    if has_nested_git_ancestor(repo, relative) {
+        return Ok(false);
+    }
+    let output = run_git(
+        repo,
+        metadata,
+        &["ls-files", "--others", "--exclude-standard", "-z", "--", relative],
+        GIT_TIMEOUT,
+        STATUS_MAX_BYTES,
+    )
+    .await
+    .map_err(|_| AppError::new("Git command could not be started"))?;
+    if output.timed_out {
+        return Err(AppError::new("Git status timed out"));
+    }
+    if output.overflow {
+        return Err(AppError::new(
+            "Git status output exceeds the inspection limit",
+        ));
+    }
+    if output.code != Some(0) {
+        return Err(AppError::new("Could not read Git status"));
+    }
+    Ok(output.stdout.split('\0').any(|entry| entry == relative))
+}
+
 pub async fn repository_diff(
     repo: &Path,
     metadata: Option<&GitMetadata>,
@@ -2354,12 +2456,7 @@ pub async fn repository_diff(
         let Some(relative) = relative_path.as_deref() else {
             return Err(AppError::new("Untracked diff requires a path"));
         };
-        let status = read_status(repo, metadata).await?;
-        let is_untracked = status
-            .entries
-            .iter()
-            .any(|entry| entry.kind == StatusKind::Untracked && entry.path == relative);
-        if !is_untracked {
+        if !is_untracked_file(repo, metadata, relative).await? {
             return Err(AppError::new(
                 "Path is not an untracked file in this repository",
             ));
@@ -2401,22 +2498,11 @@ pub async fn repository_diff(
         args.push("--cached");
     }
 
-    if request.mode == DiffMode::Unstaged {
-        let status = read_status(repo, metadata).await?;
-        let conflicted = match relative_path.as_deref() {
-            Some(relative) => status
-                .entries
-                .iter()
-                .any(|entry| entry.kind == StatusKind::Conflict && entry.path == relative),
-            None => status
-                .entries
-                .iter()
-                .any(|entry| entry.kind == StatusKind::Conflict),
-        };
-        if conflicted {
-            // A two-way diff against our side instead of an unparsable combined diff.
-            args.push("--ours");
-        }
+    if request.mode == DiffMode::Unstaged
+        && has_unmerged_entries(repo, metadata, relative_path.as_deref()).await?
+    {
+        // A two-way diff against our side instead of an unparsable combined diff.
+        args.push("--ours");
     }
 
     let compare_target = if request.mode == DiffMode::Compare {
@@ -2707,7 +2793,9 @@ pub async fn repository_detail_with_workspace(
     workspace_repos: &[crate::submodules::WorkspaceRepoRef],
 ) -> Result<RepositoryDetail, AppError> {
     ensure_config_safe(Some(metadata)).await?;
-    let inspection = inspect_repository(repo, Some(metadata)).await?;
+    let status = read_status(repo, Some(metadata)).await?;
+    let inspection =
+        inspect_observed_repository_without_submodules(repo, Some(metadata), status).await?;
     assemble_repository_detail(inspection, repo, Some(metadata), workspace_repos).await
 }
 
@@ -3049,5 +3137,76 @@ mod tests {
         fs::write(repo.join(".git").join("FETCH_HEAD"), "fetched\n").unwrap();
         let after_fetch = observe_status(&repo, Some(&metadata)).await.unwrap();
         assert_ne!(after_stage.activity_fingerprint, after_fetch.activity_fingerprint);
+    }
+
+    #[tokio::test]
+    async fn untracked_diff_fast_path_accepts_untracked_and_rejects_tracked_ignored_and_nested_git() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::platform::canonicalize_path(temp.path()).unwrap();
+        let repo = root.join("sample");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_setup_git = |cwd: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git setup command");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+
+        run_setup_git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join(".gitignore"), "ignored.log\n").unwrap();
+        fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+        run_setup_git(&repo, &["add", ".gitignore", "tracked.txt"]);
+        run_setup_git(&repo, &["commit", "-q", "-m", "initial"]);
+
+        fs::write(repo.join("fresh.txt"), "new content\n").unwrap();
+        fs::write(repo.join("ignored.log"), "secret\n").unwrap();
+        let nested = repo.join("sub-repo");
+        fs::create_dir_all(&nested).unwrap();
+        run_setup_git(&nested, &["init", "-q", "-b", "main"]);
+        fs::write(nested.join("inside.txt"), "nested\n").unwrap();
+
+        let metadata = crate::metadata::validate_repository_metadata(&repo, &root)
+            .expect("repository metadata");
+
+        let ok_diff = repository_diff(
+            &repo,
+            Some(&metadata),
+            DiffRequest {
+                mode: DiffMode::Untracked,
+                path: Some("fresh.txt".to_string()),
+                reference: None,
+            },
+        )
+        .await
+        .expect("untracked file diff");
+        assert!(ok_diff.patch.contains("+new content"));
+
+        for rejected in ["tracked.txt", "ignored.log", "sub-repo/inside.txt"] {
+            assert!(
+                repository_diff(
+                    &repo,
+                    Some(&metadata),
+                    DiffRequest {
+                        mode: DiffMode::Untracked,
+                        path: Some(rejected.to_string()),
+                        reference: None,
+                    },
+                )
+                .await
+                .is_err(),
+                "{rejected} must not be accepted as an untracked diff target"
+            );
+        }
     }
 }

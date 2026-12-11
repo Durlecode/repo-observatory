@@ -37,6 +37,7 @@ import type {
   TreeEntry,
 } from "@/lib/contracts";
 import { fileStatusMeta, pluralize } from "@/lib/format";
+import { isSameDirectoryListing, isSameFilePreview } from "@/lib/live-refresh";
 import { FILE_MANAGER_LABEL } from "@/lib/platform";
 import { detectSyntaxLanguage, highlightCodeLines } from "@/lib/syntax";
 import {
@@ -228,10 +229,15 @@ function TreeRows({
   );
 }
 
+const MAX_LIVE_REFRESH_DIRS = 20;
+const LIVE_REFRESH_CONCURRENCY = 4;
+
 export function TreeViewer({
   repositoryId,
   repositoryPath,
   changedFiles,
+  refreshVersion = 0,
+  active = true,
   editorLabel,
   onOpenEditor,
   onOpenFinder,
@@ -240,6 +246,8 @@ export function TreeViewer({
   repositoryId: string;
   repositoryPath: string;
   changedFiles: readonly FileChange[];
+  refreshVersion?: number;
+  active?: boolean;
   editorLabel: string;
   onOpenEditor: (path: string) => void;
   onOpenFinder: (path: string) => void;
@@ -258,6 +266,7 @@ export function TreeViewer({
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [revealedPaths, setRevealedPaths] = useState<Set<string>>(
     () => new Set(),
   );
@@ -265,6 +274,15 @@ export function TreeViewer({
 
   const generationRef = useRef(0);
   const previewRequestRef = useRef(0);
+  const expandedDirsRef = useRef<Set<string>>(new Set());
+  const selectedPathRef = useRef<string | null>(null);
+  const lastRefreshVersionRef = useRef(refreshVersion);
+  const pendingRefreshRef = useRef(false);
+  const silentRefreshInFlightRef = useRef(false);
+  const silentRefreshQueuedRef = useRef(false);
+  const silentRefreshRef = useRef<(manual?: boolean) => Promise<void>>(
+    async () => {},
+  );
 
   const changedIndex = useMemo(
     () => buildChangedStatusIndex(changedFiles),
@@ -365,10 +383,22 @@ export function TreeViewer({
     [],
   );
 
+  useEffect(() => {
+    expandedDirsRef.current = expandedDirs;
+  }, [expandedDirs]);
+
+  useEffect(() => {
+    selectedPathRef.current = selectedPath;
+  }, [selectedPath]);
+
   const resetAndLoadRoot = useCallback(() => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     previewRequestRef.current += 1;
+    expandedDirsRef.current = new Set();
+    selectedPathRef.current = initialSelectedPath;
+    pendingRefreshRef.current = false;
+    silentRefreshQueuedRef.current = false;
     setListings({});
     setLoadingDirs(new Set());
     setDirErrors({});
@@ -384,9 +414,196 @@ export function TreeViewer({
     }
   }, [initialSelectedPath, loadDirectory, loadFile, repositoryId]);
 
+  /**
+   * Non-destructive live refresh: re-reads root, expanded directories, and the
+   * currently previewed file in place without collapsing folders, clearing
+   * revealed sensitive paths, or resetting scroll position.
+   */
+  const silentRefresh = useCallback(
+    async (manual = false) => {
+      if (silentRefreshInFlightRef.current) {
+        silentRefreshQueuedRef.current = true;
+        return;
+      }
+      silentRefreshInFlightRef.current = true;
+      silentRefreshQueuedRef.current = false;
+      if (manual) {
+        setRefreshing(true);
+      }
+
+      const generation = generationRef.current;
+      const dirsToRefresh = [
+        "",
+        ...Array.from(expandedDirsRef.current).slice(0, MAX_LIVE_REFRESH_DIRS),
+      ];
+      const fileToRefresh = selectedPathRef.current;
+
+      try {
+        const updatedListings: Record<string, DirectoryListing> = {};
+        const removedDirs: string[] = [];
+        let rootRefreshError: string | null = null;
+
+        for (
+          let offset = 0;
+          offset < dirsToRefresh.length;
+          offset += LIVE_REFRESH_CONCURRENCY
+        ) {
+          if (generationRef.current !== generation) {
+            return;
+          }
+          const batch = dirsToRefresh.slice(
+            offset,
+            offset + LIVE_REFRESH_CONCURRENCY,
+          );
+          await Promise.all(
+            batch.map(async (dirPath) => {
+              try {
+                const listing = await listRepositoryDirectory(
+                  repositoryId,
+                  dirPath === "" ? null : dirPath,
+                );
+                updatedListings[dirPath] = listing;
+              } catch (error) {
+                if (dirPath === "") {
+                  rootRefreshError = errorMessage(error);
+                } else {
+                  removedDirs.push(dirPath);
+                }
+              }
+            }),
+          );
+        }
+
+        if (generationRef.current !== generation) {
+          return;
+        }
+
+        if (Object.keys(updatedListings).length > 0 || removedDirs.length > 0) {
+          setListings((current) => {
+            let changed = false;
+            const next = { ...current };
+            for (const [dirPath, listing] of Object.entries(updatedListings)) {
+              if (!isSameDirectoryListing(current[dirPath], listing)) {
+                next[dirPath] = listing;
+                changed = true;
+              }
+            }
+            for (const removed of removedDirs) {
+              if (removed in next) {
+                delete next[removed];
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
+        }
+
+        if (removedDirs.length > 0) {
+          setExpandedDirs((current) => {
+            let changed = false;
+            const next = new Set(current);
+            for (const removed of removedDirs) {
+              if (next.delete(removed)) {
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
+        }
+
+        if (rootRefreshError !== null) {
+          setDirErrors((current) => ({ ...current, "": rootRefreshError! }));
+        } else if ("" in updatedListings) {
+          setDirErrors((current) => {
+            if (!("" in current)) {
+              return current;
+            }
+            const next = { ...current };
+            delete next[""];
+            return next;
+          });
+        }
+
+        if (
+          fileToRefresh !== null &&
+          selectedPathRef.current === fileToRefresh
+        ) {
+          const request = previewRequestRef.current + 1;
+          previewRequestRef.current = request;
+          try {
+            const result = await readRepositoryFile(
+              repositoryId,
+              fileToRefresh,
+            );
+            if (
+              generationRef.current !== generation ||
+              previewRequestRef.current !== request ||
+              selectedPathRef.current !== fileToRefresh
+            ) {
+              return;
+            }
+            setPreview((current) =>
+              isSameFilePreview(current, result) ? current : result,
+            );
+            setPreviewError(null);
+          } catch (error) {
+            if (
+              generationRef.current !== generation ||
+              previewRequestRef.current !== request ||
+              selectedPathRef.current !== fileToRefresh
+            ) {
+              return;
+            }
+            setPreviewError(errorMessage(error));
+          }
+        }
+      } finally {
+        silentRefreshInFlightRef.current = false;
+        if (manual) {
+          setRefreshing(false);
+        }
+        if (
+          silentRefreshQueuedRef.current &&
+          generationRef.current === generation
+        ) {
+          silentRefreshQueuedRef.current = false;
+          void silentRefreshRef.current(false);
+        }
+      }
+    },
+    [repositoryId],
+  );
+
+  useEffect(() => {
+    silentRefreshRef.current = silentRefresh;
+  }, [silentRefresh]);
+
   useEffect(() => {
     resetAndLoadRoot();
   }, [resetAndLoadRoot]);
+
+  useEffect(() => {
+    if (refreshVersion === lastRefreshVersionRef.current) {
+      return;
+    }
+    lastRefreshVersionRef.current = refreshVersion;
+    if (!active) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    void silentRefresh(false);
+  }, [active, refreshVersion, silentRefresh]);
+
+  useEffect(() => {
+    if (active && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      void silentRefresh(false);
+    }
+  }, [active, silentRefresh]);
+
+  const handleManualReload = useCallback(() => {
+    void silentRefresh(true);
+  }, [silentRefresh]);
 
   const handleToggleDir = useCallback(
     (dirPath: string) => {
@@ -536,11 +753,11 @@ export function TreeViewer({
             size="icon-xs"
             title="Reload tree"
             aria-label="Reload tree"
-            disabled={rootLoading}
-            onClick={resetAndLoadRoot}
+            disabled={rootLoading || refreshing}
+            onClick={handleManualReload}
             className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
           >
-            {rootLoading ? (
+            {rootLoading || refreshing ? (
               <Spinner className="size-3" />
             ) : (
               <RefreshCwIcon className="size-3" />
