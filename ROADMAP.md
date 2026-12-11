@@ -52,6 +52,16 @@ Repo Observatory is tracked against the code that exists, not a date-bound promi
 - MCP stdio server: JSON-RPC 2.0, one response per line, protocol versions `2025-03-26`/`2025-06-18`/`2025-11-25`, batches, notification handling, 1 MiB line bound, and standard error codes.
 - Six read-only tools (`observatory_overview`, `observatory_alignment_report`, `observatory_repo_detail`, `observatory_repo_diff`, `observatory_active_agents`, and `observatory_list_groups`) with strict schemas, property descriptions, and annotations; fresh snapshots; no data-file access for `initialize`, `ping`, or `tools/list`; no writes to settings or activity.
 
+## Shipped in v0.9.5
+
+- **Live-editing stability, SWR diffs & non-blocking watcher (PR #43)** — eliminated UI flicker, scroll resets, and dropped watcher bursts during active agent edits:
+  - Stale-while-revalidate `DiffViewer` keeping the previous patch and scroll position mounted during background reloads, skipping redundant diff IPC calls when the **Files** tab is hidden or the viewed file's `FileChange` signature is unchanged, paired with a single-flight detail coalescer, clean-to-dirty auto-selection, per-mode file counters, locked initial tab selection, and lazy CSS-hidden tab persistence on the same repository;
+  - Live non-destructive refreshes in **Tree** (preserving expanded folders, scroll position, and selected preview via structural equality) and **Commits** (`HEAD`/ref signature reloads without losing scroll or open commit drawer);
+  - Decoupled non-blocking watcher debounce loop (`watcher.rs`), deferred single-shot cooldown rescan (`pending_rescan`) plus immediate routing of already-captured paths so cooldown windows never silently drop edits, and 2 s throttling on `observatory:watcher-status`;
+  - Checked `.git` metadata re-validation on `spawn_blocking` distinguishing discovery caps (`LimitExceeded`) from real structural errors (`OutsideRoot`), lightweight `lookup_repository_path` for `TreeViewer`, single-pass `inspect_submodules` in repository detail, targeted `git ls-files` fast paths for diff conflict/untracked checks, and conservative wildcard negation in `SimpleGitIgnore`.
+- **Inspector decomposition, `React.memo` render isolation & `ARCHITECTURE.md` overhaul (PR #44)** — decomposed `repository-view.tsx` (1,636 → 432 lines) into memoized header, collapsible worktrees/submodules, and files-pane components; extracted `use-repository-inspector.ts` from `use-observatory.ts`; wrapped all major layout panes in `React.memo` with stabilized primitive-keyed ID sets in `App.tsx` so unrelated repository edits never re-render the active inspector or header; and aligned `docs/ARCHITECTURE.md` with the full `v0.9.4`–`v0.9.5` architecture, IPC contract, security/watcher hardening, and known limitations.
+- **Sensitive-file veil hardening & Node 24 Actions CI (PR #42)** — hid **Open in Editor** and **Open in Finder/Explorer** actions on sensitive files veiled by default in `TreeViewer` until explicitly revealed, and migrated GitHub Actions workflows (`ci.yml`, `release.yml`, `codeql.yml`) to Node 24-compatible action versions.
+
 ## Shipped in v0.9.4
 
 - **Interactive read-only Commit Graph & Commit Inspector** — replaced the bounded 15-commit flat preview in the **Commits** tab with a lazy, zero-dependency SVG swimlane commit graph (`All refs` vs `Current`, initial 80 commits with bounded `Load more` up to 400 commits, quick filter over subject/author/ref/SHA, keyboard navigation, and copyable SHAs):
@@ -173,6 +183,7 @@ pnpm typecheck
 pnpm lint
 pnpm test:parser
 pnpm test:activity
+pnpm test:graph
 pnpm test:rust
 pnpm build
 pnpm build:cli
