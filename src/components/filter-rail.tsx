@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ArrowUpDownIcon } from "lucide-react";
 
 import {
@@ -49,7 +50,7 @@ export interface FilterRailProps {
   onThresholdChange: (next: ActivityThreshold) => void;
 }
 
-export function FilterRail({
+export const FilterRail = memo(function FilterRail({
   radarFilter,
   counts,
   radarSort,
@@ -166,4 +167,4 @@ export function FilterRail({
       </div>
     </div>
   );
-}
+});

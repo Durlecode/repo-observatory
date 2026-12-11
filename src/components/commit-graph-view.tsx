@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircleIcon,
   ArrowDownIcon,
@@ -205,7 +205,7 @@ function RefBadgePill({
   );
 }
 
-export function CommitGraphView({
+export const CommitGraphView = memo(function CommitGraphView({
   repositoryId,
   commits,
   branches = [],
@@ -769,4 +769,4 @@ export function CommitGraphView({
       ) : null}
     </div>
   );
-}
+});

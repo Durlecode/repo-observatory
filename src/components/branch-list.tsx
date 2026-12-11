@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -200,7 +200,7 @@ function BranchRow({
   );
 }
 
-export function BranchList({
+export const BranchList = memo(function BranchList({
   branches,
   baseRef,
   truncated,
@@ -331,4 +331,4 @@ export function BranchList({
       </div>
     </div>
   );
-}
+});

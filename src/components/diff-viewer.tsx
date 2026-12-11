@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import {
   AlertCircleIcon,
   FileWarningIcon,
@@ -311,7 +311,7 @@ function FileHeader({ file }: { file: ParsedDiffFile }) {
   );
 }
 
-export function DiffViewer({
+export const DiffViewer = memo(function DiffViewer({
   diff,
   loading,
   error,
@@ -477,4 +477,4 @@ export function DiffViewer({
       </div>
     </div>
   );
-}
+});

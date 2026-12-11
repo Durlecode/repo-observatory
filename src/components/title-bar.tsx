@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { memo, type RefObject } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -65,7 +65,7 @@ export interface TitleBarProps {
   onOpenSettings: () => void;
 }
 
-export function TitleBar({
+export const TitleBar = memo(function TitleBar({
   root,
   recentRoots,
   groups,
@@ -422,4 +422,4 @@ export function TitleBar({
       </div>
     </header>
   );
-}
+});
