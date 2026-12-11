@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -756,7 +757,7 @@ function NonGitFolderRow({
   );
 }
 
-export function RepoRadarList({
+export const RepoRadarList = memo(function RepoRadarList({
   root = null,
   repositories,
   remoteSnapshot = null,
@@ -973,4 +974,4 @@ export function RepoRadarList({
       ) : null}
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircleIcon,
   BinaryIcon,
@@ -232,7 +232,7 @@ function TreeRows({
 const MAX_LIVE_REFRESH_DIRS = 20;
 const LIVE_REFRESH_CONCURRENCY = 4;
 
-export function TreeViewer({
+export const TreeViewer = memo(function TreeViewer({
   repositoryId,
   repositoryPath,
   changedFiles,
@@ -1041,4 +1041,4 @@ export function TreeViewer({
       </div>
     </div>
   );
-}
+});

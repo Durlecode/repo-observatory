@@ -19,73 +19,93 @@ This document is the complete technical reference. The shorter project overview 
 
 ```text
 src/
-  main.tsx                    React entry point, local IBM Plex fonts
-  App.tsx                     root layout, alert banners, radar/inspector shell
+  main.tsx                                React entry point, local IBM Plex fonts
+  App.tsx                                 root layout, alert banners, radar/inspector shell, stabilized props
   components/
-    title-bar.tsx             macOS drag region, root switcher, watcher dot, search, actions
-    filter-rail.tsx           numbered radar filters, sort selector, activity threshold
-    repo-radar-list.tsx       CSS Grid radar, pins, overlay actions
-    status-dot.tsx            6 px state dots and titled FSEvents signal
-    agent-session-badge.tsx   multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
-    command-palette.tsx       ⌘K palette, configurable playbook target, pins, context
-    repository-view.tsx       compact inspector, hygiene, worktrees, tree, commits, branches, remote, diffs
-    branch-list.tsx           bounded read-only local branch inventory (merged, upstream gone)
-    commit-list.tsx           bounded read-only commit preview (recent, ahead, behind)
-    remote-panel.tsx          optional offline Remote tab from local `remote-snapshot.json` cache
-    tree-viewer.tsx           lazy read-only project tree explorer, bounded file preview, syntax highlighting
-    file-icon.tsx             minimal inline SVG language and folder icons (Catppuccin-inspired semantic tokens)
-    change-list.tsx           files in the current mode, corrected Radix viewport
-    diff-viewer.tsx           unified / side-by-side diff (shared parser)
-    settings-dialog.tsx       theme, threshold, editor, menu bar, root, exclusions
-    ui/                       Radix/shadcn primitives (dialog, dropdown-menu, select, switch)
+    title-bar.tsx                         macOS drag region, root/group switcher, watcher dot, search, actions
+    filter-rail.tsx                       numbered radar filters, sort selector, activity threshold
+    repo-radar-list.tsx                   CSS Grid radar, pins, overlay actions, unversioned folders
+    status-dot.tsx                        6 px state dots and titled FSEvents signal
+    agent-session-badge.tsx               multi-agent badge (omp/claude/codex/opencode/aider), Tern focus
+    command-palette.tsx                   ⌘K palette, configurable playbook target, pins, groups, context
+    group-manager-dialog.tsx              create/edit/reorder workspace repository groups
+    repository-view.tsx                   thin memoized inspector orchestrator, locked tab & lazy tab persistence
+    repository-inspector-header.tsx       header, hygiene badges, groups menu, actions, counters, tab switcher
+    repository-collapsible-sections.tsx   collapsible Worktrees and Submodules sections
+    repository-files-pane.tsx             Files tab split pane: mode switcher with counts, ChangeList, DiffViewer
+    commit-graph-view.tsx                 lazy read-only SVG commit graph (All refs / Current, 80–400 cap)
+    commit-graph-rail.tsx                 memoized per-row SVG swimlane rail
+    commit-inspector.tsx                  on-demand commit detail drawer with --first-parent file diffs
+    branch-list.tsx                       bounded read-only local branch inventory (merged, upstream gone)
+    remote-panel.tsx                      optional offline Remote tab from `remote-snapshot.json` + `remote-events.json`
+    remote-changes-dialog.tsx             cross-repository offline remote transitions modal
+    remote-events-section.tsx             per-repository remote transition feed
+    remote-submodules-section.tsx         remote `.gitmodules` drift & mismatch section
+    remote-primitives.tsx                 shared Remote badges and provenance helpers
+    tree-viewer.tsx                       lazy read-only project tree explorer, live-refresh, bounded preview, privacy veil
+    file-icon.tsx                         minimal inline SVG language and folder icons (Catppuccin-inspired tokens)
+    change-list.tsx                       files in the current diff mode, corrected Radix viewport
+    diff-viewer.tsx                       stale-while-revalidate unified / side-by-side diff (shared parser)
+    settings-dialog.tsx                   theme, threshold, editor, menu bar, monitoring, root, exclusions
+    ui/                                   Radix/shadcn primitives (dialog, dropdown-menu, select, switch)
   hooks/
-    use-observatory.ts        IPC, events, repository flash, races
-    use-radar-shortcuts.ts    keyboard shortcuts (⌘K, ⌘R, ⌘,, /, 1–6, j/k/arrows, Escape)
-    use-now.ts                15 s clock for thresholds and relative times
-    use-theme.ts              persistent native theme
+    use-observatory.ts                    workspace snapshots, serialized settings, native events, flashes, actions
+    use-repository-inspector.ts           inspected repo detail, single-flight coalescer, SWR diff effects
+    use-demo-launch.ts                    isolated opt-in demo preset orchestration & readiness signaling
+    use-radar-shortcuts.ts                keyboard shortcuts (⌘K, ⌘R, ⌘,, /, 1–6, j/k/arrows, Escape)
+    use-window-active.ts                  native + browser visibility/minimize state pausing idle timers/animations
+    use-now.ts                            15 s clock paused while window is inactive
+    use-theme.ts                          persistent native theme
   lib/
-    contracts.ts              IPC/event contract (camelCase)
-    tauri-api.ts              typed invoke, listeners, folder picker
-    activity.ts               dates, radar, state dots, filters, hygiene, pins
-    agents.ts                 playbooks, ordering, preferred omp session
-    repository-context.ts     escaped local Markdown context
-    clipboard.ts              local copy with WKWebView fallback
-    diff.ts                   unified patch parser
-    format.ts                 compact dates, deltas, separator normalization, English formats
-    remote.ts                 optional offline remote micro-signals and status helpers
-    tree.ts                   byte-size formatting, native path join, Git status tree indexing, filtering
-    file-icons.ts             filename and extension classification for tree glyphs
-    syntax.ts                 curated offline highlight.js/lib/core tokenizer (64 KB / 2,000-line cap, no innerHTML)
-    platform.ts               runtime OS detection, shortcut formatting, default playbook target
-    utils.ts                  cn()
-  styles/globals.css          Tailwind v4 tokens, radar grid, reduced motion
+    contracts.ts                          IPC/event contract (camelCase)
+    tauri-api.ts                          typed invoke, listeners, folder picker
+    activity.ts                           dates, radar, state dots, filters, hygiene, pins
+    agents.ts                             playbooks, ordering, preferred agent session
+    commit-graph.ts                       zero-dependency O(N × L) swimlane layout, ref collapsing, remote overlays
+    groups.ts                             root-scoped repository group matching and ordering
+    live-refresh.ts                       SWR equality helpers, Compare fingerprinting, same-repo reconciliation
+    repository-context.ts                 escaped local Markdown context
+    clipboard.ts                          local copy with WKWebView fallback
+    diff.ts                               unified patch parser
+    format.ts                             compact dates, deltas, separator normalization, English formats
+    remote.ts                             optional offline remote micro-signals, MR reconciliation, event filtering
+    tree.ts                               byte-size formatting, native path join, Git status indexing, privacy veil guards
+    file-icons.ts                         filename and extension classification for tree glyphs
+    syntax.ts                             curated offline highlight.js/lib/core tokenizer (64 KB / 2,000-line cap, no innerHTML)
+    platform.ts                           runtime OS detection, shortcut formatting, default playbook target
+    utils.ts                              cn()
+  styles/globals.css                      Tailwind v4 tokens, radar grid, reduced motion
 
 src-tauri/
   src/app/                    AppState, Tauri lifecycle, scan/watcher routing, agent registry, IPC commands
-    mod.rs                    AppState core, watcher health, tray/publish, initialize, build/run
-    scan.rs                   bounded discovery, inspect_one, watcher batch routing, detail/diff
+    mod.rs                    AppState core, watcher health/throttling, deferred cooldown rescan, tray/publish, build/run
+    scan.rs                   bounded discovery, inspect_one, watcher batch routing, detail/diff/commit-graph, path lookups
     agents.rs                 AgentRegistry, telemetry polling, focus_agent_session, launch_agent_playbook
-    remote.rs                 optional offline `remote-snapshot.json` cache and non-recursive data-dir watch
+    remote.rs                 optional offline `remote-snapshot.json` & `remote-events.json` caches and data-dir watch
+    demo.rs                   isolated demo launch presets and ephemeral AppData setup
     commands.rs               #[tauri::command] handlers, settings updates, confined open helpers
     tests.rs                  AppState unit & integration tests
   src/editor.rs               read-only macOS/Windows editor detection and confined open
   src/branches.rs             bounded read-only local branch inspection (`for-each-ref`, conditional `--merged`)
+  src/commit_graph.rs         lazy bounded read-only commit graph, commit detail, and --first-parent file diff
+  src/groups.rs               validated persistent repository groups shared across GUI, CLI, and MCP
   src/submodules.rs           bounded read-only `.gitmodules` & gitlink inspection + white-label root correlation
-  src/git.rs                  read-only Git engine, diffs, commits, worktrees (with `prunable`/`outsideRoot`)
+  src/git.rs                  read-only Git engine, diffs (`ls-files` fast paths), commits, worktrees
   src/platform.rs             cross-platform canonicalization (Win32 `\\?\` handling), containment, Git/env resolution, `CREATE_NO_WINDOW`
   src/activity.rs             persistent observed history
   src/settings.rs             persistent settings, pin validation
-  src/metadata.rs             validated scan exclusions and non-Git top-level folder discovery
+  src/metadata.rs             validated scan exclusions, checked confinement preflights, conservative `.gitignore`, non-Git discovery
   src/harness/                optional Tern integration (macOS), multi-agent merge, omp playbooks
     mod.rs                    HarnessKind, AgentSource, PlaybookId, ActiveAgents normalization
     tern.rs                   Tern binary resolution, JSON inspect parsing, local agent merge, focus_block
     playbooks.rs              workspace context formatting, private 0600 briefs, block proof, launch
     tests.rs                  harness unit tests
   src/local_agents.rs         read-only macOS `libproc`, Windows x64 Win32/PEB, and Linux `/proc` local agent detection (no shell, no env reads)
-  src/watcher.rs              FSEvents / ReadDirectoryChangesW, debounce, Tauri events
+  src/watcher.rs              FSEvents / ReadDirectoryChangesW, decoupled non-blocking debounce, Tauri events
   src/tray.rs                 menu bar (macOS) and system tray (Windows) lifecycle
   src/query.rs                headless read-only query context and report formatting
-  src/remote_snapshot.rs      bounded offline reader for optional `remote-snapshot.json` (`schemaVersion: 1`)
+  src/remote_snapshot.rs      bounded offline reader for optional `remote-snapshot.json` (`schemaVersion: 1`, 8 MiB cap)
+  src/remote_events.rs        bounded offline reader for optional `remote-events.json` (`schemaVersion: 1`, 200 events / 1 MiB cap)
   src/mcp.rs                  MCP JSON-RPC stdio server
   src/contracts.rs            serialized IPC types
   src/local_modification.rs   mtime-based local estimate
@@ -118,13 +138,17 @@ pnpm typecheck
 pnpm lint
 pnpm test:parser
 pnpm test:activity
+pnpm test:graph
 pnpm test:rust
 pnpm build
+pnpm build:cli
 ```
 
 - `pnpm test:parser` covers deterministic patch-parser regressions.
-- `pnpm test:activity` covers client helpers: selection and activity thresholds, compact dates (`now`, `3m`, `21h`, `3d`, short date), zero deltas hidden, state dots, hygiene, stable pins that respect every filter, preferred omp sessions, playbooks, and local Markdown copy with newline and control escaping. The Git engine, persistence, scan, local estimate, settings, Tern harness, and filtered scan tests live in `src-tauri/` and run through `pnpm test:rust`.
-- `pnpm build` does not serve a port; Vite emits `dist/`, consumed by Tauri.
+- `pnpm test:activity` covers client helpers: selection and activity thresholds, compact dates (`now`, `3m`, `21h`, `3d`, short date), zero deltas hidden, state dots, hygiene, stable pins that respect every filter, preferred agent sessions, playbooks, local Markdown copy, tree helpers and privacy veil guards, remote signals/events, and live-refresh reconciliation.
+- `pnpm test:graph` covers the zero-dependency SVG commit graph swimlane layout, ref badge collapsing, passive remote overlays, and text filtering.
+- The Git engine, commit graph, persistence, scan, watcher routing, local estimate, settings, groups, submodules, remote snapshot/events, Tern harness, and filtered scan tests live in `src-tauri/` and run through `pnpm test:rust`.
+- `pnpm build` does not serve a port; Vite emits `dist/`, consumed by Tauri. `pnpm build:cli` compiles the headless CLI/MCP binary with `--no-default-features`.
 
 ## Usage
 
@@ -158,17 +182,19 @@ The compact inspector shows the branch, upstream, ahead/behind, index/worktree/u
 
 Repositories on an `agent/*` branch are marked **agent**. Linked worktrees are marked **worktree** and listed with path, branch, HEAD, main worktree, bare or detached state, and Finder/Terminal shortcuts. omp sessions use an **omp** badge: `working` pulses in iris, `idle` stays stable, `unknown` stays visible without inventing state; clicking focuses the session in Tern through IPC, and an error is displayed without opening or closing the inspector.
 
-### Read diffs and commit preview
+### Read diffs, project tree, commit graph, branches, and remote
 
-Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **Staged**, **Untracked**, and **Compare** (`ref...HEAD`). Compare preselects the repository's upstream when it appears in the validated references, otherwise `main`/`origin/main`, otherwise another reference. The file list comes from the full `ref → HEAD` patch, never from the working tree. For a conflicted file, the detail explicitly says **"Conflict: working copy vs. ours (--ours)"**. The viewer keeps both **unified** and **side-by-side** views with Git line numbers.
+The inspector locks its initial default tab (`Commits` on clean diverged repositories, otherwise `Files`) once per repository so subsequent live edits or commits never switch tabs under the user's feet. Visited tabs stay lazily mounted per repository (hidden via CSS while inactive, with zero background IPC until re-activated) so switching between **Files**, **Tree**, and **Commits** preserves scroll position, expanded folders, pagination, and open drawers.
 
-The **Tree** tab provides a strictly lazy, read-only project explorer (`src-tauri/src/tree.rs`): nothing is scanned until the tab is opened, directories load on demand (capped at 500 entries per directory, `.git/` excluded, noisy build/dependency folders dimmed, symlinks never followed, local Git status badges cross-referenced from `detail.files`), and file previews are bounded to 256 KiB with binary detection, tabular line numbers, and a local click-to-reveal privacy veil on sensitive filenames (`.env*`, `*.pem`, `*.key`, etc.).
+Four diff modes under the **Files** tab: **Unstaged** (including conflicts), **Staged**, **Untracked**, and **Compare** (`ref...HEAD`), with compact non-zero file counts on the worktree modes. Compare preselects the repository's upstream when it appears in the validated references, otherwise `main`/`origin/main`, otherwise another reference. The file list comes from the full `ref → HEAD` patch, never from the working tree, and pure working-tree edits do not re-run Compare diffs while `HEAD`, refs, and `lastFetch` remain unchanged. For a conflicted file, the detail explicitly says **"Conflict: working copy vs. ours (--ours)"**. The viewer keeps both **unified** and **side-by-side** views with Git line numbers and uses stale-while-revalidate refreshes (keeping existing DOM mounted and preserving object identity when unchanged so scroll position and text selection survive live agent edits). Transitions from a clean repository to dirty automatically select the first changed file (switching to **Untracked** or **Staged** if **Unstaged** is empty).
 
-The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) shows a read-only, bounded `git log` preview under the same `process.rs` hardening and 128 KiB output cap: up to 15 commits ahead of upstream, up to 15 commits behind upstream (local view, no `fetch`), and the last 15 commits on `HEAD`. Clicking a commit's short hash copies the full SHA.
+The **Tree** tab provides a strictly lazy, read-only project explorer (`src-tauri/src/tree.rs`, confined via lightweight `lookup_repository_path` without walking `.git/objects/`): nothing is scanned until the tab is opened, directories load on demand (capped at 500 entries per directory, `.git/` excluded, noisy build/dependency folders dimmed, symlinks never followed, local Git status badges cross-referenced from `detail.files`), and file previews are bounded to 256 KiB with binary detection, tabular line numbers, and a fail-closed local click-to-reveal privacy veil on sensitive filenames (`.env*`, `*.pem`, `*.key`, etc.) that hides **Open in Editor** and **Reveal in Finder/Explorer** while loading or veiled. On repository updates, `TreeViewer` silently refreshes the root, expanded directories (up to 20), and the open file preview in place without collapsing folders, resetting scroll, or clearing revealed sensitive paths.
+
+The **Commits** tab (also reachable by clicking the upstream `↑`/`↓` badge, and opened by default on clean repositories with ahead/behind divergence) renders a lazy, zero-dependency, strictly read-only SVG **Commit Graph** (`src-tauri/src/commit_graph.rs`, `src/lib/commit-graph.ts`, `src/components/commit-graph-view.tsx`) under the same `process.rs` hardening and a 512 KiB output cap: switchable between **All refs** and **Current** branch, progressively paginated from 80 up to 400 commits (re-fetching from tip for topological consistency), with collapsed ref pills (`main · origin`), secondary worktree markers, passive optional `remote-snapshot.json` badges (`#PR` + CI dot, `remote moved`), text filtering, and keyboard navigation (`↑`/`↓`/`Esc` gated on active tab). Clicking any commit opens the on-demand **Commit Inspector** (`commit-inspector.tsx`) showing copyable SHA, commit body, clickable parent jumps, `--first-parent` touched files (handling root commits, `-M` renames, binaries, and merges), and an inline per-file `DiffViewer`. Graph live refreshes track all local branch head hashes so commits on secondary branches or linked worktrees update **All refs** seamlessly.
 
 The **Branches** tab (also reachable by clicking the branch badge in the inspector header) lists up to 100 local branches under `refs/heads/` sorted by most recent committer date, with factual signals (`current`, `worktree`, `agent`, `merged` via strict Git ancestry against local `main` → `master` → `HEAD`, and `upstream gone` from `[gone]`), upstream divergence, short commit hash, relative commit age with exact tooltip, and click-to-copy branch name. The radar also surfaces a compact hygiene pill when a repository has non-zero merged or `[gone]` branches, with a tooltip explaining that the view is strictly local (no `git fetch` or deletion).
 
-When an optional offline `remote-snapshot.json` cache (`schemaVersion: 1`, bounded to 8 MiB, written externally into the OS data folder for the active root) is present, the radar adds discrete micro-signals (`drift`, open MR/PR count, `CI ✕`) with source and freshness tooltips (`via repo-observatory-remote · <age>`), and the inspector displays a **Remote** tab (probe/fetch state, default-branch CI and failed jobs, open MR/PRs, latest remote commits, and latest release, with copyable SHAs/URLs and zero external navigation). When a newer repository error or degraded host state (`authMissing`, `unreachable`, `degraded`) supersedes older probe, fetch, or forge payloads, the Remote tab attenuates green success badges (such as `in sync (cached)`) and marks preserved sections as `cached` with a failure-reason tooltip. When the file is absent, invalid, or targets a different root, the reader returns `None` silently and the interface remains unchanged.
+When optional offline `remote-snapshot.json` (`schemaVersion: 1`, 8 MiB cap) and `remote-events.json` (`schemaVersion: 1`, max 200 transitions / 1 MiB cap) caches written externally into the OS data folder match the active root, the title bar surfaces a compact remote transitions pill opening `RemoteChangesDialog`, the radar adds discrete micro-signals (`drift`, open MR/PR count, `CI ✕`, submodule drift) with provenance tooltips (`via repo-observatory-remote · <age>`), and the inspector displays a **Remote** tab (probe/fetch state, `.gitmodules` remote submodule drift, default-branch CI and failed jobs, open MR/PRs with `unresolvedDiscussions`, `isCurrentBranch`, and `isAgentBranch` indicators, latest remote commits, latest release, and per-repository transition log, with copyable SHAs/URLs and zero external navigation). When a newer repository error or degraded host state (`authMissing`, `unreachable`, `degraded`) supersedes older probe, fetch, or forge payloads, the Remote tab attenuates green success badges and marks preserved sections as `cached` with a failure-reason tooltip. When the files are absent, invalid, or target a different root, the readers return `None` silently and the interface remains unchanged.
 
 ### Refresh
 
@@ -251,7 +277,7 @@ The per-repository state dot follows a strict priority: **conflict/error**, then
 
 The GUI radar sorts tiers differently: **live** first, then **conflict/error**, then **dirty**, then **ahead/behind**, then **clean**; each tier sorts by descending selected date, inspected baseline before absent activity, and name. The headless `overview` sorts **conflict/error** first, then **live**, then **dirty**, then **ahead/behind**, then **clean**. A repository updated by FSEvents triggers a 1.2 s row flash, disabled under `prefers-reduced-motion`.
 
-Filters are **All / Active / Modified / Agents / Align / Conflicts**. "Active" reuses the activity threshold and selected date; "Modified" requires local work or conflicts; "Agents" covers `isAgentBranch`, linked worktrees, repositories with multiple worktrees, and a live omp session; "Align" only looks at `usesLegacyMaster`, `behindUpstream`, and `hasDetachedHead`; "Conflicts" covers conflicts and inspection errors. Pins respect every filter and search: they bypass no predicate, appear first among matching results in recorded priority, and do not mutate the settings list.
+Filters are **All / Active / Modified / Agents / Align / Conflicts**. "Active" reuses the activity threshold and selected date; "Modified" requires local work or conflicts; "Agents" covers `isAgentBranch`, linked worktrees, repositories with multiple worktrees, and any live local agent session (`omp`, `claude`, `codex`, `opencode`, `aider`); "Align" only looks at `usesLegacyMaster`, `behindUpstream`, and `hasDetachedHead`; "Conflicts" covers conflicts and inspection errors. Pins respect every filter and search: they bypass no predicate, appear first among matching results in recorded priority, and do not mutate the settings list.
 
 The underlying parent Git status uses `git status --ignore-submodules=all`: changes inside submodules are not counted in parent file counters. Submodules declared in `.gitmodules` are instead inspected separately during repository detail (`submodules.rs`, capped at 50) for `clean` / `dirty` / `drifted` / `uninitialized` state and white-label intra-workspace correlation by normalized remote URL; the `behindLinkedHead` JSON field is a strict local commit-inequality check (`effective != linked`, rendered as `≠ root HEAD` / `differs from root HEAD`) rather than a remote ancestry claim. `canFastForward` is a hint computed from that local state, not a merge guarantee; neither the app nor the palette performs a merge.
 
@@ -263,8 +289,8 @@ The native app writes into its OS data folder:
 - **Windows:** `%APPDATA%\dev.durlecode.repo-observatory\`
 
 - `activity.json`: observed history, bounded to 500 repositories and 512 KiB, permissions `0600`, atomic write via a temporary file then rename. Each record carries `fingerprintVersion` (defaulting to `1` for legacy v0.9.x records) so formula upgrades re-anchor fingerprints silently per repository (safe across multi-root workspaces) without rewriting `lastChangedAt`.
-- `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, menu-bar icon, activity threshold, theme, excluded folders, and pinned identifiers, permissions `0600`.
-- `remote-snapshot.json` *(optional, read-only input)*: never written or executed by Repo Observatory; read offline with an 8 MiB bound when `schemaVersion === 1` and `root` matches the active workspace, watched non-recursively in the data folder for atomic local updates.
+- `settings.json`: root, `recentRoots` (MRU, capped at 5), `radarSort`, `preferredEditor`, `playbookTarget`, menu-bar icon, activity threshold, theme, `watchWorkspace`, `detectLocalAgents`, excluded folders, `repoGroups`, and pinned identifiers, permissions `0600`.
+- `remote-snapshot.json` & `remote-events.json` *(optional, read-only inputs)*: never written or executed by Repo Observatory; read offline with 8 MiB and 1 MiB (max 200 events) bounds when `schemaVersion === 1` and `root` matches the active workspace, watched non-recursively in the data folder for atomic local updates.
 
 The first-run default root is `$HOME/Projects` when that folder exists; an explicit stored root, including an explicitly empty one, always wins. The old Next.js state `.repo-observatory/` is no longer read or written and can remain on disk without effect.
 
@@ -387,61 +413,67 @@ Commands exposed to the frontend:
 - `get_workspace`, `scan_workspace(root)`, `refresh_workspace`;
 - `get_repository_detail(id)`;
 - `get_repository_diff(id, mode, filePath?, compareRef?)`;
+- `get_commit_graph(id, scope?, limit?, skip?)`, `get_commit_detail(id, hash)`, `get_commit_file_diff(id, hash, filePath)`;
 - `list_repository_directory(id, dirPath?)`, `read_repository_file(id, filePath)`;
 - `get_settings`, `update_settings(patch)`;
 - `open_in_finder(path)`, `open_in_terminal(path)`, `open_in_editor(path)`, `get_available_editors()`;
 - `get_active_agents`, `focus_agent_session({ blockId })`, `launch_agent_playbook({ repositoryId, playbook, harness?, customPrompt? })`;
-- `get_remote_snapshot` (returns `RemoteSnapshot | null` strictly offline from `remote-snapshot.json`);
-- `get_watcher_status`, `get_active_agents`, and `get_remote_snapshot` restore state that may precede the subscription.
+- `get_remote_snapshot` and `get_remote_events` (strictly offline reads from `remote-snapshot.json` and `remote-events.json`, returning `null` when absent or unusable);
+- `get_watcher_status`, `get_active_agents`, `get_remote_snapshot`, and `get_remote_events` restore state that may precede event subscriptions;
+- `get_demo_launch`, `report_demo_ready` (opt-in isolated demo/screenshot mode gated on `REPO_OBSERVATORY_DEMO_*`).
 
-`update_settings` returns the complete settings and validates `excludedFolders` / `pinnedRepos` in Rust. The frontend serializes settings writes: an accepted patch is neither lost nor reclassified as failed because another write starts, and an accepted snapshot remains authoritative for the root (including `null`). An exclusion change starts an authoritative scan; the frontend also fetches the revision-ordered snapshot so it does not depend only on event order. An exclusion-save error is attached to that attempt, and the previous banner is cleared after success. `scan_workspace` and `refresh_workspace` return a complete `WorkspaceSnapshot`. A `null` root is cleared through `update_settings`; a textual root goes through `scan_workspace`. IPC rejections are safe strings for the user.
+`update_settings` returns the complete settings and validates `excludedFolders`, `pinnedRepos`, and `repoGroups` in Rust. The frontend serializes settings writes: an accepted patch is neither lost nor reclassified as failed because another write starts, and an accepted snapshot remains authoritative for the root (including `null`). An exclusion change starts an authoritative scan; the frontend also fetches the revision-ordered snapshot so it does not depend only on event order. An exclusion-save error is attached to that attempt, and the previous banner is cleared after success. `scan_workspace` and `refresh_workspace` return a complete `WorkspaceSnapshot`. A `null` root is cleared through `update_settings`; a textual root goes through `scan_workspace`. IPC rejections are safe strings for the user.
 
 Events:
 
 - `observatory:workspace-updated` → `WorkspaceSnapshot`;
 - `observatory:repo-updated` → `{ repository, reason: "fsevents" }`;
-- `observatory:watcher-status` → `{ active, watchingRoot, lastEventAt, error }`;
+- `observatory:watcher-status` → `{ active, watchingRoot, lastEventAt, error }` (throttled to at most one emission every 2 s during active bursts unless state or error changes);
 - `observatory:select-repo` → `{ id }`;
-- `observatory:agents-updated` → `{ ternAvailable, sessions: [{ repositoryId, harness: "omp", blockId, tabName, title, state }] }`;
+- `observatory:agents-updated` → `{ ternAvailable, sessions: ActiveAgentSession[], unversionedSessions: UnversionedAgentSession[] }`;
 - `observatory:remote-snapshot-updated` → `RemoteSnapshot | null`;
+- `observatory:remote-events-updated` → `RemoteEventsLog | null`;
 - `observatory:window-active` → `boolean` (pauses GPU-composited pulse animations and the periodic relative-clock timer while the desktop window is minimized or hidden).
 
 Every `WorkspaceSnapshot` carries a `revision: number` that is **strictly increasing** on every complete scan, root clear, or affected-repository update. The frontend accepts only a strictly greater revision for **all** sources: the initial snapshot, `scan_workspace`/`refresh_workspace` responses, `update_settings({ root: null })` followed by `get_workspace`, and events. A slow or duplicated response can therefore neither roll state back nor deselect a repository.
 
-An `observatory:repo-updated` event never modifies the repository list: the authoritative snapshot that follows carries updated counters. It only coalesces reloading of the **affected selected detail**. A partial watcher snapshot preserves `scannedAt` and `root` and does not reload the selected detail; a complete scan or root change (`scannedAt`/`root` different) does. Detail and diff requests also carry a generation identifier, and selecting an invalid file immediately invalidates the old patch. Effects and the reload timer are cleaned up on unmount.
+An `observatory:repo-updated` event never modifies the repository list: the authoritative snapshot that follows carries updated counters. In `useRepositoryInspector`, it only coalesces reloading of the **affected selected detail** through a single-flight coalescer (`detailInFlightRef` / `detailReloadQueuedRef`) so a burst of watcher events never drops the trailing edit or spawns overlapping refreshes. A partial watcher snapshot preserves `scannedAt` and `root` and does not reload the selected detail unless the selected repository's own live-refresh signature actually changed (`computeLiveRefreshSignature`); a complete scan or root change (`scannedAt`/`root` different) reloads normally. Background diff reloads stay **stale-while-revalidate** (keeping the previous patch and scroll position mounted without flashing a skeleton) and are skipped when the `Files` tab is inactive (`setFilesTabActive`) or the viewed file's `FileChange` signature has not changed. Detail and diff requests also carry a generation identifier, and selecting an invalid file immediately invalidates the old patch. Major layout panes (`TitleBar`, `FilterRail`, `RepoRadarList`, `RepositoryView` + its header/files/collapsible sub-components, `DiffViewer`, `TreeViewer`, `CommitGraphView`, `BranchList`, `RemotePanel`) are wrapped in `React.memo` with stabilized props so edits in an unrelated repository do not re-render the active inspector or tree. Effects and timers are cleaned up on unmount.
 
-The interface subscribes to all events **before** loading the initial snapshot, then queries `get_watcher_status` and `get_active_agents`. A late initial response never replaces a newer event.
+The interface subscribes to all events **before** loading the initial snapshot, then queries `get_watcher_status`, `get_active_agents`, `get_remote_snapshot`, and `get_remote_events`. A late initial response never replaces a newer event.
 
 ## Security and scope
 
-- **Read-only**: no `fetch`, `pull`, `checkout`, `commit`, `push`, or index mutation. Git is launched with a fixed argv, without a shell, with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, neutralized global/system configuration (with only allowlisted scalar working-tree defaults — `core.autocrlf`, `core.eol`, `core.longpaths` — read once with `--no-includes` and forwarded as fallbacks when not locally overridden in `.git/config` or `config.worktree`), `LC_ALL=C`, `--no-pager --literal-pathspecs`, `core.fsmonitor=false`, `core.quotePath=false`, `core.hooksPath=/dev/null`, explicit `GIT_WORK_TREE` and `GIT_CEILING_DIRECTORIES`, a 5 s timeout (10 s on Windows, 8 s for diffs), and an output cap.
+- **Read-only**: no `fetch`, `pull`, `checkout`, `commit`, `push`, or index mutation. Git is launched with a fixed argv, without a shell, with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, neutralized global/system configuration (`core.excludesFile=/dev/null`, with only allowlisted scalar working-tree defaults — `core.autocrlf`, `core.eol`, `core.longpaths` — read once with `--no-includes` and forwarded as fallbacks when not locally overridden in `.git/config` or `config.worktree`), `LC_ALL=C`, `--no-pager --literal-pathspecs`, `core.fsmonitor=false`, `core.quotePath=false`, `core.hooksPath=/dev/null`, explicit `GIT_WORK_TREE` and `GIT_CEILING_DIRECTORIES`, a 5 s timeout (10 s on Windows, 8 s for diffs), and an output cap.
 - Inherited `GIT_*` variables are removed from Git process environments.
-- Repository identifiers are validated against repositories actually discovered. Diff paths and references are validated against traversal, root escapes, and symlinks.
+- Repository identifiers are validated against repositories actually discovered. For Git inspection and diff commands, `validate_repository_metadata_checked` re-validates `.git` metadata on `spawn_blocking` and explicitly distinguishes structural safety failures (`OutsideRoot`, invalid config/shared index) from non-fatal discovery cap hits (`LimitExceeded`) so large valid repositories are never misreported as security errors. `TreeViewer` directory listing and file reads use a lightweight root-containment lookup (`lookup_repository_path`) rather than re-running full `.git` metadata scans on every folder expansion, while preserving fail-closed path/symlink checks and the secret-file veil (`SimpleGitIgnore` applies conservative wildcard negation so an ambiguous `!` rule never un-hides a sensitive match).
+- Diff inspection uses targeted `git ls-files` fast paths (`--unmerged` / `--others --exclude-standard`) for conflict and untracked checks instead of re-running a full `git status --untracked-files=all` on every file click, and repository detail inspects `.gitmodules` once per call (reusing the same pass for both summary hygiene and submodule rows).
 - `.git` markers must resolve inside the root. Symlinks are not followed by the scan.
 - Repository `include`/`includeIf` directives and `diff.orderFile` are blocked/neutralized; shared-index `sharedindex.*` layouts are rejected case-insensitively.
 - `git status --untracked-files=all` is preceded by a bounded working-tree precheck for nested `.git` markers: depth 64, 8,192 directories, 65,536 entries, and 100 nested markers.
 - The scan is bounded: depth 12, 300 repositories, 800 visited directories, 500 entries per directory, with dependency and artifact folders ignored (`node_modules`, `target`, `.next`, `dist`, `build`, `.venv`, `.pnpm-store`, `.git` children). Tokio concurrency is bounded to 6 on Unix and 4 on Windows, and `activity.json` observations are batched to one atomic flush per scan or watcher batch.
-- The native watcher (FSEvents on macOS, `ReadDirectoryChangesW` on Windows) filters caches and artifacts, ignores `.git/objects/pack` bursts (plus metadata-only modify events on Windows), coalesces events (~350 ms on Unix, 750 ms on Windows), reinspects only affected repositories (routing modify events on already-known `.git` folders to their owners), triggers rediscovery on `.git` add/remove, and enforces an anti-loop rescan cooldown (5 s on Unix, 30 s on Windows).
-- Finder/Terminal openings verify that the path is inside the configured root.
-- **No network call** is made by the application. No HTTP port is opened. GitLab integration, tokens, and `.env` variables have been removed from the interface and runtime.
+- The native watcher (FSEvents on macOS, `ReadDirectoryChangesW` on Windows) runs a decoupled non-blocking debounce loop so live `notify` events keep draining while a previous batch is still being inspected. It filters caches and artifacts, ignores `.git/objects/pack` bursts (plus metadata-only modify events on Windows), coalesces events (~350 ms on Unix, 750 ms on Windows), reinspects only affected repositories (routing modify events on already-known `.git` folders to their owners), triggers rediscovery on `.git` add/remove or overflow/rescan bursts, and enforces an anti-loop rescan cooldown (5 s on Unix, 30 s on Windows) backed by a deferred single-shot `pending_rescan` timer plus immediate routing of any already-captured paths so cooldown hits never silently drop edits.
+- Finder/Terminal/Editor openings verify that the path is inside the configured root and reject sensitive/veiled paths when hidden by default in the file viewer.
+- **No network call** is made by the application. No HTTP port is opened. Remote intelligence is strictly read-only from optional local files (`remote-snapshot.json`, `remote-events.json`) produced out-of-band by the companion CLI.
 - **No Git write by the application**: no `fetch`, no worktree creation, no sync button. Terminal opens an external shell; any Git operation typed there remains the user's responsibility.
-- **Tern is optional**: the application reads no session file, transcript, or omp history. It calls `tern inspect`/focus/launch and displays only returned block metadata. Scan exclusions are validated in Rust; pins are stable, validated identifiers capped at 100.
+- **Tern is optional**: the application reads no session file, transcript, or omp history. It calls `tern inspect`/focus/launch and local process tables to display only live session metadata. Scan exclusions, pins (capped at 100), and repository groups are validated in Rust.
 
 ## Known limitations
 
 - **Activity is not retroactive**: only changes detected during a watcher session or an explicit inspection are dated. A change before the first inspection or during shutdown is dated at resume, with no historical reconstruction.
 - **Activity is unattributed**: it can include index or Git metadata changes triggered outside the app; it identifies no author, commit, or completed work.
 - **Local estimate**: mtime of currently diffed files, recomputed on every inspection and never persisted as activity. Copy, checkout, or another tool can distort it. A filesystem race is possible between `git status` and `lstat` for the same UID.
-- **Bounded persistence**: 500 repositories and 512 KiB. Beyond that, the least recently inspected entries are pruned with a warning. Concurrent writes between two instances are unsupported; one instance per data directory is expected.
-- **Bounded, non-exhaustive scan**: repositories deeper than the limits or beyond the caps are not listed; every reached cap produces a scan warning.
+- **Bounded persistence**: 500 repositories and 512 KiB for `activity.json`. Beyond that, the least recently inspected entries are pruned with a warning. Concurrent writes between two GUI instances are unsupported; one desktop instance per data directory is expected (the headless CLI/MCP server is strictly read-only and may run concurrently).
+- **Bounded, non-exhaustive scan and Git metadata caps**: repositories deeper than the scan limits or beyond the caps are not listed, and `.git/objects`, `.git/refs`, `.git/logs`, or huge working-tree prechecks have explicit caps; every reached cap produces a warning without fabricating zero counts.
+- **Strict `core.excludesFile=/dev/null` isolation**: by design, global Git ignore files (such as `~/.gitignore_global`) are not loaded so untrusted global config cannot influence Git execution. Files ignored only globally (e.g. `.DS_Store`, editor swap files) may therefore appear as untracked unless also listed in the repository's `.gitignore` or `.git/info/exclude`.
+- **Noisy build-directory filter (`NOISY_NAMES`)**: the watcher ignores high-churn build/dependency folders (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `.pnpm-store`) to stay responsive. If a repository deliberately tracks files inside a directory bearing one of those names, live edits inside it require a manual refresh or a change outside the ignored folder.
 - **Local TOCTOU window**: another local process with the same UID can change `.git` markers or symlinks between the working-tree precheck and Git execution. No atomicity is guaranteed without a system lock.
-- **No `git fetch`**: ahead/behind and "last fetch" reflect local state and may be stale.
-- **Status and submodules**: `git status --ignore-submodules=all` ignores changes inside submodules. `canFastForward` is only a local hint, never authorization or a merge guarantee; the palette performs no merge.
+- **No `git fetch`**: ahead/behind and "last fetch" reflect local state and may be stale unless refreshed out-of-band (or observed via the optional `repo-observatory-remote` snapshot).
+- **Status and submodules**: `git status --ignore-submodules=all` ignores changes inside submodules for the parent's working-tree status, so an edit strictly inside a submodule does not change the parent's working-tree fingerprint (the submodule's own dirty/drifted state is tracked via submodule inspection, and submodules are not opened as standalone top-level repositories). `canFastForward` is only a local hint, never authorization or a merge guarantee; the palette performs no merge.
 - **Diffs**: comparison uses `ref...HEAD`; untracked files are not included. For a conflict, only the "working copy vs. ours (`--ours`)" diff is provided. Large patches are truncated and reported; a truncated patch with no usable file is never presented as "no difference".
-- **Worktrees**: bare repositories are not listed as distinct repositories; submodules are not opened separately. Worktree entries are informational.
-- **Tern**: inspection depends on an external `tern` binary and omp. Without them, sessions are unknown and playbooks fail with a native message; the app simulates neither success nor a session. Only metadata of live omp blocks is read, never their content.
-- **Watcher**: depends on FSEvents and native debounce. A repository added deeper may require an explicit rescan. The window may be hidden, but the app must run to observe.
-- **Minimum supported platform validation is a limitation**: `minimumSystemVersion` is `13.3`, but rendering, theme, dialogs, animations, and real event ordering still need validation in WKWebView; the Vite `safari15` target does not substitute for it.
+- **Worktrees**: bare repositories are not listed as distinct repositories; worktree entries are informational.
+- **Tern and live agents**: Tern inspection depends on an external `tern` binary and `omp`. Without them, Tern sessions are absent and playbooks fail with a native message; the app simulates neither success nor a session. Only metadata of live agent processes/blocks is read, never their transcripts or content.
+- **Watcher**: depends on FSEvents (macOS) / `ReadDirectoryChangesW` (Windows) and native debounce. A repository added deeper than the discovery limits will not appear; the window may be hidden, but the app must run to observe.
+- **Platform validation envelope**: `minimumSystemVersion` is `13.3` on macOS, while day-to-day validation runs on current Apple Silicon macOS and automated CI covers macOS Apple Silicon, Windows x64, and Linux x64/arm64 builds and tests; automated end-to-end WKWebView / FSEvents integration tests on macOS 13.3 itself are not part of CI.
 - **No signed package**: the build is not Apple-notarized or signed with a Developer ID. Gatekeeper may warn on first launch.
 
 ## Verification
@@ -453,15 +485,17 @@ pnpm typecheck
 pnpm lint
 pnpm test:parser
 pnpm test:activity
+pnpm test:graph
 pnpm test:rust
 pnpm build
 pnpm build:cli
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --bin repo-observatory-cli
 ```
 
-`test:activity` contains no TypeScript backend tests: the Rust engine covers filtered scan, fingerprints, activity and settings persistence, local estimate, diffs, hygiene, and the Tern harness. Client tests cover deterministic helpers for selection, thresholds, compact dates, deltas, filters, hygiene, pins, preferred omp sessions, playbooks, sorting, and Markdown context. Rust tests cover read-only Git status, `agent/*` branches, worktrees, diff path/reference validation, mtime estimation, activity persistence and pruning, settings/exclusions/pins, hygiene, the Tern harness, and bounded filtered scan. `src-tauri/tests/cli_mcp.rs` additionally covers absence of writes and byte/mtime identity for `settings.json` and `activity.json` (absent, invalid, or present), real Git report counts/lists (legacy master, fast-forward behind, detached HEAD, agent branch/worktree, conflict, dirty, preflight error, `AGENTS.md`, fake Tern session), resolution by identifier/case-insensitive name/relative path/ambiguity/exclusion/`.`, all four diff modes, filters and search, and the real MCP stdio transport (`initialize`, notification without response, six annotated schemas, six successful calls, `-32700`/`-32600`/`-32601`/`-32602` errors, safe business error, unknown types, exact 1 MiB line and overflow, batches without pollution). Client tests cover the parser, activity helpers, compact dates, deltas, state dots, filters/sorts, hygiene, pins, omp sessions, playbooks, and Markdown context. No network build is required for fonts, which are served locally.
+`test:activity` contains no TypeScript backend tests: the Rust engine covers filtered scan, fingerprints, activity and settings persistence, local estimate, diffs, commit graph/detail, tree inspection and veil rules, remote snapshot/events parsing, hygiene, watcher coalescing/routing, and the Tern/agent harness. Client tests cover deterministic helpers for diff parsing (`test:parser`), selection, thresholds, compact dates, deltas, filters, groups, hygiene, pins, live-refresh signatures, preferred agent sessions, playbooks, sorting, Markdown context (`test:activity`), and pure commit-graph lane layout (`test:graph`). `src-tauri/tests/cli_mcp.rs` additionally covers absence of writes and byte/mtime identity for `settings.json` and `activity.json` (absent, invalid, or present), real Git report counts/lists (legacy master, fast-forward behind, detached HEAD, agent branch/worktree, conflict, dirty, preflight error, `AGENTS.md`, fake Tern session), resolution by identifier/case-insensitive name/relative path/ambiguity/exclusion/`.`, all four diff modes, filters and search, and the real MCP stdio transport (`initialize`, notification without response, annotated schemas, successful calls, `-32700`/`-32600`/`-32601`/`-32602` errors, safe business error, unknown types, exact 1 MiB line and overflow, batches without pollution). No network build is required for fonts, which are served locally.
 
-Validation of the native app, WKWebView rendering, dialogs, animations, the macOS package, and real FSEvents event ordering on the declared platform remains outstanding.
+Native desktop rendering, dialogs, theme toggling, commit graph, and demo capture are verified manually and via demo-capture scripts on current macOS; automated WKWebView/FSEvents end-to-end checks on the minimum declared macOS 13.3 target remain manual.
 
 ## Generated and legacy artifacts
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   AlertCircleIcon,
   CloudIcon,
@@ -724,7 +724,7 @@ function ForgeRequestsSection({
 
 const EMPTY_EVENTS: readonly RemoteEvent[] = [];
 
-export function RemotePanel({
+export const RemotePanel = memo(function RemotePanel({
   remote,
   hostHealth,
   snapshotGeneratedAt,
@@ -980,4 +980,4 @@ export function RemotePanel({
       </div>
     </div>
   );
-}
+});

@@ -49,9 +49,11 @@ import type {
 } from "@/lib/contracts";
 import {
   groupsForRoot,
+  normalizeGroupRepoPath,
   resolveGroupMembers,
   toggleRepoInGroup,
 } from "@/lib/groups";
+import { repositoryRelativePath } from "@/lib/format";
 import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
 import { activeRemoteEventsSummary, filterRemoteEvents } from "@/lib/remote";
 import { useDemoLaunch } from "@/hooks/use-demo-launch";
@@ -68,6 +70,7 @@ const EMPTY_REPO_GROUPS: readonly RepoGroup[] = [];
 const EMPTY_SESSIONS: readonly ActiveAgentSession[] = [];
 const EMPTY_UNVERSIONED_SESSIONS: readonly UnversionedAgentSession[] = [];
 const EMPTY_REMOTE_EVENTS: readonly RemoteEvent[] = [];
+const EMPTY_STRING_LIST: readonly string[] = [];
 const MAX_PINNED_REPOS = 100;
 
 function resolveEditorLabel(
@@ -185,7 +188,7 @@ export function App() {
   const radarSort: RadarSort = observatory.settings?.radarSort ?? "priority";
   const playbookTarget: PlaybookTarget =
     observatory.settings?.playbookTarget ?? DEFAULT_PLAYBOOK_TARGET;
-  const recentRoots = observatory.settings?.recentRoots ?? [];
+  const recentRoots = observatory.settings?.recentRoots ?? EMPTY_STRING_LIST;
   const editorLabel = useMemo(
     () =>
       resolveEditorLabel(
@@ -240,9 +243,18 @@ export function App() {
     ? resolvedActiveGroup.matched
     : repositories;
 
+  const scopedRepositoryIdsKey = scopedRepositories
+    .map((repository) => repository.id)
+    .join("\0");
+
   const scopedRepositoryIds = useMemo(
-    () => new Set(scopedRepositories.map((repository) => repository.id)),
-    [scopedRepositories],
+    () =>
+      new Set(
+        scopedRepositoryIdsKey === ""
+          ? EMPTY_STRING_LIST
+          : scopedRepositoryIdsKey.split("\0"),
+      ),
+    [scopedRepositoryIdsKey],
   );
 
   const scopedRemoteEvents = useMemo(() => {
@@ -277,6 +289,45 @@ export function App() {
     return rawEvents.filter((event) => event.repositoryId === detailId);
   }, [observatory.detail?.repository.id, observatory.remoteEvents?.events]);
 
+  // Derive a primitive key for linked submodule paths so unrelated edits in
+  // other workspace repositories never invalidate `memo(RepositoryView)`.
+  const selectedRepoLinkedSubmoduleKey = useMemo(() => {
+    const detail = observatory.detail;
+    if (!root || !detail || !detail.submodules || detail.submodules.length === 0) {
+      return "";
+    }
+    const relPaths = Array.from(
+      new Set(
+        detail.submodules
+          .map((sub) =>
+            sub.linkedRepositoryId
+              ? repositories.find(
+                  (candidate) => candidate.id === sub.linkedRepositoryId,
+                )
+              : undefined,
+          )
+          .filter(
+            (candidate): candidate is RepositorySummary =>
+              candidate !== undefined && candidate.id !== detail.repository.id,
+          )
+          .map((candidate) =>
+            normalizeGroupRepoPath(
+              repositoryRelativePath(root, candidate.path, candidate.name),
+            ),
+          ),
+      ),
+    );
+    return relPaths.join("\0");
+  }, [observatory.detail, repositories, root]);
+
+  const selectedRepoLinkedSubmoduleRelPaths = useMemo(
+    () =>
+      selectedRepoLinkedSubmoduleKey === ""
+        ? EMPTY_STRING_LIST
+        : selectedRepoLinkedSubmoduleKey.split("\0"),
+    [selectedRepoLinkedSubmoduleKey],
+  );
+
   const activeGroupContext = useMemo<ActiveGroupPlaybookContext | null>(() => {
     if (!activeGroup || !resolvedActiveGroup) {
       return null;
@@ -292,15 +343,28 @@ export function App() {
     };
   }, [activeGroup, resolvedActiveGroup]);
 
-  const sessionsByRepository = useMemo(() => {
-    const repositoryIds = new Set(
-      repositories.map((repository) => repository.id),
-    );
-    return groupAgentSessions(
-      observatory.agents?.sessions ?? EMPTY_SESSIONS,
-      repositoryIds,
-    );
-  }, [observatory.agents?.sessions, repositories]);
+  const repositoryIdsKey = repositories
+    .map((repository) => repository.id)
+    .join("\0");
+
+  const repositoryIds = useMemo(
+    () =>
+      new Set(
+        repositoryIdsKey === ""
+          ? EMPTY_STRING_LIST
+          : repositoryIdsKey.split("\0"),
+      ),
+    [repositoryIdsKey],
+  );
+
+  const sessionsByRepository = useMemo(
+    () =>
+      groupAgentSessions(
+        observatory.agents?.sessions ?? EMPTY_SESSIONS,
+        repositoryIds,
+      ),
+    [observatory.agents?.sessions, repositoryIds],
+  );
 
   const unversionedSessionsByPath = useMemo(() => {
     const folderPaths = new Set(nonGitFolders.map((folder) => folder.path));
@@ -690,6 +754,17 @@ export function App() {
     [observatory.settings, reportActionError, root, updateSettings],
   );
 
+  const handleExcludeFolderSync = useCallback(
+    (folderName: string) => {
+      void handleExcludeFolder(folderName);
+    },
+    [handleExcludeFolder],
+  );
+
+  const handleOpenActiveGroupManager = useCallback(() => {
+    handleOpenGroupManager(activeGroup?.id ?? null);
+  }, [activeGroup?.id, handleOpenGroupManager]);
+
   const handleFocusAgentSession = useCallback(
     (blockId: number) => {
       void focusSession(blockId);
@@ -973,7 +1048,7 @@ export function App() {
                 pinned={pinnedRepos.includes(observatory.detail.repository.id)}
                 pinDisabled={pinBusy || observatory.settingsBusy}
                 groups={rootGroups}
-                allRepositories={repositories}
+                linkedSubmoduleRelPaths={selectedRepoLinkedSubmoduleRelPaths}
                 groupsDisabled={observatory.settingsBusy}
                 onTogglePin={handleTogglePin}
                 onToggleGroupMembership={handleToggleGroupMembership}
@@ -1075,9 +1150,7 @@ export function App() {
               onOpenEditor={handleOpenEditor}
               editorLabel={editorLabel}
               onTogglePin={handleTogglePin}
-              onExcludeFolder={(folderName) => {
-                void handleExcludeFolder(folderName);
-              }}
+              onExcludeFolder={handleExcludeFolderSync}
               onOpenPalette={openPalette}
               onFocusAgentSession={handleFocusAgentSession}
             />
@@ -1099,7 +1172,7 @@ export function App() {
           onChooseRoot={chooseRoot}
           onClearRoot={clearRoot}
           groupsCount={rootGroups.length}
-          onOpenGroupManager={() => handleOpenGroupManager(activeGroup?.id ?? null)}
+          onOpenGroupManager={handleOpenActiveGroupManager}
         />
 
         <GroupManagerDialog
