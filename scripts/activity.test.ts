@@ -46,6 +46,15 @@ import {
   toggleRepoInGroup,
   upsertRepoGroup,
 } from "../src/lib/groups";
+import {
+  branchesHeadSignature,
+  compareContextFingerprint,
+  isSameDiffResult,
+  isSameDirectoryListing,
+  isSameFilePreview,
+  reconcileSameRepoDetail,
+  repositorySummaryChanged,
+} from "../src/lib/live-refresh";
 import { abbreviateRoot } from "../src/lib/platform";
 import {
   activeRemoteEventsSummary,
@@ -2019,4 +2028,361 @@ test("v0.3 remote MR branch reconciliation, sorting, submodule badges, and trans
   assert.equal(summary.highestActiveSeverity, "warning");
   assert.equal(remoteEventKindMeta("submoduleDrifted").label, "sub drift");
   assert.equal(remoteEventKindMeta("unknown").label, "transition");
+});
+
+test("live-refresh structural equality preserves references for unchanged diffs, previews, and listings", () => {
+  assert.equal(
+    isSameDiffResult(
+      { patch: "+a\n", binary: false, truncated: false },
+      { patch: "+a\n", binary: false, truncated: false },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameDiffResult(
+      { patch: "+a\n", binary: false, truncated: false },
+      { patch: "+b\n", binary: false, truncated: false },
+    ),
+    false,
+  );
+  assert.equal(
+    isSameFilePreview(
+      {
+        path: "src/app.ts",
+        sizeBytes: 12,
+        binary: false,
+        truncated: false,
+        sensitive: false,
+        content: "const x = 1;",
+      },
+      {
+        path: "src/app.ts",
+        sizeBytes: 12,
+        binary: false,
+        truncated: false,
+        sensitive: false,
+        content: "const x = 1;",
+      },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameFilePreview(
+      {
+        path: "src/app.ts",
+        sizeBytes: 12,
+        binary: false,
+        truncated: false,
+        sensitive: false,
+        content: "const x = 1;",
+      },
+      {
+        path: "src/app.ts",
+        sizeBytes: 12,
+        binary: false,
+        truncated: false,
+        sensitive: false,
+        content: "const x = 2;",
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    isSameDirectoryListing(
+      {
+        path: "src",
+        truncated: false,
+        entries: [{ name: "a.ts", path: "src/a.ts", kind: "file", sizeBytes: 10 }],
+      },
+      {
+        path: "src",
+        truncated: false,
+        entries: [{ name: "a.ts", path: "src/a.ts", kind: "file", sizeBytes: 10 }],
+      },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameDirectoryListing(
+      {
+        path: "src",
+        truncated: false,
+        entries: [{ name: "a.ts", path: "src/a.ts", kind: "file", sizeBytes: 10 }],
+      },
+      {
+        path: "src",
+        truncated: false,
+        entries: [
+          { name: "a.ts", path: "src/a.ts", kind: "file", sizeBytes: 10 },
+          { name: "b.ts", path: "src/b.ts", kind: "file", sizeBytes: 20 },
+        ],
+      },
+    ),
+    false,
+  );
+});
+
+test("reconcileSameRepoDetail avoids destructive reloads in Compare mode, auto-selects on clean-to-dirty, and preserves mounted diffs", () => {
+  const makeDetail = (
+    overrides: Partial<{
+      summary: Partial<ReturnType<typeof repo>>;
+      files: Array<{
+        path: string;
+        status: string;
+        staged: boolean;
+        unstaged: boolean;
+        untracked: boolean;
+        conflicted: boolean;
+        additions: number;
+        deletions: number;
+        binary: boolean;
+      }>;
+      refs: string[];
+      headHash: string;
+      branches: Array<{
+        name: string;
+        shortHash: string;
+        upstream: string | null;
+        upstreamGone: boolean;
+        ahead: number;
+        behind: number;
+        committedAt: string | null;
+        isCurrent: boolean;
+        isAgentBranch: boolean;
+        mergedIntoBase: boolean;
+        worktreePath: string | null;
+      }>;
+    }> = {},
+  ) => ({
+    repository: repo("alpha", overrides.summary),
+    files: overrides.files ?? [],
+    refs: overrides.refs ?? ["main", "origin/main"],
+    commits: {
+      recent: overrides.headHash
+        ? [
+            {
+              hash: overrides.headHash,
+              shortHash: overrides.headHash.slice(0, 7),
+              subject: "feat",
+              author: "Arthur",
+              authoredAt: "2026-12-11T10:00:00.000Z",
+            },
+          ]
+        : [],
+      ahead: [],
+      behind: [],
+      aheadTruncated: false,
+      behindTruncated: false,
+    },
+    branches: overrides.branches ?? [
+      {
+        name: "main",
+        shortHash: "1111111",
+        upstream: "origin/main",
+        upstreamGone: false,
+        ahead: 0,
+        behind: 0,
+        committedAt: null,
+        isCurrent: true,
+        isAgentBranch: false,
+        mergedIntoBase: false,
+        worktreePath: null,
+      },
+    ],
+    branchesTruncated: false,
+  });
+
+  const clean = makeDetail({ headHash: "1111111111111111111111111111111111111111" });
+  const dirtyUnstaged = makeDetail({
+    headHash: "1111111111111111111111111111111111111111",
+    summary: { unstaged: 1, additions: 3 },
+    files: [
+      {
+        path: "src/a.ts",
+        status: "M",
+        staged: false,
+        unstaged: true,
+        untracked: false,
+        conflicted: false,
+        additions: 3,
+        deletions: 0,
+        binary: false,
+      },
+    ],
+  });
+  const dirtyUntracked = makeDetail({
+    headHash: "1111111111111111111111111111111111111111",
+    summary: { untracked: 1, additions: 5 },
+    files: [
+      {
+        path: "src/new.ts",
+        status: "??",
+        staged: false,
+        unstaged: false,
+        untracked: true,
+        conflicted: false,
+        additions: 5,
+        deletions: 0,
+        binary: false,
+      },
+    ],
+  });
+  const afterCommit = makeDetail({
+    headHash: "2222222222222222222222222222222222222222",
+    summary: { ahead: 1 },
+  });
+
+  // 1. Working-tree edits do NOT reload Compare mode (ref...HEAD unchanged).
+  assert.equal(compareContextFingerprint(clean), compareContextFingerprint(dirtyUnstaged));
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: clean,
+      nextDetail: dirtyUnstaged,
+      mode: "compare",
+      diffPath: "src/a.ts",
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "compare",
+      nextPath: "src/a.ts",
+      nextCompareRef: "origin/main",
+      resetDiff: false,
+      resetBranchDiff: false,
+      reloadDiff: false,
+      reloadBranchDiff: false,
+    },
+  );
+
+  // 2. A real commit DOES reload Compare mode without destroying the mounted diff.
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: dirtyUnstaged,
+      nextDetail: afterCommit,
+      mode: "compare",
+      diffPath: "src/a.ts",
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "compare",
+      nextPath: "src/a.ts",
+      nextCompareRef: "origin/main",
+      resetDiff: false,
+      resetBranchDiff: false,
+      reloadDiff: true,
+      reloadBranchDiff: true,
+    },
+  );
+
+  // 3. Clean -> dirty in active Unstaged mode auto-selects the first file.
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: clean,
+      nextDetail: dirtyUnstaged,
+      mode: "unstaged",
+      diffPath: null,
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "unstaged",
+      nextPath: "src/a.ts",
+      nextCompareRef: "origin/main",
+      resetDiff: true,
+      resetBranchDiff: false,
+      reloadDiff: true,
+      reloadBranchDiff: false,
+    },
+  );
+
+  // 4. Clean -> untracked switches from empty Unstaged to Untracked and selects it.
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: clean,
+      nextDetail: dirtyUntracked,
+      mode: "unstaged",
+      diffPath: null,
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "untracked",
+      nextPath: "src/new.ts",
+      nextCompareRef: "origin/main",
+      resetDiff: true,
+      resetBranchDiff: false,
+      reloadDiff: true,
+      reloadBranchDiff: false,
+    },
+  );
+
+  // 5. Explicit empty Staged mode on an already-dirty repo is NOT hijacked.
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: dirtyUnstaged,
+      nextDetail: dirtyUnstaged,
+      mode: "staged",
+      diffPath: null,
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "staged",
+      nextPath: null,
+      nextCompareRef: "origin/main",
+      resetDiff: false,
+      resetBranchDiff: false,
+      reloadDiff: false,
+      reloadBranchDiff: false,
+    },
+  );
+
+  // 6. Staying on the same edited file keeps resetDiff=false (stale-while-revalidate).
+  assert.deepEqual(
+    reconcileSameRepoDetail({
+      previousDetail: dirtyUnstaged,
+      nextDetail: dirtyUnstaged,
+      mode: "unstaged",
+      diffPath: "src/a.ts",
+      compareRef: "origin/main",
+    }),
+    {
+      nextMode: "unstaged",
+      nextPath: "src/a.ts",
+      nextCompareRef: "origin/main",
+      resetDiff: false,
+      resetBranchDiff: false,
+      reloadDiff: true,
+      reloadBranchDiff: false,
+    },
+  );
+
+  // 7. Secondary branch commit changes branchesHeadSignature even when HEAD is stable.
+  const otherBranchMoved = [
+    ...clean.branches,
+    {
+      name: "agent/fix",
+      shortHash: "aaaaaaa",
+      upstream: null,
+      upstreamGone: false,
+      ahead: 0,
+      behind: 0,
+      committedAt: null,
+      isCurrent: false,
+      isAgentBranch: true,
+      mergedIntoBase: false,
+      worktreePath: null,
+    },
+  ];
+  const otherBranchMovedAgain = [
+    ...clean.branches,
+    { ...otherBranchMoved[1]!, shortHash: "bbbbbbb" },
+  ];
+  assert.notEqual(
+    branchesHeadSignature(otherBranchMoved),
+    branchesHeadSignature(otherBranchMovedAgain),
+  );
+
+  // 8. repositorySummaryChanged skips unchanged repos during unrelated full rescans.
+  assert.equal(repositorySummaryChanged(clean.repository, repo("alpha")), false);
+  assert.equal(
+    repositorySummaryChanged(clean.repository, dirtyUnstaged.repository),
+    true,
+  );
 });

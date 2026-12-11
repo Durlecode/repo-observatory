@@ -47,6 +47,7 @@ import type {
   CiState,
   CommitGraphPage,
   CommitGraphScope,
+  LocalBranchInfo,
   RepoRemoteSnapshot,
   RepositoryCommits,
   WorktreeInfo,
@@ -57,6 +58,7 @@ import {
   formatExactDateTime,
   pluralize,
 } from "@/lib/format";
+import { branchesHeadSignature } from "@/lib/live-refresh";
 import { remoteSourceLabel } from "@/lib/remote";
 import { errorMessage, getCommitGraph } from "@/lib/tauri-api";
 import { cn } from "@/lib/utils";
@@ -206,6 +208,7 @@ function RefBadgePill({
 export function CommitGraphView({
   repositoryId,
   commits,
+  branches = [],
   branch,
   upstream,
   ahead,
@@ -216,10 +219,12 @@ export function CommitGraphView({
   remoteGeneratedAt,
   now,
   view,
+  active = true,
   onViewChange,
 }: {
   repositoryId: string;
   commits: RepositoryCommits;
+  branches?: readonly LocalBranchInfo[];
   branch: string;
   upstream: string | null;
   ahead: number;
@@ -230,6 +235,7 @@ export function CommitGraphView({
   remoteGeneratedAt: string | null;
   now: number;
   view: DiffView;
+  active?: boolean;
   onViewChange: (view: DiffView) => void;
 }) {
   const [scope, setScope] = useState<CommitGraphScope>("all");
@@ -246,11 +252,13 @@ export function CommitGraphView({
 
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevRepoRef = useRef(repositoryId);
+  const lastFetchedKeyRef = useRef<string | null>(null);
 
   // Reset per-repository state cleanly when switching repositories.
   useEffect(() => {
     if (prevRepoRef.current !== repositoryId) {
       prevRepoRef.current = repositoryId;
+      lastFetchedKeyRef.current = null;
       setLimit(INITIAL_LIMIT);
       setFilterText("");
       setSelectedHash(null);
@@ -267,7 +275,13 @@ export function CommitGraphView({
     return () => window.clearTimeout(timer);
   }, [copiedHash]);
 
-  // Fingerprint of local repository state that warrants refreshing the graph seamlessly.
+  const branchesSignature = useMemo(
+    () => branchesHeadSignature(branches),
+    [branches],
+  );
+
+  // Fingerprint of local repository state (including every local branch head so
+  // commits on other branches or linked worktrees refresh `All refs` live).
   const refreshKey = [
     repositoryId,
     branch,
@@ -276,12 +290,17 @@ export function CommitGraphView({
     behind,
     refsCount,
     commits.recent[0]?.hash ?? "",
+    branchesSignature,
     remoteRepo?.fetch?.fetchedAt ?? "",
   ].join("|");
 
+  const fetchKey = `${scope}|${limit}|${refreshKey}|${reloadNonce}`;
   const hasExistingPage = page !== null && prevRepoRef.current === repositoryId;
 
   useEffect(() => {
+    if (!active || lastFetchedKeyRef.current === fetchKey) {
+      return;
+    }
     let cancelled = false;
     if (!hasExistingPage) {
       setLoading(true);
@@ -295,6 +314,7 @@ export function CommitGraphView({
         if (cancelled) {
           return;
         }
+        lastFetchedKeyRef.current = fetchKey;
         setPage(nextPage);
         setLoading(false);
         setLoadingMore(false);
@@ -312,7 +332,7 @@ export function CommitGraphView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repositoryId, scope, limit, refreshKey, reloadNonce]);
+  }, [active, fetchKey, repositoryId, scope, limit]);
 
   const aheadHashes = useMemo(
     () => new Set(commits.ahead.map((commit) => commit.hash)),
@@ -389,9 +409,9 @@ export function CommitGraphView({
     }
   }, []);
 
-  // Keyboard navigation: Escape closes inspector; Up/Down steps through visible rows when inspector is open.
+  // Keyboard navigation: Escape closes inspector; Up/Down steps through visible rows when active.
   useEffect(() => {
-    if (!selectedHash) {
+    if (!active || !selectedHash) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -427,7 +447,7 @@ export function CommitGraphView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedHash, visibleRows, handleJumpToCommit]);
+  }, [active, selectedHash, visibleRows, handleJumpToCommit]);
 
   const railWidth = graphCanvasWidth(layout.laneCount);
 

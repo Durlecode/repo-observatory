@@ -18,9 +18,14 @@ import type {
 import { summarizeDiffFiles, type DiffView } from "@/lib/diff";
 import {
   defaultModeFor,
-  filesForMode,
   firstPathForMode,
 } from "@/lib/format";
+import {
+  defaultCompareRefFor,
+  isSameDiffResult,
+  reconcileSameRepoDetail,
+  repositorySummaryChanged,
+} from "@/lib/live-refresh";
 import {
   chooseDirectory,
   errorMessage,
@@ -53,23 +58,6 @@ function watcherLiveStatus(status: WatcherStatus): LiveStatus {
   return status.active ? "live" : "starting";
 }
 
-function defaultCompareRefFor(
-  refs: string[],
-  branch: string,
-  upstream: string | null,
-): string | null {
-  if (upstream !== null && refs.includes(upstream)) {
-    return upstream;
-  }
-  const base = refs.find(
-    (ref) => (ref === "main" || ref === "origin/main") && ref !== branch,
-  );
-  if (base) {
-    return base;
-  }
-  return refs.find((ref) => ref !== branch) ?? refs[0] ?? null;
-}
-
 const EMPTY_WATCHER: WatcherStatus = {
   active: false,
   watchingRoot: null,
@@ -85,6 +73,7 @@ export type ObservatoryController = {
   actionError: string | null;
   selectedId: string | null;
   detail: RepositoryDetail | null;
+  detailVersion: number;
   detailLoading: boolean;
   detailError: string | null;
   mode: DiffMode;
@@ -110,6 +99,7 @@ export type ObservatoryController = {
   remoteEvents: RemoteEventsLog | null;
   flashedRepos: Readonly<Record<string, number>>;
   setView: (view: DiffView) => void;
+  setFilesTabActive: (active: boolean) => void;
   selectRepository: (id: string | null) => void;
   reloadDetail: () => void;
   chooseRoot: () => Promise<boolean>;
@@ -139,6 +129,7 @@ export function useObservatory(): ObservatoryController {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<RepositoryDetail | null>(null);
+  const [detailVersion, setDetailVersion] = useState(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -153,6 +144,7 @@ export function useObservatory(): ObservatoryController {
   const [branchLoading, setBranchLoading] = useState(false);
   const [branchError, setBranchError] = useState<string | null>(null);
   const [diffRevision, setDiffRevision] = useState(0);
+  const [branchDiffRevision, setBranchDiffRevision] = useState(0);
 
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(true);
@@ -194,6 +186,10 @@ export function useObservatory(): ObservatoryController {
   const workspaceRevisionRef = useRef(Number.NEGATIVE_INFINITY);
   const acceptedSnapshotRef = useRef<WorkspaceSnapshot | null>(null);
   const detailRefreshTimerRef = useRef<number | null>(null);
+  const detailRefreshTargetIdRef = useRef<string | null>(null);
+  const detailInFlightIdRef = useRef<string | null>(null);
+  const detailPendingSilentRef = useRef(false);
+  const manualRefreshPendingRef = useRef(false);
 
   const selectedIdRef = useRef<string | null>(null);
   const detailIdRef = useRef<string | null>(null);
@@ -201,7 +197,15 @@ export function useObservatory(): ObservatoryController {
   const modeRef = useRef<DiffMode>("unstaged");
   const diffPathRef = useRef<string | null>(null);
   const compareRefRef = useRef<string | null>(null);
+  const diffRef = useRef<DiffResult | null>(null);
+  const branchDiffRef = useRef<DiffResult | null>(null);
+  const filesTabActiveRef = useRef(true);
+  const pendingDiffReloadRef = useRef(false);
+  const pendingBranchDiffReloadRef = useRef(false);
   const settingsRef = useRef<Settings | null>(null);
+  const loadDetailRef = useRef<
+    (id: string, silent: boolean) => Promise<void>
+  >(async () => {});
 
   const clearSettingsFailure = useCallback(() => {
     const message = settingsFailureMessageRef.current;
@@ -288,9 +292,34 @@ export function useObservatory(): ObservatoryController {
     setActionError(message);
   }, []);
 
+  const setFilesTabActive = useCallback((active: boolean) => {
+    const wasActive = filesTabActiveRef.current;
+    filesTabActiveRef.current = active;
+    if (!active || wasActive) {
+      return;
+    }
+    if (pendingBranchDiffReloadRef.current) {
+      pendingBranchDiffReloadRef.current = false;
+      setBranchDiffRevision((revision) => revision + 1);
+    }
+    if (pendingDiffReloadRef.current) {
+      pendingDiffReloadRef.current = false;
+      setDiffRevision((revision) => revision + 1);
+    }
+  }, []);
+
   const loadDetail = useCallback(async (id: string, silent: boolean) => {
+    // Coalesce bursty silent watcher refreshes behind the active in-flight
+    // read instead of cancelling it and starving live updates.
+    if (silent && detailInFlightIdRef.current === id) {
+      detailPendingSilentRef.current = true;
+      return;
+    }
+
     const request = detailRequestRef.current + 1;
     detailRequestRef.current = request;
+    detailInFlightIdRef.current = id;
+    detailPendingSilentRef.current = false;
 
     if (!silent || detailRef.current === null) {
       setDetailLoading(true);
@@ -308,10 +337,12 @@ export function useObservatory(): ObservatoryController {
       }
 
       const previousId = detailIdRef.current;
+      const previousDetail = previousId === id ? detailRef.current : null;
       detailIdRef.current = id;
       detailRef.current = data;
       setDetail(data);
       setDetailError(null);
+      setDetailVersion((version) => version + 1);
 
       if (previousId !== id) {
         const nextMode = defaultModeFor(data.repository);
@@ -330,51 +361,82 @@ export function useObservatory(): ObservatoryController {
         setDiffPath(nextPath);
         compareRefRef.current = nextRef;
         setCompareRef(nextRef);
+        diffRef.current = null;
+        branchDiffRef.current = null;
+        pendingDiffReloadRef.current = false;
+        pendingBranchDiffReloadRef.current = false;
         setDiff(null);
         setDiffError(null);
-        setDiffLoading(nextPath !== null);
+        setDiffLoading(filesTabActiveRef.current && nextPath !== null);
         setBranchDiff(null);
         setBranchError(null);
         setBranchLoading(false);
-      } else if (modeRef.current === "compare") {
-        const currentRef = compareRefRef.current;
-        if (currentRef === null || !data.refs.includes(currentRef)) {
-          const nextRef = defaultCompareRefFor(
-            data.refs,
-            data.repository.branch,
-            data.repository.upstream,
-          );
-          diffRequestRef.current += 1;
-          branchRequestRef.current += 1;
-          compareRefRef.current = nextRef;
-          setCompareRef(nextRef);
-          diffPathRef.current = null;
-          setDiffPath(null);
-          setDiff(null);
-          setDiffError(null);
-          setDiffLoading(false);
-          setBranchDiff(null);
-          setBranchError(null);
-          setBranchLoading(nextRef !== null);
-        }
-      } else {
-        const available = filesForMode(data.files, modeRef.current);
-        const currentPath = diffPathRef.current;
-        if (
-          currentPath !== null &&
-          !available.some((file) => file.path === currentPath)
-        ) {
-          const nextPath = available[0]?.path ?? null;
-          diffRequestRef.current += 1;
-          diffPathRef.current = nextPath;
-          setDiffPath(nextPath);
-          setDiff(null);
-          setDiffError(null);
-          setDiffLoading(nextPath !== null);
-        }
+        return;
       }
 
-      setDiffRevision((revision) => revision + 1);
+      const currentMode = modeRef.current;
+      const currentPath = diffPathRef.current;
+      const currentCompareRef = compareRefRef.current;
+      const reconciled = reconcileSameRepoDetail({
+        previousDetail,
+        nextDetail: data,
+        mode: currentMode,
+        diffPath: currentPath,
+        compareRef: currentCompareRef,
+      });
+
+      const modeChanged = reconciled.nextMode !== currentMode;
+      const pathChanged = reconciled.nextPath !== currentPath;
+      const refChanged = reconciled.nextCompareRef !== currentCompareRef;
+
+      if (modeChanged) {
+        modeRef.current = reconciled.nextMode;
+        setMode(reconciled.nextMode);
+      }
+      if (refChanged) {
+        compareRefRef.current = reconciled.nextCompareRef;
+        setCompareRef(reconciled.nextCompareRef);
+      }
+      if (pathChanged) {
+        diffPathRef.current = reconciled.nextPath;
+        setDiffPath(reconciled.nextPath);
+      }
+
+      if (reconciled.resetDiff) {
+        diffRequestRef.current += 1;
+        diffRef.current = null;
+        setDiff(null);
+        setDiffError(null);
+        setDiffLoading(
+          filesTabActiveRef.current && reconciled.nextPath !== null,
+        );
+      }
+      if (reconciled.resetBranchDiff) {
+        branchRequestRef.current += 1;
+        branchDiffRef.current = null;
+        setBranchDiff(null);
+        setBranchError(null);
+        setBranchLoading(
+          filesTabActiveRef.current &&
+            reconciled.nextMode === "compare" &&
+            reconciled.nextCompareRef !== null,
+        );
+      }
+
+      if (reconciled.reloadBranchDiff) {
+        if (!filesTabActiveRef.current) {
+          pendingBranchDiffReloadRef.current = true;
+        } else if (!modeChanged && !refChanged) {
+          setBranchDiffRevision((revision) => revision + 1);
+        }
+      }
+      if (reconciled.reloadDiff) {
+        if (!filesTabActiveRef.current) {
+          pendingDiffReloadRef.current = true;
+        } else if (!modeChanged && !pathChanged && !refChanged) {
+          setDiffRevision((revision) => revision + 1);
+        }
+      }
     } catch (error) {
       if (
         !aliveRef.current ||
@@ -390,31 +452,58 @@ export function useObservatory(): ObservatoryController {
         setDetail(null);
       }
     } finally {
-      if (aliveRef.current && detailRequestRef.current === request) {
-        setDetailLoading(false);
+      if (detailRequestRef.current === request) {
+        detailInFlightIdRef.current = null;
+        if (aliveRef.current) {
+          setDetailLoading(false);
+          if (
+            detailPendingSilentRef.current &&
+            selectedIdRef.current === id
+          ) {
+            detailPendingSilentRef.current = false;
+            void loadDetailRef.current(id, true);
+          }
+        }
       }
     }
   }, []);
+
+  useEffect(() => {
+    loadDetailRef.current = loadDetail;
+  }, [loadDetail]);
 
   const cancelScheduledDetailRefresh = useCallback(() => {
     if (detailRefreshTimerRef.current !== null) {
       window.clearTimeout(detailRefreshTimerRef.current);
       detailRefreshTimerRef.current = null;
     }
+    detailRefreshTargetIdRef.current = null;
   }, []);
 
-  /** Coalesces the repo event and the snapshot that follows one watcher batch. */
+  /** Coalesces the repo event and the snapshot that follows one watcher batch without starving bursts. */
   const scheduleDetailRefresh = useCallback(
     (id: string) => {
+      if (detailInFlightIdRef.current === id) {
+        detailPendingSilentRef.current = true;
+        return;
+      }
+      if (
+        detailRefreshTimerRef.current !== null &&
+        detailRefreshTargetIdRef.current === id
+      ) {
+        return;
+      }
       cancelScheduledDetailRefresh();
+      detailRefreshTargetIdRef.current = id;
       detailRefreshTimerRef.current = window.setTimeout(() => {
         detailRefreshTimerRef.current = null;
+        detailRefreshTargetIdRef.current = null;
         if (aliveRef.current && selectedIdRef.current === id) {
-          void loadDetail(id, true);
+          void loadDetailRef.current(id, true);
         }
       }, 120);
     },
-    [cancelScheduledDetailRefresh, loadDetail],
+    [cancelScheduledDetailRefresh],
   );
 
   /** Restarts a short-lived row highlight for one repository update. */
@@ -456,10 +545,19 @@ export function useObservatory(): ObservatoryController {
       detailRequestRef.current += 1;
       diffRequestRef.current += 1;
       branchRequestRef.current += 1;
+      detailInFlightIdRef.current = null;
+      detailPendingSilentRef.current = false;
+      pendingDiffReloadRef.current = false;
+      pendingBranchDiffReloadRef.current = false;
 
       selectedIdRef.current = id;
       detailIdRef.current = null;
       detailRef.current = null;
+      diffRef.current = null;
+      branchDiffRef.current = null;
+      if (id === null) {
+        filesTabActiveRef.current = true;
+      }
       setSelectedId(id);
       setDetail(null);
       setDetailError(null);
@@ -516,14 +614,29 @@ export function useObservatory(): ObservatoryController {
         previous.root !== next.root ||
         previous.scannedAt !== next.scannedAt;
       const activeId = selectedIdRef.current;
+      const manualRefresh = manualRefreshPendingRef.current;
+      if (fullRescan) {
+        manualRefreshPendingRef.current = false;
+      }
       if (activeId !== null) {
-        if (
-          !next.repositories.some((repository) => repository.id === activeId)
-        ) {
+        const nextRepo = next.repositories.find(
+          (repository) => repository.id === activeId,
+        );
+        if (!nextRepo) {
           cancelScheduledDetailRefresh();
           selectRepository(null);
         } else if (fullRescan) {
-          scheduleDetailRefresh(activeId);
+          const previousRepo = previous?.repositories.find(
+            (repository) => repository.id === activeId,
+          );
+          if (
+            manualRefresh ||
+            previous === null ||
+            previous.root !== next.root ||
+            repositorySummaryChanged(previousRepo, nextRepo)
+          ) {
+            scheduleDetailRefresh(activeId);
+          }
         }
       }
 
@@ -544,7 +657,11 @@ export function useObservatory(): ObservatoryController {
    */
   const applyRepositoryUpdate = useCallback(
     (event: RepositoryUpdateEvent) => {
-      flashRepository(event.repository.id);
+      // Skip radar flash timers while the repository inspector is open so
+      // background edits do not trigger extra root re-renders for an unmounted list.
+      if (selectedIdRef.current === null) {
+        flashRepository(event.repository.id);
+      }
       if (selectedIdRef.current === event.repository.id) {
         scheduleDetailRefresh(event.repository.id);
       }
@@ -797,8 +914,16 @@ export function useObservatory(): ObservatoryController {
       compareRef === null
     ) {
       branchRequestRef.current += 1;
+      branchDiffRef.current = null;
+      pendingBranchDiffReloadRef.current = false;
       setBranchDiff(null);
       setBranchError(null);
+      setBranchLoading(false);
+      return;
+    }
+
+    if (!filesTabActiveRef.current) {
+      pendingBranchDiffReloadRef.current = true;
       setBranchLoading(false);
       return;
     }
@@ -806,7 +931,9 @@ export function useObservatory(): ObservatoryController {
     const request = branchRequestRef.current + 1;
     branchRequestRef.current = request;
     let cancelled = false;
-    setBranchLoading(true);
+    if (branchDiffRef.current === null) {
+      setBranchLoading(true);
+    }
     setBranchError(null);
 
     void getRepositoryDiff({ id: selectedId, mode: "compare", compareRef })
@@ -818,7 +945,11 @@ export function useObservatory(): ObservatoryController {
         ) {
           return;
         }
-        setBranchDiff(result);
+        setBranchDiff((current) => {
+          const next = isSameDiffResult(current, result) ? current : result;
+          branchDiffRef.current = next;
+          return next;
+        });
         setBranchLoading(false);
       })
       .catch((error: unknown) => {
@@ -836,7 +967,7 @@ export function useObservatory(): ObservatoryController {
     return () => {
       cancelled = true;
     };
-  }, [compareRef, detailRepositoryId, diffRevision, mode, selectedId]);
+  }, [compareRef, detailRepositoryId, branchDiffRevision, mode, selectedId]);
 
   useEffect(() => {
     if (
@@ -846,8 +977,16 @@ export function useObservatory(): ObservatoryController {
       (mode === "compare" && compareRef === null)
     ) {
       diffRequestRef.current += 1;
+      diffRef.current = null;
+      pendingDiffReloadRef.current = false;
       setDiff(null);
       setDiffError(null);
+      setDiffLoading(false);
+      return;
+    }
+
+    if (!filesTabActiveRef.current) {
+      pendingDiffReloadRef.current = true;
       setDiffLoading(false);
       return;
     }
@@ -855,7 +994,11 @@ export function useObservatory(): ObservatoryController {
     const request = diffRequestRef.current + 1;
     diffRequestRef.current = request;
     let cancelled = false;
-    setDiffLoading(true);
+    // Stale-while-revalidate: keep the existing diff mounted during background
+    // refreshes so scroll position and text selection stay intact.
+    if (diffRef.current === null) {
+      setDiffLoading(true);
+    }
     setDiffError(null);
 
     void getRepositoryDiff({
@@ -872,7 +1015,11 @@ export function useObservatory(): ObservatoryController {
         ) {
           return;
         }
-        setDiff(result);
+        setDiff((current) => {
+          const next = isSameDiffResult(current, result) ? current : result;
+          diffRef.current = next;
+          return next;
+        });
         setDiffLoading(false);
       })
       .catch((error: unknown) => {
@@ -904,6 +1051,7 @@ export function useObservatory(): ObservatoryController {
     const files = summarizeDiffFiles(branchDiff.patch);
     if (!files.some((file) => file.path === diffPath)) {
       diffPathRef.current = null;
+      diffRef.current = null;
       setDiffPath(null);
       setDiff(null);
       setDiffError(null);
@@ -957,6 +1105,7 @@ export function useObservatory(): ObservatoryController {
   const refresh = useCallback(async (): Promise<boolean> => {
     const request = workspaceRequestRef.current + 1;
     workspaceRequestRef.current = request;
+    manualRefreshPendingRef.current = true;
     cancelScheduledDetailRefresh();
     setBusy(true);
     setActionError(null);
@@ -973,6 +1122,7 @@ export function useObservatory(): ObservatoryController {
         return false;
       }
       setActionError(errorMessage(error));
+      manualRefreshPendingRef.current = false;
       return false;
     } finally {
       if (aliveRef.current && workspaceRequestRef.current === request) {
@@ -1103,6 +1253,10 @@ export function useObservatory(): ObservatoryController {
     setMode(next);
     diffRequestRef.current += 1;
     branchRequestRef.current += 1;
+    diffRef.current = null;
+    branchDiffRef.current = null;
+    pendingDiffReloadRef.current = false;
+    pendingBranchDiffReloadRef.current = false;
     setDiff(null);
     setDiffError(null);
     setDiffLoading(false);
@@ -1127,14 +1281,14 @@ export function useObservatory(): ObservatoryController {
       setCompareRef(nextRef);
       diffPathRef.current = null;
       setDiffPath(null);
-      setBranchLoading(nextRef !== null);
+      setBranchLoading(filesTabActiveRef.current && nextRef !== null);
       return;
     }
 
     const nextPath = firstPathForMode(detailRef.current?.files ?? [], next);
     diffPathRef.current = nextPath;
     setDiffPath(nextPath);
-    setDiffLoading(nextPath !== null);
+    setDiffLoading(filesTabActiveRef.current && nextPath !== null);
   }, []);
 
   const selectFile = useCallback((path: string | null) => {
@@ -1143,10 +1297,12 @@ export function useObservatory(): ObservatoryController {
     }
     diffRequestRef.current += 1;
     diffPathRef.current = path;
+    diffRef.current = null;
+    pendingDiffReloadRef.current = false;
     setDiffPath(path);
     setDiff(null);
     setDiffError(null);
-    setDiffLoading(path !== null);
+    setDiffLoading(filesTabActiveRef.current && path !== null);
   }, []);
 
   const changeCompareRef = useCallback((ref: string) => {
@@ -1159,18 +1315,27 @@ export function useObservatory(): ObservatoryController {
       diffRequestRef.current += 1;
       branchRequestRef.current += 1;
       diffPathRef.current = null;
+      diffRef.current = null;
+      branchDiffRef.current = null;
+      pendingDiffReloadRef.current = false;
+      pendingBranchDiffReloadRef.current = false;
       setDiffPath(null);
       setDiff(null);
       setDiffError(null);
       setDiffLoading(false);
       setBranchDiff(null);
       setBranchError(null);
-      setBranchLoading(true);
+      setBranchLoading(filesTabActiveRef.current);
     }
   }, []);
 
   const retryDiff = useCallback(() => {
-    setDiffRevision((revision) => revision + 1);
+    if (modeRef.current === "compare") {
+      setBranchDiffRevision((revision) => revision + 1);
+    }
+    if (diffPathRef.current !== null) {
+      setDiffRevision((revision) => revision + 1);
+    }
   }, []);
 
   const openFinder = useCallback(async (path: string) => {
@@ -1232,6 +1397,7 @@ export function useObservatory(): ObservatoryController {
     actionError,
     selectedId,
     detail,
+    detailVersion,
     detailLoading,
     detailError,
     mode,
@@ -1262,6 +1428,7 @@ export function useObservatory(): ObservatoryController {
     remoteEvents,
     flashedRepos,
     setView,
+    setFilesTabActive,
     selectRepository,
     reloadDetail,
     chooseRoot,

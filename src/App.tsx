@@ -924,8 +924,10 @@ export function App() {
               <RepositoryView
                 root={root}
                 detail={observatory.detail}
+                detailVersion={observatory.detailVersion}
                 detailLoading={observatory.detailLoading}
                 detailError={observatory.detailError}
+                now={now}
                 mode={observatory.mode}
                 diffPath={observatory.diffPath}
                 compareRef={observatory.compareRef}
@@ -940,6 +942,7 @@ export function App() {
                 onSelectFile={observatory.selectFile}
                 onCompareRefChange={observatory.changeCompareRef}
                 onViewChange={observatory.setView}
+                onFilesTabActiveChange={observatory.setFilesTabActive}
                 onRetry={observatory.retryDiff}
                 onClose={handleCloseInspector}
                 onRefresh={reloadDetail}

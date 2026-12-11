@@ -215,6 +215,21 @@ const SKIPPED_DIRECTORIES: &[&str] = &[
     ".local",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataValidationError {
+    OutsideRoot,
+    LimitExceeded,
+}
+
+impl MetadataValidationError {
+    pub fn user_message(self) -> &'static str {
+        match self {
+            Self::OutsideRoot => "Repository Git metadata is outside the selected folder",
+            Self::LimitExceeded => "Repository Git metadata exceeded inspection limits",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitMetadata {
     pub git_dir: PathBuf,
@@ -305,58 +320,45 @@ fn validate_contained_tree(
     budget: &mut usize,
     depth: usize,
     visited: &mut HashSet<PathBuf>,
-) -> bool {
+) -> Result<(), MetadataValidationError> {
     if depth > MAX_METADATA_SCAN_DEPTH {
-        return false;
+        return Err(MetadataValidationError::LimitExceeded);
     }
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
-        Err(error) if is_missing(&error) => return true,
-        Err(_) => return false,
+        Err(error) if is_missing(&error) => return Ok(()),
+        Err(_) => return Err(MetadataValidationError::OutsideRoot),
     };
     let current = if info.file_type().is_symlink() {
-        let target = match crate::platform::canonicalize_path(path) {
-            Ok(target) => target,
-            Err(_) => return false,
-        };
+        let target = crate::platform::canonicalize_path(path)
+            .map_err(|_| MetadataValidationError::OutsideRoot)?;
         if !is_contained(boundary, &target) {
-            return false;
+            return Err(MetadataValidationError::OutsideRoot);
         }
         target
     } else {
         if !is_contained(boundary, path) {
-            return false;
+            return Err(MetadataValidationError::OutsideRoot);
         }
         path.to_path_buf()
     };
-    let info = match fs::metadata(&current) {
-        Ok(info) => info,
-        Err(_) => return false,
-    };
+    let info = fs::metadata(&current).map_err(|_| MetadataValidationError::OutsideRoot)?;
     if !info.is_dir() {
-        return true;
+        return Ok(());
     }
     if !visited.insert(current.clone()) {
-        return true;
+        return Ok(());
     }
-    let entries = match fs::read_dir(&current) {
-        Ok(entries) => entries,
-        Err(_) => return false,
-    };
+    let entries = fs::read_dir(&current).map_err(|_| MetadataValidationError::OutsideRoot)?;
     for entry in entries {
         if *budget == 0 {
-            return false;
+            return Err(MetadataValidationError::LimitExceeded);
         }
         *budget -= 1;
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => return false,
-        };
-        if !validate_contained_tree(&entry.path(), boundary, budget, depth + 1, visited) {
-            return false;
-        }
+        let entry = entry.map_err(|_| MetadataValidationError::OutsideRoot)?;
+        validate_contained_tree(&entry.path(), boundary, budget, depth + 1, visited)?;
     }
-    true
+    Ok(())
 }
 
 fn validate_contained_metadata_path(path: &Path, boundary: &Path) -> bool {
@@ -412,33 +414,29 @@ fn validate_object_directory(
     root: &Path,
     visited: &mut HashSet<PathBuf>,
     depth: usize,
-) -> bool {
+) -> Result<(), MetadataValidationError> {
     if depth > MAX_ALTERNATES_DEPTH {
-        return false;
+        return Err(MetadataValidationError::LimitExceeded);
     }
-    let real = match crate::platform::canonicalize_path(objects_dir) {
-        Ok(real) => real,
-        Err(_) => return false,
-    };
+    let real = crate::platform::canonicalize_path(objects_dir)
+        .map_err(|_| MetadataValidationError::OutsideRoot)?;
     if !is_contained(root, &real) {
-        return false;
+        return Err(MetadataValidationError::OutsideRoot);
     }
     match fs::metadata(&real) {
         Ok(metadata) if metadata.is_dir() => {}
-        _ => return false,
+        _ => return Err(MetadataValidationError::OutsideRoot),
     }
     if !visited.insert(real.clone()) {
-        return true;
+        return Ok(());
     }
 
     let mut budget = MAX_OBJECT_SCAN_ENTRIES;
     let mut tree_visited = HashSet::new();
-    if !validate_contained_tree(&real, root, &mut budget, 0, &mut tree_visited) {
-        return false;
-    }
+    validate_contained_tree(&real, root, &mut budget, 0, &mut tree_visited)?;
 
     match read_contained_marker(&real.join("info/alternates"), root) {
-        MarkerRead::Unsafe => return false,
+        MarkerRead::Unsafe => return Err(MetadataValidationError::OutsideRoot),
         MarkerRead::Absent => {}
         MarkerRead::Text(text) => {
             for line in text.lines() {
@@ -451,20 +449,16 @@ fn validate_object_directory(
                 } else {
                     real.join(value)
                 };
-                let target = match crate::platform::canonicalize_path(target_path) {
-                    Ok(target) => target,
-                    Err(_) => return false,
-                };
+                let target = crate::platform::canonicalize_path(target_path)
+                    .map_err(|_| MetadataValidationError::OutsideRoot)?;
                 if !is_contained(root, &target) {
-                    return false;
+                    return Err(MetadataValidationError::OutsideRoot);
                 }
-                if !validate_object_directory(&target, root, visited, depth + 1) {
-                    return false;
-                }
+                validate_object_directory(&target, root, visited, depth + 1)?;
             }
         }
     }
-    true
+    Ok(())
 }
 
 fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool)> {
@@ -498,19 +492,31 @@ fn resolve_git_directory(directory: &Path, root: &Path) -> Option<(PathBuf, bool
 /// Validates the `.git` marker, worktree gitdir, commondir, object directory, object symlinks and
 /// alternates against the selected root. Any unsafe metadata fails closed.
 pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<GitMetadata> {
-    let directory = crate::platform::canonicalize_path(directory).ok()?;
-    if !is_contained(root, &directory) {
-        return None;
-    }
-    let (git_dir, marker_is_file) = resolve_git_directory(&directory, root)?;
+    validate_repository_metadata_checked(directory, root).ok()
+}
 
-    let common_dir = resolve_common_directory(&git_dir, root)?;
+/// Checked variant of [`validate_repository_metadata`] that distinguishes confinement violations
+/// from bounded-scan ceilings (loose objects, refs, logs, or alternates depth).
+pub fn validate_repository_metadata_checked(
+    directory: &Path,
+    root: &Path,
+) -> Result<GitMetadata, MetadataValidationError> {
+    let directory = crate::platform::canonicalize_path(directory)
+        .map_err(|_| MetadataValidationError::OutsideRoot)?;
+    if !is_contained(root, &directory) {
+        return Err(MetadataValidationError::OutsideRoot);
+    }
+    let (git_dir, marker_is_file) =
+        resolve_git_directory(&directory, root).ok_or(MetadataValidationError::OutsideRoot)?;
+
+    let common_dir =
+        resolve_common_directory(&git_dir, root).ok_or(MetadataValidationError::OutsideRoot)?;
     // A linked worktree's gitdir is distinct from its commondir. A submodule or a plain gitdir
     // file has no commondir redirection and must not be labelled as a worktree.
     let is_worktree = marker_is_file && common_dir != git_dir;
 
     if has_split_index(&git_dir, &common_dir) {
-        return None;
+        return Err(MetadataValidationError::OutsideRoot);
     }
 
     let key_files = [
@@ -533,7 +539,7 @@ pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<Git
         .iter()
         .any(|(path, boundary)| !validate_contained_metadata_path(path, boundary))
     {
-        return None;
+        return Err(MetadataValidationError::OutsideRoot);
     }
     for (tree, boundary, budget) in [
         (
@@ -554,22 +560,16 @@ pub fn validate_repository_metadata(directory: &Path, root: &Path) -> Option<Git
     ] {
         let mut remaining = budget;
         let mut tree_visited = HashSet::new();
-        if !validate_contained_tree(&tree, boundary, &mut remaining, 0, &mut tree_visited) {
-            return None;
-        }
+        validate_contained_tree(&tree, boundary, &mut remaining, 0, &mut tree_visited)?;
     }
 
     let mut visited = HashSet::new();
-    if !validate_object_directory(&common_dir.join("objects"), root, &mut visited, 0) {
-        return None;
-    }
+    validate_object_directory(&common_dir.join("objects"), root, &mut visited, 0)?;
     if common_dir != git_dir && fs::symlink_metadata(git_dir.join("objects")).is_ok() {
-        if !validate_object_directory(&git_dir.join("objects"), root, &mut visited, 0) {
-            return None;
-        }
+        validate_object_directory(&git_dir.join("objects"), root, &mut visited, 0)?;
     }
 
-    Some(GitMetadata {
+    Ok(GitMetadata {
         git_dir,
         common_dir,
         is_worktree,
@@ -679,9 +679,46 @@ struct SimpleGitIgnore {
     any_dirs: HashSet<String>,
 }
 
+/// Conservative glob matcher for `.gitignore` negation segments (`*`, `?`). Character classes
+/// (`[`) and escapes (`\`) fail closed by returning `true` so potentially un-ignored directories
+/// are never skipped during `validate_status_tree`.
+fn conservative_glob_matches(pattern: &str, text: &str) -> bool {
+    if pattern.contains('[') || pattern.contains('\\') {
+        return true;
+    }
+    let pat: Vec<char> = pattern.chars().collect();
+    let txt: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0_usize, 0_usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+
+    while t < txt.len() {
+        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == '*' {
+            star_p = Some(p);
+            p += 1;
+            star_t = t;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
+        }
+    }
+    while p < pat.len() && pat[p] == '*' {
+        p += 1;
+    }
+    p == pat.len()
+}
+
 impl SimpleGitIgnore {
     /// Parses simple, non-negated directory ignore rules from `.gitignore` (and `.git/info/exclude`
-    /// when local). Any wildcard negation disables skipping to stay fail-closed.
+    /// when local). Wildcard negations conservatively drop only matching directory names rather
+    /// than disabling all skipping (so `!.env.example` or `!*.keep` do not force scanning
+    /// `node_modules/` or `target/`).
     fn load(repo: &Path, root: &Path) -> Self {
         let mut texts = Vec::new();
         for candidate in [
@@ -695,6 +732,7 @@ impl SimpleGitIgnore {
         let mut root_dirs = HashSet::new();
         let mut any_dirs = HashSet::new();
         let mut negated_names = HashSet::new();
+        let mut negated_globs: Vec<String> = Vec::new();
 
         for text in &texts {
             for raw_line in text.lines() {
@@ -703,14 +741,24 @@ impl SimpleGitIgnore {
                     continue;
                 }
                 if let Some(negated) = line.strip_prefix('!') {
-                    if negated.contains('*') || negated.contains('?') || negated.contains('[') {
-                        return Self::default();
-                    }
                     let trimmed = negated.trim().trim_start_matches('/').trim_end_matches('/');
-                    if let Some(first) = trimmed.split('/').next() {
-                        if !first.is_empty() {
-                            negated_names.insert(first.to_string());
+                    let Some(first) = trimmed.split('/').next() else {
+                        continue;
+                    };
+                    if first.is_empty() {
+                        continue;
+                    }
+                    if first.contains('*')
+                        || first.contains('?')
+                        || first.contains('[')
+                        || first.contains('\\')
+                    {
+                        if first == "*" || first == "**" {
+                            return Self::default();
                         }
+                        negated_globs.push(first.to_string());
+                    } else {
+                        negated_names.insert(first.to_string());
                     }
                     continue;
                 }
@@ -741,6 +789,18 @@ impl SimpleGitIgnore {
         for name in &negated_names {
             root_dirs.remove(name);
             any_dirs.remove(name);
+        }
+        if !negated_globs.is_empty() {
+            root_dirs.retain(|name| {
+                !negated_globs
+                    .iter()
+                    .any(|pattern| conservative_glob_matches(pattern, name))
+            });
+            any_dirs.retain(|name| {
+                !negated_globs
+                    .iter()
+                    .any(|pattern| conservative_glob_matches(pattern, name))
+            });
         }
 
         Self {
@@ -805,24 +865,28 @@ pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'sta
                     }
                     let mut tree_budget = MAX_REF_SCAN_ENTRIES;
                     let mut tree_visited = HashSet::new();
-                    if !validate_contained_tree(
+                    validate_contained_tree(
                         &common_dir.join("refs"),
                         &common_dir,
                         &mut tree_budget,
                         0,
                         &mut tree_visited,
-                    ) {
-                        return Err(STATUS_UNSAFE_MARKER);
-                    }
+                    )
+                    .map_err(|error| match error {
+                        MetadataValidationError::LimitExceeded => STATUS_SCAN_LIMIT,
+                        MetadataValidationError::OutsideRoot => STATUS_UNSAFE_MARKER,
+                    })?;
                     let mut object_visited = HashSet::new();
-                    if !validate_object_directory(
+                    validate_object_directory(
                         &common_dir.join("objects"),
                         root,
                         &mut object_visited,
                         0,
-                    ) {
-                        return Err(STATUS_UNSAFE_MARKER);
-                    }
+                    )
+                    .map_err(|error| match error {
+                        MetadataValidationError::LimitExceeded => STATUS_SCAN_LIMIT,
+                        MetadataValidationError::OutsideRoot => STATUS_UNSAFE_MARKER,
+                    })?;
                 }
                 Err(error) if is_missing(&error) => {}
                 Err(_) => return Err(STATUS_SCAN_ERROR),
@@ -918,9 +982,16 @@ impl Builder<'_> {
             ));
             return None;
         }
-        let metadata = match validate_repository_metadata(&canonical, self.root) {
-            Some(metadata) => metadata,
-            None => {
+        let metadata = match validate_repository_metadata_checked(&canonical, self.root) {
+            Ok(metadata) => metadata,
+            Err(MetadataValidationError::LimitExceeded) => {
+                self.warnings.push(format!(
+                    "Skipped {}: Git metadata exceeded inspection limits",
+                    display_name(candidate)
+                ));
+                return None;
+            }
+            Err(MetadataValidationError::OutsideRoot) => {
                 self.warnings.push(format!(
                     "Skipped {}: Git metadata resolves outside the selected folder",
                     display_name(candidate)
@@ -1135,5 +1206,67 @@ pub fn discover_repositories_filtered(root: &Path, excluded: &ExcludedFolders) -
         warnings: builder.warnings,
         metadata: builder.found,
         non_git_folders,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_gitignore_negations_preserve_unrelated_ignored_directories() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::platform::canonicalize_path(temp.path()).unwrap();
+        let repo = root.join("app");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join(".gitignore"),
+            "node_modules/\ntarget/\ndist/\n.env*\n!.env.example\n!*.keep\n!dist/*.json\n",
+        )
+        .unwrap();
+
+        let ignored = SimpleGitIgnore::load(&repo, &root);
+        assert!(ignored.is_ignored_dir("node_modules", 0));
+        assert!(ignored.is_ignored_dir("target", 0));
+        // `!dist/*.json` has literal first segment `dist`, so `dist` is conservatively un-skipped.
+        assert!(!ignored.is_ignored_dir("dist", 0));
+
+        // `!target*` matches `target` and drops it while keeping `node_modules`.
+        fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n!target*\n").unwrap();
+        let glob_ignored = SimpleGitIgnore::load(&repo, &root);
+        assert!(glob_ignored.is_ignored_dir("node_modules", 0));
+        assert!(!glob_ignored.is_ignored_dir("target", 0));
+
+        // Catch-all `!*` stays fail-closed and disables all directory skipping.
+        fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n!*\n").unwrap();
+        let catch_all = SimpleGitIgnore::load(&repo, &root);
+        assert!(!catch_all.is_ignored_dir("node_modules", 0));
+        assert!(!catch_all.is_ignored_dir("target", 0));
+    }
+
+    #[test]
+    fn metadata_tree_validation_distinguishes_limit_exceeded_from_outside_root() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::platform::canonicalize_path(temp.path()).unwrap();
+        let dir = root.join("refs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a"), "1").unwrap();
+        fs::write(dir.join("b"), "2").unwrap();
+
+        let mut budget = 1_usize;
+        let mut visited = HashSet::new();
+        assert_eq!(
+            validate_contained_tree(&dir, &root, &mut budget, 0, &mut visited),
+            Err(MetadataValidationError::LimitExceeded)
+        );
+
+        let outside = tempfile::TempDir::new().unwrap();
+        let outside_root = crate::platform::canonicalize_path(outside.path()).unwrap();
+        let mut big_budget = 100_usize;
+        let mut visited_out = HashSet::new();
+        assert_eq!(
+            validate_contained_tree(&outside_root, &root, &mut big_budget, 0, &mut visited_out),
+            Err(MetadataValidationError::OutsideRoot)
+        );
     }
 }

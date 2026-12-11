@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, Runtime, Wry};
 use tokio::sync::{Mutex, RwLock};
@@ -93,11 +93,13 @@ impl Inner {
 }
 
 pub(super) const WINDOW_ACTIVE_EVENT: &str = "observatory:window-active";
+const WATCHER_EVENT_EMIT_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct WatcherHealth {
     generation: u64,
     status: WatcherStatus,
+    last_event_emitted_at: Option<Instant>,
 }
 
 pub struct AppState<R: Runtime = Wry> {
@@ -112,6 +114,7 @@ pub struct AppState<R: Runtime = Wry> {
     watcher: Mutex<watcher::WatcherManager>,
     watcher_health: StdMutex<WatcherHealth>,
     last_full_scan_at: StdMutex<Option<Instant>>,
+    pending_rescan: AtomicBool,
     agents: StdMutex<AgentRegistry>,
     remote_snapshot: StdMutex<RemoteSnapshotCache>,
     remote_events: StdMutex<RemoteEventsCache>,
@@ -175,6 +178,7 @@ impl<R: Runtime> AppState<R> {
             watcher: Mutex::new(watcher::WatcherManager::new()),
             watcher_health: StdMutex::new(WatcherHealth::default()),
             last_full_scan_at: StdMutex::new(None),
+            pending_rescan: AtomicBool::new(false),
             agents: StdMutex::new(AgentRegistry::default()),
             remote_snapshot: StdMutex::new(RemoteSnapshotCache::default()),
             remote_events: StdMutex::new(RemoteEventsCache::default()),
@@ -299,8 +303,10 @@ impl<R: Runtime> AppState<R> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             health.generation += 1;
+            health.last_event_emitted_at = None;
             health.generation
         };
+        self.pending_rescan.store(false, Ordering::Release);
         manager.restart(self.clone(), root, generation);
     }
 
@@ -310,14 +316,40 @@ impl<R: Runtime> AppState<R> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Some(Instant::now());
+        self.pending_rescan.store(false, Ordering::Release);
     }
 
-    pub(super) fn within_full_rescan_cooldown(&self, cooldown: std::time::Duration) -> bool {
+    pub(super) fn remaining_full_rescan_cooldown(&self, cooldown: Duration) -> Option<Duration> {
         let guard = self
             .last_full_scan_at
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.is_some_and(|at| at.elapsed() < cooldown)
+        guard.and_then(|at| {
+            let elapsed = at.elapsed();
+            (elapsed < cooldown).then(|| cooldown.saturating_sub(elapsed))
+        })
+    }
+
+    /// Arms at most one deferred full rescan after cooldown expires so overflow/need_rescan
+    /// bursts are never silently dropped.
+    pub(super) fn schedule_deferred_rescan(self: &Arc<Self>, generation: u64, delay: Duration) {
+        if self.pending_rescan.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            if state.watcher_generation() != generation {
+                return;
+            }
+            if !state.pending_rescan.swap(false, Ordering::AcqRel) {
+                return;
+            }
+            state.handle_watcher_batch(generation, Vec::new(), true).await;
+        });
     }
 
     fn update_watcher_status(&self, generation: u64, update: impl FnOnce(&mut WatcherStatus)) {
@@ -327,6 +359,7 @@ impl<R: Runtime> AppState<R> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if health.generation == generation {
             update(&mut health.status);
+            health.last_event_emitted_at = Some(Instant::now());
             let _ = self.app.emit("observatory:watcher-status", &health.status);
         }
     }
@@ -335,13 +368,44 @@ impl<R: Runtime> AppState<R> {
         self.update_watcher_status(generation, |current| *current = status);
     }
 
+    /// Updates `last_event_at` for meaningful watcher activity and throttles redundant IPC
+    /// emissions while healthy so rapid agent bursts do not trigger root React re-renders.
     fn note_watcher_event(&self, generation: u64) {
-        self.update_watcher_status(generation, |current| {
-            current.last_event_at = Some(now_iso());
-            if current.active {
-                current.error = None;
-            }
-        });
+        let mut health = self
+            .watcher_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if health.generation != generation {
+            return;
+        }
+        let cleared_error = health.status.active && health.status.error.is_some();
+        health.status.last_event_at = Some(now_iso());
+        if health.status.active {
+            health.status.error = None;
+        }
+        let should_emit = cleared_error
+            || health
+                .last_event_emitted_at
+                .map_or(true, |last| last.elapsed() >= WATCHER_EVENT_EMIT_INTERVAL);
+        if should_emit {
+            health.last_event_emitted_at = Some(Instant::now());
+            let _ = self.app.emit("observatory:watcher-status", &health.status);
+        }
+    }
+
+    /// Clears a stale watcher error when a healthy no-op batch arrives without emitting status
+    /// updates during normal idle/unchanged events.
+    fn clear_watcher_error_if_needed(&self, generation: u64) {
+        let mut health = self
+            .watcher_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if health.generation == generation && health.status.active && health.status.error.is_some() {
+            health.status.last_event_at = Some(now_iso());
+            health.status.error = None;
+            health.last_event_emitted_at = Some(Instant::now());
+            let _ = self.app.emit("observatory:watcher-status", &health.status);
+        }
     }
 
     pub(crate) fn note_watcher_error(&self, generation: u64, message: String) {

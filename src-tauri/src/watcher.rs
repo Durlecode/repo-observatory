@@ -343,6 +343,31 @@ struct WatcherEvent {
     error: Option<String>,
 }
 
+struct AbortOnDrop(Option<JoinHandle<bool>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn drain_batch(
+    pending: &mut HashSet<PathBuf>,
+    rescan: &mut bool,
+    overflow: &AtomicBool,
+) -> (Vec<PathBuf>, bool) {
+    let mut paths: Vec<PathBuf> = pending.drain().collect();
+    if paths.len() > MAX_PENDING_PATHS {
+        paths.truncate(MAX_PENDING_PATHS);
+        *rescan = true;
+    }
+    let do_rescan = *rescan || overflow.swap(false, Ordering::SeqCst);
+    *rescan = false;
+    (paths, do_rescan)
+}
+
 async fn run_debounce<R: Runtime>(
     state: Weak<AppState<R>>,
     mut receiver: mpsc::Receiver<WatcherEvent>,
@@ -352,8 +377,39 @@ async fn run_debounce<R: Runtime>(
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut rescan = false;
     let mut deadline: Option<Instant> = None;
+    let mut in_flight = AbortOnDrop(None);
 
     loop {
+        if let Some(handle) = in_flight.0.as_mut() {
+            // Keep draining OS watcher events while a batch is inspecting or waiting on scan_lock
+            // so the bounded mpsc channel does not overflow during heavy agent bursts or scans.
+            tokio::select! {
+                event = receiver.recv() => {
+                    match event {
+                        Some(event) => ingest_event(
+                            &state,
+                            generation,
+                            event,
+                            &mut pending,
+                            &mut rescan,
+                            &overflow,
+                        ),
+                        None => break,
+                    }
+                }
+                result = handle => {
+                    in_flight.0 = None;
+                    if !matches!(result, Ok(true)) {
+                        break;
+                    }
+                    if !pending.is_empty() || rescan || overflow.load(Ordering::SeqCst) {
+                        deadline = Some(Instant::now() + DEBOUNCE);
+                    }
+                }
+            }
+            continue;
+        }
+
         if deadline.is_none() {
             match receiver.recv().await {
                 Some(event) => {
@@ -386,30 +442,36 @@ async fn run_debounce<R: Runtime>(
                     &overflow,
                 );
                 if Instant::now() >= limit {
-                    if !flush_batch(&state, generation, &mut pending, &mut rescan, &overflow).await
-                    {
-                        break;
-                    }
+                    let (paths, do_rescan) = drain_batch(&mut pending, &mut rescan, &overflow);
                     deadline = None;
+                    in_flight.0 = Some(tokio::spawn(flush_batch(
+                        state.clone(),
+                        generation,
+                        paths,
+                        do_rescan,
+                    )));
                 }
             }
             Ok(None) => break,
             Err(_) => {
-                if !flush_batch(&state, generation, &mut pending, &mut rescan, &overflow).await {
-                    break;
-                }
+                let (paths, do_rescan) = drain_batch(&mut pending, &mut rescan, &overflow);
                 deadline = None;
+                in_flight.0 = Some(tokio::spawn(flush_batch(
+                    state.clone(),
+                    generation,
+                    paths,
+                    do_rescan,
+                )));
             }
         }
     }
 }
 
 async fn flush_batch<R: Runtime>(
-    state: &Weak<AppState<R>>,
+    state: Weak<AppState<R>>,
     generation: u64,
-    pending: &mut HashSet<PathBuf>,
-    rescan: &mut bool,
-    overflow: &AtomicBool,
+    paths: Vec<PathBuf>,
+    do_rescan: bool,
 ) -> bool {
     let Some(current) = state.upgrade() else {
         return false;
@@ -417,13 +479,6 @@ async fn flush_batch<R: Runtime>(
     if current.watcher_generation() != generation {
         return false;
     }
-    let mut paths: Vec<PathBuf> = pending.drain().collect();
-    if paths.len() > MAX_PENDING_PATHS {
-        paths.truncate(MAX_PENDING_PATHS);
-        *rescan = true;
-    }
-    let do_rescan = *rescan || overflow.swap(false, Ordering::SeqCst);
-    *rescan = false;
     current
         .handle_watcher_batch(generation, paths, do_rescan)
         .await;

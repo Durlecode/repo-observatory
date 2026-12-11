@@ -331,7 +331,7 @@ export function DiffViewer({
     [diff],
   );
 
-  if (loading) {
+  if (loading && !diff) {
     return (
       <div
         className="flex flex-col gap-2 p-4"

@@ -68,7 +68,6 @@ import { CommitGraphView } from "@/components/commit-graph-view";
 import { DiffViewer } from "@/components/diff-viewer";
 import { RemotePanel } from "@/components/remote-panel";
 import { TreeViewer } from "@/components/tree-viewer";
-import { useNow } from "@/hooks/use-now";
 import {
   LOCAL_ESTIMATE_PARTIAL_NOTE,
   LOCAL_ESTIMATE_SOURCE_NOTE,
@@ -203,8 +202,10 @@ function HygieneBadge({
 export function RepositoryView({
   root = null,
   detail,
+  detailVersion = 0,
   detailLoading,
   detailError,
+  now,
   mode,
   diffPath,
   compareRef,
@@ -219,6 +220,7 @@ export function RepositoryView({
   onSelectFile,
   onCompareRefChange,
   onViewChange,
+  onFilesTabActiveChange,
   onRetry,
   onClose,
   onRefresh,
@@ -247,8 +249,10 @@ export function RepositoryView({
 }: {
   root?: string | null;
   detail: RepositoryDetail;
+  detailVersion?: number;
   detailLoading: boolean;
   detailError: string | null;
+  now: number;
   mode: DiffMode;
   diffPath: string | null;
   compareRef: string | null;
@@ -263,6 +267,7 @@ export function RepositoryView({
   onSelectFile: (path: string | null) => void;
   onCompareRefChange: (ref: string) => void;
   onViewChange: (view: DiffView) => void;
+  onFilesTabActiveChange?: (active: boolean) => void;
   onRetry: () => void;
   onClose: () => void;
   onRefresh: () => void;
@@ -292,7 +297,6 @@ export function RepositoryView({
   forcedTab?: { repoId: string; tab: InspectorTab; filePath?: string | null } | null;
   preferredTab?: { repoId: string; tab: InspectorTab; token: number } | null;
 }) {
-  const now = useNow();
   const repository = detail.repository;
   const worktrees = repository.worktrees ?? [];
   const submodules = detail.submodules ?? [];
@@ -303,6 +307,15 @@ export function RepositoryView({
     (worktree) => worktree.prunable,
   ).length;
   const modeFiles = filesForMode(detail.files, mode);
+  const modeCounts = useMemo(
+    () => ({
+      unstaged: filesForMode(detail.files, "unstaged").length,
+      staged: filesForMode(detail.files, "staged").length,
+      untracked: filesForMode(detail.files, "untracked").length,
+      compare: 0,
+    }),
+    [detail.files],
+  );
   const compareFiles = useMemo(
     () => (branchDiff ? summarizeDiffFiles(branchDiff.patch) : []),
     [branchDiff],
@@ -315,10 +328,33 @@ export function RepositoryView({
     tab: InspectorTab;
     preferredToken?: number;
   } | null>(null);
-  const defaultTab: InspectorTab =
+  const [lockedDefaultTab, setLockedDefaultTab] = useState<{
+    repoId: string;
+    tab: InspectorTab;
+  } | null>(null);
+  const [mountedTabsState, setMountedTabsState] = useState<{
+    repoId: string;
+    tabs: InspectorTab[];
+  }>({ repoId: repository.id, tabs: [] });
+
+  const computedDefaultTab: InspectorTab =
     detail.files.length === 0 && (repository.ahead > 0 || repository.behind > 0)
       ? "commits"
       : "files";
+  // Lock the initial default tab once per repository so subsequent live edits
+  // or commits never yank the user between Commits and Files involuntarily.
+  const defaultTab: InspectorTab =
+    lockedDefaultTab?.repoId === repository.id
+      ? lockedDefaultTab.tab
+      : computedDefaultTab;
+  useEffect(() => {
+    setLockedDefaultTab((current) =>
+      current?.repoId === repository.id
+        ? current
+        : { repoId: repository.id, tab: computedDefaultTab },
+    );
+  }, [computedDefaultTab, repository.id]);
+
   const preferredMatches =
     preferredTab !== null && preferredTab.repoId === repository.id;
   const userSelectionMatches =
@@ -340,6 +376,30 @@ export function RepositoryView({
       preferredToken: preferredMatches ? preferredTab.token : undefined,
     });
   };
+
+  useEffect(() => {
+    setMountedTabsState((current) => {
+      if (current.repoId !== repository.id) {
+        return { repoId: repository.id, tabs: [inspectorTab] };
+      }
+      if (current.tabs.includes(inspectorTab)) {
+        return current;
+      }
+      return {
+        repoId: repository.id,
+        tabs: [...current.tabs, inspectorTab],
+      };
+    });
+  }, [inspectorTab, repository.id]);
+
+  useEffect(() => {
+    onFilesTabActiveChange?.(inspectorTab === "files");
+  }, [inspectorTab, onFilesTabActiveChange]);
+
+  const isTabMounted = (tab: InspectorTab) =>
+    tab === inspectorTab ||
+    (mountedTabsState.repoId === repository.id &&
+      mountedTabsState.tabs.includes(tab));
   const remoteBadge = remoteRepo ? remoteTabBadge(remoteRepo) : null;
   const localBranches = detail.branches ?? [];
   const staleBranchCount =
@@ -1224,55 +1284,110 @@ export function RepositoryView({
         </Alert>
       ) : null}
 
-      {inspectorTab === "tree" ? (
-        <TreeViewer
-          repositoryId={repository.id}
-          repositoryPath={repository.path}
-          changedFiles={detail.files}
-          editorLabel={editorLabel}
-          onOpenEditor={onOpenEditor}
-          onOpenFinder={onOpenFinder}
-          initialSelectedPath={
-            forcedTab?.repoId === repository.id && forcedTab.tab === "tree"
-              ? (forcedTab.filePath ?? null)
-              : null
+      {isTabMounted("tree") ? (
+        <div
+          key={`tree-${repository.id}`}
+          className={
+            inspectorTab === "tree"
+              ? "flex min-h-0 flex-1 flex-col"
+              : "hidden"
           }
-        />
-      ) : inspectorTab === "commits" ? (
-        <CommitGraphView
-          repositoryId={repository.id}
-          commits={detail.commits}
-          branch={repository.branch}
-          upstream={repository.upstream}
-          ahead={repository.ahead}
-          behind={repository.behind}
-          refsCount={detail.refs.length}
-          worktrees={worktrees}
-          remoteRepo={remoteRepo ?? null}
-          remoteGeneratedAt={remoteGeneratedAt ?? null}
-          now={now}
-          view={view}
-          onViewChange={onViewChange}
-        />
-      ) : inspectorTab === "branches" ? (
-        <BranchList
-          branches={localBranches}
-          baseRef={detail.branchesBaseRef ?? null}
-          truncated={detail.branchesTruncated ?? false}
-          summary={repository.branches}
-          now={now}
-        />
-      ) : inspectorTab === "remote" && remoteRepo ? (
-        <RemotePanel
-          remote={remoteRepo}
-          hostHealth={remoteHostHealth}
-          snapshotGeneratedAt={remoteGeneratedAt ?? ""}
-          localBranch={repository.branch}
-          events={remoteEvents}
-          now={now}
-        />
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        >
+          <TreeViewer
+            repositoryId={repository.id}
+            repositoryPath={repository.path}
+            changedFiles={detail.files}
+            refreshVersion={detailVersion}
+            active={inspectorTab === "tree"}
+            editorLabel={editorLabel}
+            onOpenEditor={onOpenEditor}
+            onOpenFinder={onOpenFinder}
+            initialSelectedPath={
+              forcedTab?.repoId === repository.id && forcedTab.tab === "tree"
+                ? (forcedTab.filePath ?? null)
+                : null
+            }
+          />
+        </div>
+      ) : null}
+
+      {isTabMounted("commits") ? (
+        <div
+          key={`commits-${repository.id}`}
+          className={
+            inspectorTab === "commits"
+              ? "flex min-h-0 flex-1 flex-col"
+              : "hidden"
+          }
+        >
+          <CommitGraphView
+            repositoryId={repository.id}
+            commits={detail.commits}
+            branches={localBranches}
+            branch={repository.branch}
+            upstream={repository.upstream}
+            ahead={repository.ahead}
+            behind={repository.behind}
+            refsCount={detail.refs.length}
+            worktrees={worktrees}
+            remoteRepo={remoteRepo ?? null}
+            remoteGeneratedAt={remoteGeneratedAt ?? null}
+            now={now}
+            view={view}
+            active={inspectorTab === "commits"}
+            onViewChange={onViewChange}
+          />
+        </div>
+      ) : null}
+
+      {isTabMounted("branches") ? (
+        <div
+          key={`branches-${repository.id}`}
+          className={
+            inspectorTab === "branches"
+              ? "flex min-h-0 flex-1 flex-col"
+              : "hidden"
+          }
+        >
+          <BranchList
+            branches={localBranches}
+            baseRef={detail.branchesBaseRef ?? null}
+            truncated={detail.branchesTruncated ?? false}
+            summary={repository.branches}
+            now={now}
+          />
+        </div>
+      ) : null}
+
+      {isTabMounted("remote") && remoteRepo ? (
+        <div
+          key={`remote-${repository.id}`}
+          className={
+            inspectorTab === "remote"
+              ? "flex min-h-0 flex-1 flex-col"
+              : "hidden"
+          }
+        >
+          <RemotePanel
+            remote={remoteRepo}
+            hostHealth={remoteHostHealth}
+            snapshotGeneratedAt={remoteGeneratedAt ?? ""}
+            localBranch={repository.branch}
+            events={remoteEvents}
+            now={now}
+          />
+        </div>
+      ) : null}
+
+      {isTabMounted("files") ? (
+        <div
+          key={`files-${repository.id}`}
+          className={
+            inspectorTab === "files"
+              ? "flex min-h-0 flex-1 flex-col sm:flex-row"
+              : "hidden"
+          }
+        >
         <div className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-b border-border/70 sm:max-h-none sm:w-[252px] sm:border-r sm:border-b-0 md:w-[300px]">
           <div className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 px-2 py-1.5">
             <ToggleGroup
@@ -1287,16 +1402,24 @@ export function RepositoryView({
               rovingFocus={false}
               className="grid h-6 w-full grid-cols-4 gap-0.5 rounded-md border border-border/60 bg-muted/25 p-0.5"
             >
-              {MODES.map((option) => (
-                <ToggleGroupItem
-                  key={option.value}
-                  value={option.value}
-                  title={modeDescription(option.value, compareRef)}
-                  className="h-full min-w-0 rounded-sm px-1 text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
-                >
-                  <span className="truncate">{option.label}</span>
-                </ToggleGroupItem>
-              ))}
+              {MODES.map((option) => {
+                const count = modeCounts[option.value];
+                return (
+                  <ToggleGroupItem
+                    key={option.value}
+                    value={option.value}
+                    title={modeDescription(option.value, compareRef)}
+                    className="h-full min-w-0 gap-1 rounded-sm px-1 text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+                  >
+                    <span className="truncate">{option.label}</span>
+                    {count > 0 ? (
+                      <span className="shrink-0 font-mono text-[9px] opacity-75 tabular">
+                        {count}
+                      </span>
+                    ) : null}
+                  </ToggleGroupItem>
+                );
+              })}
             </ToggleGroup>
 
             {mode === "compare" ? (
@@ -1437,7 +1560,7 @@ export function RepositoryView({
           </div>
         </div>
         </div>
-      )}
+      ) : null}
     </section>
   );
 }
