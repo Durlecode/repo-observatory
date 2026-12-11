@@ -78,7 +78,9 @@ import {
 } from "../src/lib/syntax";
 import {
   buildChangedStatusIndex,
+  canOpenSelectedTreeFile,
   filterTreeEntries,
+  findLoadedTreeEntry,
   formatByteSize,
   joinNativeRepoPath,
   splitPreviewLines,
@@ -1699,6 +1701,73 @@ test("tree helpers format sizes, join native paths, index changed files, split l
   assert.deepEqual(
     filterTreeEntries(rootEntries, "", listings).map((entry) => entry.path),
     ["docs", "src", "README.md"],
+  );
+
+  // Sensitive file action gating fails closed while loading or veiled and unlocks only after reveal.
+  const sensitiveListing: Record<string, DirectoryListing> = {
+    "": {
+      path: "",
+      truncated: false,
+      entries: [
+        { name: ".env", path: ".env", kind: "file", sizeBytes: 42, sensitive: true },
+        { name: "README.md", path: "README.md", kind: "file", sizeBytes: 120 },
+      ],
+    },
+  };
+  const envEntry = findLoadedTreeEntry(".env", sensitiveListing);
+  const readmeEntry = findLoadedTreeEntry("README.md", sensitiveListing);
+  assert.equal(envEntry?.sensitive, true);
+  assert.equal(readmeEntry?.name, "README.md");
+
+  assert.equal(
+    canOpenSelectedTreeFile({
+      selectedPath: ".env",
+      preview: null,
+      previewLoading: true,
+      selectedEntry: envEntry,
+      revealedPaths: new Set(),
+    }),
+    false,
+  );
+  assert.equal(
+    canOpenSelectedTreeFile({
+      selectedPath: ".env",
+      preview: { path: ".env", sensitive: true },
+      previewLoading: false,
+      selectedEntry: envEntry,
+      revealedPaths: new Set(),
+    }),
+    false,
+  );
+  assert.equal(
+    canOpenSelectedTreeFile({
+      selectedPath: ".env",
+      preview: null,
+      previewLoading: false,
+      selectedEntry: envEntry,
+      revealedPaths: new Set(),
+    }),
+    false,
+  );
+  assert.equal(
+    canOpenSelectedTreeFile({
+      selectedPath: ".env",
+      preview: { path: ".env", sensitive: true },
+      previewLoading: false,
+      selectedEntry: envEntry,
+      revealedPaths: new Set([".env"]),
+    }),
+    true,
+  );
+  assert.equal(
+    canOpenSelectedTreeFile({
+      selectedPath: "README.md",
+      preview: { path: "README.md", sensitive: false },
+      previewLoading: false,
+      selectedEntry: readmeEntry,
+      revealedPaths: new Set(),
+    }),
+    true,
   );
 });
 
