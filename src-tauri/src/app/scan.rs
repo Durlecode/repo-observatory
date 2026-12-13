@@ -597,6 +597,17 @@ impl<R: Runtime> AppState<R> {
         .await
     }
 
+    pub async fn repository_stash_diff(
+        self: &Arc<Self>,
+        id: &str,
+        index: usize,
+    ) -> Result<crate::contracts::DiffResult, AppError> {
+        let _ = self.get_workspace().await;
+        let (path, binding) = self.lookup_metadata(id).await?;
+        git::ensure_config_safe(Some(&binding)).await?;
+        crate::stash::stash_diff(&path, Some(&binding), index).await
+    }
+
     pub async fn handle_watcher_batch(
         self: &Arc<Self>,
         generation: u64,
@@ -1015,6 +1026,7 @@ fn summary_signature(summary: &RepositorySummary) -> String {
         summary.branches,
         summary.submodule_count,
         summary.submodules,
+        summary.stash_count,
         summary
             .activity
             .as_ref()

@@ -136,7 +136,7 @@ export const RepositoryFilesPane = memo(function RepositoryFilesPane({
                   key={option.value}
                   value={option.value}
                   title={modeDescription(option.value, compareRef)}
-                  className="h-full min-w-0 gap-1 rounded-sm px-1 text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+                  className="h-full min-w-0 gap-1 rounded-sm px-1 text-[10px] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
                 >
                   <span className="truncate">{option.label}</span>
                   {count > 0 ? (

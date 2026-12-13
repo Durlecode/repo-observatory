@@ -89,6 +89,8 @@ src-tauri/
   src/branches.rs             bounded read-only local branch inspection (`for-each-ref`, conditional `--merged`)
   src/commit_graph.rs         lazy bounded read-only commit graph, commit detail, and --first-parent file diff
   src/groups.rs               validated persistent repository groups shared across GUI, CLI, and MCP
+  src/project_stack.rs        lazy bounded read-only root manifest stack & declared-command detector (zero subprocesses)
+  src/stash.rs                zero-subprocess reflog stash listing + read-only `git stash show --patch`
   src/submodules.rs           bounded read-only `.gitmodules` & gitlink inspection + white-label root correlation
   src/git.rs                  read-only Git engine, diffs (`ls-files` fast paths), commits, worktrees
   src/platform.rs             cross-platform canonicalization (Win32 `\\?\` handling), containment, Git/env resolution, `CREATE_NO_WINDOW`
@@ -414,6 +416,7 @@ Commands exposed to the frontend:
 - `get_repository_detail(id)`;
 - `get_repository_diff(id, mode, filePath?, compareRef?)`;
 - `get_commit_graph(id, scope?, limit?, skip?)`, `get_commit_detail(id, hash)`, `get_commit_file_diff(id, hash, filePath)`;
+- `get_stash_diff(id, index)` (bounded read-only `git stash show --patch --include-untracked` preview);
 - `list_repository_directory(id, dirPath?)`, `read_repository_file(id, filePath)`;
 - `get_settings`, `update_settings(patch)`;
 - `open_in_finder(path)`, `open_in_terminal(path)`, `open_in_editor(path)`, `get_available_editors()`;

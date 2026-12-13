@@ -929,3 +929,73 @@ async fn local_autocrlf_is_preserved_for_crlf_working_tree() {
     assert_eq!(dirty.summary.additions, 3);
     assert_eq!(dirty.summary.deletions, 3);
 }
+
+#[tokio::test]
+async fn repository_detail_detects_project_stack_and_reads_git_stashes_read_only() {
+    let fixture = Fixture::new();
+    let repo = init_repo(&fixture.root, "stack-and-stash");
+    write(
+        &repo.join("package.json"),
+        r#"{
+          "name": "stack-and-stash",
+          "packageManager": "pnpm@10.33.0",
+          "scripts": {
+            "typecheck": "tsc --noEmit",
+            "test": "node --test"
+          },
+          "dependencies": { "react": "19.0.0" },
+          "devDependencies": { "typescript": "5.9.0", "vite": "7.0.0" }
+        }"#,
+    );
+    write(&repo.join("src.ts"), "export const v = 1;\n");
+    commit(&repo, "initial");
+
+    // Create a real stash with both tracked modification and untracked file.
+    write(&repo.join("src.ts"), "export const v = 2;\n");
+    write(&repo.join("draft.txt"), "stashed note\n");
+    git(&repo, &["stash", "push", "-u", "-m", "wip draft"]);
+
+    let meta = common::metadata_for(&fixture, &repo);
+    let summary = git::inspect_repository(&repo, Some(&meta)).await.unwrap();
+    assert_eq!(summary.summary.stash_count, 1);
+    assert_eq!(summary.summary.unstaged, 0);
+    assert_eq!(summary.summary.untracked, 0);
+
+    let detail = git::repository_detail(&repo, &meta).await.unwrap();
+    assert_eq!(detail.repository.stash_count, 1);
+    assert_eq!(detail.stashes.len(), 1);
+    assert_eq!(detail.stashes[0].index, 0);
+    assert_eq!(detail.stashes[0].reference, "stash@{0}");
+    assert_eq!(detail.stashes[0].branch.as_deref(), Some("main"));
+    assert_eq!(detail.stashes[0].message, "wip draft");
+    assert!(detail.stashes[0].created_at.is_some());
+
+    let stack = detail.stack.as_ref().expect("project stack detected");
+    assert_eq!(stack.package_manager.as_deref(), Some("pnpm"));
+    assert!(stack.frameworks.contains(&"TypeScript".to_string()));
+    assert!(stack.frameworks.contains(&"React".to_string()));
+    assert!(stack.frameworks.contains(&"Vite".to_string()));
+    assert_eq!(
+        stack
+            .scripts
+            .iter()
+            .map(|item| item.command.as_str())
+            .collect::<Vec<_>>(),
+        vec!["pnpm run test", "pnpm run typecheck"]
+    );
+
+    let diff = repo_observatory::stash::stash_diff(&repo, Some(&meta), 0)
+        .await
+        .unwrap();
+    assert!(!diff.binary);
+    assert!(diff.patch.contains("export const v = 2;"));
+    assert!(diff.patch.contains("stashed note"));
+
+    // Out-of-bounds stash index fails cleanly without mutating anything.
+    assert!(repo_observatory::stash::stash_diff(&repo, Some(&meta), 1)
+        .await
+        .is_err());
+
+    // Confirm stash is still intact after read-only inspection.
+    assert_eq!(repo_observatory::stash::count_stashes(&meta.common_dir), 1);
+}

@@ -31,12 +31,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
-  PLAYBOOKS,
-  WORKSPACE_PLAYBOOKS,
+  contextualRepositoryPlaybooks,
+  contextualWorkspacePlaybooks,
+  effectivePlaybookTarget,
   groupAlignCustomPrompt,
   playbookPromptMarkdown,
   playbookTargetShortLabel,
-  preferredPlaybookOrder,
   workspacePlaybookPromptMarkdown,
   type ActiveGroupPlaybookContext,
   type PlaybookDefinition,
@@ -47,8 +47,8 @@ import type {
   ActiveAgents,
   LaunchPlaybookRequest,
   NonGitFolder,
-  PlaybookId,
   PlaybookTarget,
+  ProjectStack,
   RepoGroup,
   RepositorySummary,
 } from "@/lib/contracts";
@@ -116,14 +116,6 @@ function matchRepository(
   );
 }
 
-function playbookLabel(playbook: PlaybookId): string {
-  return (
-    PLAYBOOKS.find((candidate) => candidate.id === playbook)?.label ??
-    WORKSPACE_PLAYBOOKS.find((candidate) => candidate.id === playbook)?.label ??
-    playbook
-  );
-}
-
 function workspaceRootName(root: string): string {
   const normalized = root.length > 1 ? root.replace(/[/\\]+$/, "") : root;
   const slashIndex = Math.max(
@@ -147,6 +139,8 @@ export function CommandPalette({
   activeGroupId,
   activeGroupContext,
   initialRepositoryId,
+  selectedRepoId,
+  selectedRepoStack,
   pinnedRepos,
   agents,
   agentsError,
@@ -174,6 +168,8 @@ export function CommandPalette({
   activeGroupId: string | null;
   activeGroupContext: ActiveGroupPlaybookContext | null;
   initialRepositoryId: string | null;
+  selectedRepoId?: string | null;
+  selectedRepoStack?: ProjectStack;
   pinnedRepos: readonly string[];
   agents: ActiveAgents | null;
   agentsError: string | null;
@@ -229,14 +225,20 @@ export function CommandPalette({
   }, [initialRepositoryId, open, repositories, repositoryById]);
 
   const target = targetId ? (repositoryById.get(targetId) ?? null) : null;
+  const targetStack =
+    target && selectedRepoId && target.id === selectedRepoId
+      ? selectedRepoStack
+      : undefined;
   const pinned = target ? pinnedRepos.includes(target.id) : false;
-  const playbooks = useMemo(
-    () => preferredPlaybookOrder(target?.hygiene.usesLegacyMaster ?? false),
-    [target?.hygiene.usesLegacyMaster],
+  const resolvedTarget = effectivePlaybookTarget(
+    playbookTarget,
+    agents?.ternAvailable,
   );
+  const effectiveTarget = resolvedTarget.target;
 
   const items = useMemo<PaletteItem[]>(() => {
     const needle = normalizeSearch(query.trim());
+    const includeAllPlaybooks = needle !== "";
     const repoItems: PaletteItem[] = repositories
       .filter((repository) => matchRepository(repository, root, needle))
       .map((repository) => ({
@@ -252,6 +254,7 @@ export function CommandPalette({
       return repoItems;
     }
 
+    const playbooks = contextualRepositoryPlaybooks(target, includeAllPlaybooks);
     const playbookItems: PaletteItem[] = target
       ? playbooks
           .filter(
@@ -268,16 +271,21 @@ export function CommandPalette({
           }))
       : [];
 
+    const workspacePlaybooks = contextualWorkspacePlaybooks(
+      nonGitFolders.length,
+      includeAllPlaybooks,
+    );
     const workspaceItems: PaletteItem[] = root
-      ? WORKSPACE_PLAYBOOKS.map((playbook) =>
-          playbook.id === "align_workspace" && activeGroupContext
-            ? {
-                ...playbook,
-                label: `Align group: ${activeGroupContext.name}`,
-                description: `Review alignment and submodule signals for group "${activeGroupContext.name}" (${activeGroupContext.configuredRepos.length} repos).`,
-              }
-            : playbook,
-        )
+      ? workspacePlaybooks
+          .map((playbook) =>
+            playbook.id === "align_workspace" && activeGroupContext
+              ? {
+                  ...playbook,
+                  label: `Align group: ${activeGroupContext.name}`,
+                  description: `Review alignment and submodule signals for group "${activeGroupContext.name}" (${activeGroupContext.configuredRepos.length} repos).`,
+                }
+              : playbook,
+          )
           .filter(
             (playbook) =>
               !needle ||
@@ -401,9 +409,9 @@ export function CommandPalette({
     activeGroupId,
     editorLabel,
     groups,
+    nonGitFolders.length,
     onOpenRemoteChanges,
     pinned,
-    playbooks,
     query,
     remoteEventsCount,
     repositories,
@@ -477,20 +485,22 @@ export function CommandPalette({
               agents,
               group: isGroupAlign ? activeGroupContext : null,
             })
-          : playbookPromptMarkdown(playbook, target!);
+          : playbookPromptMarkdown(playbook, target!, targetStack);
         const targetPath = isWorkspace ? root! : target!.path;
         const targetLabel = isWorkspace
           ? workspaceRootName(root!)
           : target!.name;
 
-        if (playbookTarget === "clipboard") {
+        if (effectiveTarget === "clipboard") {
           const copied = await copyText(promptText);
           if (openingRef.current === opening) {
             setFeedback(
               copied
                 ? {
                     tone: "success",
-                    text: `Prompt "${playbook.label}" copied to clipboard (no diff or secrets).`,
+                    text: resolvedTarget.fellBackToClipboard
+                      ? `Prompt "${playbook.label}" copied to clipboard (Tern unavailable).`
+                      : `Prompt "${playbook.label}" copied to clipboard (no diff or secrets).`,
                   }
                 : {
                     tone: "error",
@@ -500,7 +510,7 @@ export function CommandPalette({
           }
           return;
         }
-        if (playbookTarget === "terminal") {
+        if (effectiveTarget === "terminal") {
           const copied = await copyText(promptText);
           const opened = await onOpenTerminal(targetPath);
           if (openingRef.current === opening) {
@@ -551,14 +561,16 @@ export function CommandPalette({
     [
       activeGroupContext,
       agents,
+      effectiveTarget,
       nonGitFolders,
       onLaunchPlaybook,
       onOpenTerminal,
-      playbookTarget,
       repositories,
+      resolvedTarget.fellBackToClipboard,
       root,
       scopedRepositories,
       target,
+      targetStack,
     ],
   );
 
@@ -569,7 +581,9 @@ export function CommandPalette({
       }
       switch (utility) {
         case "copy": {
-          const copied = await copyText(repositoryMarkdownContext(target));
+          const copied = await copyText(
+            repositoryMarkdownContext(target, targetStack),
+          );
           setFeedback(
             copied
               ? {
@@ -632,6 +646,7 @@ export function CommandPalette({
       onTogglePin,
       pinned,
       target,
+      targetStack,
     ],
   );
 
@@ -741,7 +756,10 @@ export function CommandPalette({
     : agentsError
       ? "Agents: error"
       : "Agents: unknown";
-  const targetBadge = playbookTargetShortLabel(playbookTarget);
+  const targetBadge = playbookTargetShortLabel(effectiveTarget);
+  const visiblePlaybookCount = items.filter(
+    (item) => item.kind === "playbook" || item.kind === "workspace",
+  ).length;
   const activeItemKey = activeItem ? `command-item-${activeItem.key}` : undefined;
 
   return (
@@ -1031,7 +1049,14 @@ export function CommandPalette({
                         active ? "bg-accent/80" : "hover:bg-accent/40",
                       )}
                     >
-                      <span className="mt-0.5 flex h-4 shrink-0 items-center justify-center rounded border border-agent/30 bg-agent/10 px-1 font-mono text-[8.5px] leading-none text-agent">
+                      <span
+                        className={cn(
+                          "mt-0.5 flex h-4 shrink-0 items-center justify-center rounded border px-1 font-mono text-[8.5px] leading-none",
+                          resolvedTarget.fellBackToClipboard
+                            ? "border-border/70 bg-muted/40 text-muted-foreground"
+                            : "border-agent/30 bg-agent/10 text-agent",
+                        )}
+                      >
                         {targetBadge}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -1107,14 +1132,14 @@ export function CommandPalette({
             <span>{formatShortcut("↵")} target repository</span>
             <span>Esc close</span>
             <span className="ml-auto">
-              {playbookTarget === "tern" && agents && !agents.ternAvailable
+              {resolvedTarget.fellBackToClipboard
                 ? IS_MACOS
-                  ? `Tern unavailable · switch target in Settings (${formatShortcut(",")})`
-                  : `Tern / omp is macOS-only · switch target in Settings (${formatShortcut(",")})`
-                : target
-                  ? `${PLAYBOOKS.length} repo · ${WORKSPACE_PLAYBOOKS.length} workspace playbooks · ${playbookLabel("migrate_master_to_main")} first on master`
+                  ? `Tern unavailable · copying prompt to clipboard`
+                  : `Copying prompt to clipboard · change in Settings (${formatShortcut(",")})`
+                : visiblePlaybookCount > 0
+                  ? `${visiblePlaybookCount} contextual playbook${visiblePlaybookCount > 1 ? "s" : ""} · search to see all`
                   : root
-                    ? `${WORKSPACE_PLAYBOOKS.length} workspace playbooks`
+                    ? "Type to filter repositories or commands"
                     : "Select a workspace root"}
             </span>
           </div>

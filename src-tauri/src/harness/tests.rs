@@ -930,6 +930,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
             },
             submodule_count: 0,
             submodules: SubmoduleHygieneSummary::default(),
+            stash_count: 0,
         },
         RepositorySummary {
             id: "bbb".to_string(),
@@ -963,6 +964,7 @@ fn formats_workspace_playbook_context_with_escaping_and_caps() {
             branches: BranchHygieneSummary::default(),
             submodule_count: 0,
             submodules: SubmoduleHygieneSummary::default(),
+            stash_count: 0,
         },
     ];
     let folders = vec![NonGitFolder {

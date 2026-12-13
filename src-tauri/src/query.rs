@@ -135,6 +135,8 @@ pub struct AlignmentCounts {
     pub drifted_submodules: usize,
     #[serde(default)]
     pub uninitialized_submodules: usize,
+    #[serde(default)]
+    pub stashes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +166,8 @@ pub struct ReportItem {
     pub submodule_count: usize,
     #[serde(default, skip_serializing_if = "SubmoduleHygieneSummary::is_empty")]
     pub submodules: SubmoduleHygieneSummary,
+    #[serde(default)]
+    pub stash_count: usize,
     pub is_agent_branch: bool,
     pub is_worktree: bool,
     pub pinned: bool,
@@ -437,6 +441,7 @@ impl QueryContext {
                     prunable_worktrees,
                     submodule_count: summary.submodule_count,
                     submodules: summary.submodules,
+                    stash_count: summary.stash_count,
                     id: summary.id,
                     name: summary.name,
                     path: summary.path,
@@ -1217,6 +1222,7 @@ fn report_item(
             .count(),
         submodule_count: summary.submodule_count,
         submodules: summary.submodules,
+        stash_count: summary.stash_count,
         is_agent_branch: summary.is_agent_branch,
         is_worktree: summary.is_worktree,
         pinned: pins.contains_key(&summary.id),
@@ -1485,6 +1491,7 @@ fn assemble_alignment_report(
         .iter()
         .map(|item| item.submodules.uninitialized)
         .sum();
+    let stashes: usize = items.iter().map(|item| item.stash_count).sum();
 
     let counts = AlignmentCounts {
         conflicts_or_errors: conflicts_or_errors.len(),
@@ -1516,6 +1523,7 @@ fn assemble_alignment_report(
         dirty_submodules,
         drifted_submodules,
         uninitialized_submodules,
+        stashes,
     };
 
     AlignmentReport {
@@ -2482,6 +2490,9 @@ pub fn format_report(report: &AlignmentReport) -> String {
             counts.dirty_submodules, counts.drifted_submodules, counts.uninitialized_submodules
         );
     }
+    if counts.stashes > 0 {
+        let _ = writeln!(output, "- Stashes: {}", counts.stashes);
+    }
 
     write_report_list(
         &mut output,
@@ -2655,6 +2666,43 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
     if let Some(fetch) = repository.last_fetch.as_deref() {
         let _ = writeln!(output, "- Last fetch: {}", clean_text(fetch));
     }
+    if let Some(stack) = detail.stack.as_ref() {
+        let mut stack_parts: Vec<String> = Vec::new();
+        if let Some(pm) = stack.package_manager.as_deref() {
+            stack_parts.push(clean_text(pm));
+        }
+        for fw in &stack.frameworks {
+            let cleaned = clean_text(fw);
+            if !stack_parts.iter().any(|existing| existing.eq_ignore_ascii_case(&cleaned)) {
+                stack_parts.push(cleaned);
+            }
+        }
+        if !stack_parts.is_empty() {
+            let _ = writeln!(output, "- Stack: {}", stack_parts.join(" · "));
+        }
+        if !stack.scripts.is_empty() {
+            let preview: Vec<String> = stack
+                .scripts
+                .iter()
+                .take(12)
+                .map(|script| format!("`{}`", clean_text(&script.command)))
+                .collect();
+            let suffix = if stack.scripts.len() > 12 || stack.scripts_truncated {
+                " (+more)"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                output,
+                "- Declared commands: {}{}",
+                preview.join(", "),
+                suffix
+            );
+        }
+    }
+    if repository.stash_count > 0 {
+        let _ = writeln!(output, "- Stashes: {}", repository.stash_count);
+    }
     if let Some(error) = repository.error.as_deref() {
         let _ = writeln!(output, "- Error: {}", clean_text(error));
     }
@@ -2777,6 +2825,36 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
                 );
             }
             let _ = writeln!(output, "{line}");
+        }
+    }
+
+    if !detail.stashes.is_empty() {
+        let _ = writeln!(
+            output,
+            "\n## Stashes ({}{})\n",
+            detail.stashes.len(),
+            if detail.stashes_truncated { "+" } else { "" }
+        );
+        for stash in &detail.stashes {
+            let branch = stash
+                .branch
+                .as_deref()
+                .map(|b| format!(" [{}]", clean_text(b)))
+                .unwrap_or_default();
+            let created = stash
+                .created_at
+                .as_deref()
+                .map(|ts| format!(" ({})", clean_text(ts)))
+                .unwrap_or_default();
+            let _ = writeln!(
+                output,
+                "- `{}` (`{}`){} — {}{}",
+                clean_text(&stash.reference),
+                clean_text(&stash.short_hash),
+                branch,
+                clean_text(&stash.message),
+                created
+            );
         }
     }
 

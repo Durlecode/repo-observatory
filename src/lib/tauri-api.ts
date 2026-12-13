@@ -136,6 +136,10 @@ export function getCommitFileDiff({
   });
 }
 
+export function getStashDiff(id: string, index: number): Promise<DiffResult> {
+  return call<DiffResult>("get_stash_diff", { id, index });
+}
+
 export function listRepositoryDirectory(
   id: string,
   dirPath: string | null = null,

@@ -1691,6 +1691,9 @@ async fn inspect_observed_repository_inner(
     };
     let submodule_summary =
         crate::submodules::summarize_submodules(&submodule_inspection.submodules);
+    let stash_count = metadata
+        .map(|meta| crate::stash::count_stashes(&meta.common_dir))
+        .unwrap_or(0);
 
     let summary = RepositorySummary {
         id: repository_id(repo),
@@ -1718,6 +1721,7 @@ async fn inspect_observed_repository_inner(
         branches: branch_inspection.summary,
         submodule_count: submodule_summary.total,
         submodules: submodule_summary,
+        stash_count,
     };
     Ok(Inspection {
         summary,
@@ -1761,6 +1765,7 @@ pub fn failed_summary(
         branches: BranchHygieneSummary::default(),
         submodule_count: 0,
         submodules: crate::contracts::SubmoduleHygieneSummary::default(),
+        stash_count: 0,
     }
 }
 
@@ -1870,6 +1875,8 @@ pub(crate) async fn observe_status(
             "refs/heads",
             "refs/heads/main",
             "refs/heads/master",
+            "refs/stash",
+            "logs/refs/stash",
             "packed-refs",
         ] {
             push_fingerprint_stat(&mut parts, relative, &common_dir.join(relative));
@@ -2338,7 +2345,7 @@ pub(crate) fn is_binary_patch(patch: &str) -> bool {
             .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ"))
 }
 
-async fn diff_result_from(
+pub(crate) async fn diff_result_from(
     repo: &Path,
     metadata: Option<&GitMetadata>,
     args: &[&str],
@@ -2733,11 +2740,26 @@ pub(crate) async fn assemble_repository_detail(
         None
     };
 
-    let (refs_result, (commits, commit_warnings), submodule_inspection) = tokio::join!(
+    let repo_for_meta = repo.to_path_buf();
+    let common_dir_for_stash = metadata.map(|meta| meta.common_dir.clone());
+    let (refs_result, (commits, commit_warnings), submodule_inspection, meta_extra) = tokio::join!(
         repository_refs(repo, metadata),
         repository_commits(repo, metadata, upstream.as_deref(), ahead, behind),
         crate::submodules::inspect_submodules(repo, metadata, catalog.as_deref()),
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let stack = crate::project_stack::inspect_project_stack(&repo_for_meta);
+                let stash_inspection = common_dir_for_stash
+                    .as_deref()
+                    .map(crate::stash::inspect_stashes)
+                    .unwrap_or_default();
+                (stack, stash_inspection)
+            })
+            .await
+            .unwrap_or_else(|_| (None, crate::stash::StashInspection::default()))
+        },
     );
+    let (project_stack, stash_inspection) = meta_extra;
     let (refs, truncated) = refs_result?;
     if truncated {
         summary
@@ -2764,6 +2786,15 @@ pub(crate) async fn assemble_repository_detail(
     }
     summary.submodule_count = submodule_inspection.submodules.len();
     summary.submodules = crate::submodules::summarize_submodules(&submodule_inspection.submodules);
+    if stash_inspection.truncated {
+        summary.warnings.push(format!(
+            "Stashes are limited to the first {} entries",
+            stash_inspection.stashes.len()
+        ));
+    }
+    if summary.stash_count == 0 && !stash_inspection.stashes.is_empty() {
+        summary.stash_count = stash_inspection.stashes.len();
+    }
     Ok(RepositoryDetail {
         repository: summary,
         files: inspection.files,
@@ -2774,6 +2805,9 @@ pub(crate) async fn assemble_repository_detail(
         branches_truncated: branch_inspection.truncated,
         submodules: submodule_inspection.submodules,
         submodules_truncated: submodule_inspection.truncated,
+        stack: project_stack,
+        stashes: stash_inspection.stashes,
+        stashes_truncated: stash_inspection.truncated,
     })
 }
 

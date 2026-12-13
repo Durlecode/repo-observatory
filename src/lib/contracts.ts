@@ -172,6 +172,8 @@ export type RepositorySummary = {
   submoduleCount?: number;
   /** Read-only submodule hygiene counts (`dirty`/`drifted`/`uninitialized`), omitted when zero. */
   submodules?: SubmoduleHygieneSummary;
+  /** Saved local `git stash` entry count, omitted when zero. */
+  stashCount?: number;
 };
 
 export type FileChange = {
@@ -262,6 +264,28 @@ export type CommitDetail = {
   totalDeletions: number;
 };
 
+export type DeclaredCommand = {
+  name: string;
+  command: string;
+  source: string;
+};
+
+export type ProjectStack = {
+  packageManager?: string;
+  frameworks?: string[];
+  scripts?: DeclaredCommand[];
+  scriptsTruncated?: boolean;
+};
+
+export type StashInfo = {
+  index: number;
+  reference: string;
+  shortHash: string;
+  branch?: string | null;
+  message: string;
+  createdAt?: string | null;
+};
+
 export type RepositoryDetail = {
   repository: RepositorySummary;
   files: FileChange[];
@@ -272,6 +296,9 @@ export type RepositoryDetail = {
   branchesTruncated: boolean;
   submodules?: SubmoduleInfo[];
   submodulesTruncated?: boolean;
+  stack?: ProjectStack;
+  stashes?: StashInfo[];
+  stashesTruncated?: boolean;
 };
 
 export type DiffResult = {

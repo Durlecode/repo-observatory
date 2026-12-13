@@ -5,6 +5,7 @@ import { BranchList } from "@/components/branch-list";
 import { CommitGraphView } from "@/components/commit-graph-view";
 import { RemotePanel } from "@/components/remote-panel";
 import {
+  StashesSection,
   SubmodulesSection,
   WorktreesSection,
 } from "@/components/repository-collapsible-sections";
@@ -228,6 +229,7 @@ export const RepositoryView = memo(function RepositoryView({
       <RepositoryInspectorHeader
         root={root}
         repository={repository}
+        stack={detail.stack}
         filesCount={detail.files.length}
         localBranchesCount={localBranches.length}
         inspectorTab={inspectorTab}
@@ -256,6 +258,7 @@ export const RepositoryView = memo(function RepositoryView({
 
       {showWorktrees ? (
         <WorktreesSection
+          key={`worktrees-${repository.id}`}
           worktrees={worktrees}
           editorLabel={editorLabel}
           onOpenEditor={onOpenEditor}
@@ -264,8 +267,13 @@ export const RepositoryView = memo(function RepositoryView({
         />
       ) : null}
 
-      {submodules.length > 0 ? (
+      {submodules.length > 0 &&
+      !(
+        inspectorTab === "remote" &&
+        (remoteRepo?.probe?.submodules?.length ?? 0) > 0
+      ) ? (
         <SubmodulesSection
+          key={`submodules-${repository.id}`}
           submodules={submodules}
           truncated={detail.submodulesTruncated ?? false}
           remoteRepo={remoteRepo}
@@ -273,6 +281,17 @@ export const RepositoryView = memo(function RepositoryView({
           now={now}
           onOpenRemoteTab={handleOpenRemoteTab}
           onSelectRepository={onSelectRepository}
+        />
+      ) : null}
+
+      {(detail.stashes?.length ?? 0) > 0 ? (
+        <StashesSection
+          key={`stashes-${repository.id}`}
+          repositoryId={repository.id}
+          stashes={detail.stashes ?? []}
+          truncated={detail.stashesTruncated ?? false}
+          now={now}
+          view={view}
         />
       ) : null}
 

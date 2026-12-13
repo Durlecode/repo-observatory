@@ -1,5 +1,6 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import {
+  ArchiveIcon,
   ArrowUpRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -8,8 +9,10 @@ import {
   LayersIcon,
   PackageIcon,
   SquareTerminalIcon,
+  XIcon,
 } from "lucide-react";
 
+import { DiffViewer } from "@/components/diff-viewer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,13 +21,17 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type {
+  DiffResult,
   RepoRemoteSnapshot,
+  StashInfo,
   SubmoduleInfo,
   WorktreeInfo,
 } from "@/lib/contracts";
-import { pluralize } from "@/lib/format";
+import type { DiffView } from "@/lib/diff";
+import { formatRelativeTime, pluralize } from "@/lib/format";
 import { FILE_MANAGER_LABEL } from "@/lib/platform";
 import { findRemoteSubmodule, remoteSourceLabel } from "@/lib/remote";
+import { errorMessage, getStashDiff } from "@/lib/tauri-api";
 import { cn } from "@/lib/utils";
 
 export const WorktreesSection = memo(function WorktreesSection({
@@ -216,7 +223,31 @@ export const SubmodulesSection = memo(function SubmodulesSection({
   onOpenRemoteTab: () => void;
   onSelectRepository?: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const dirtyCount = submodules.filter((sub) => sub.state === "dirty").length;
+  const driftedCount = submodules.filter(
+    (sub) => sub.state === "drifted",
+  ).length;
+  const uninitCount = submodules.filter(
+    (sub) => sub.state === "uninitialized",
+  ).length;
+  const headMismatchCount = submodules.filter(
+    (sub) => sub.behindLinkedHead,
+  ).length;
+  const remoteAttentionCount = submodules.filter((sub) => {
+    const remoteSub = findRemoteSubmodule(
+      remoteRepo?.probe?.submodules,
+      sub.path,
+    );
+    return Boolean(remoteSub && (remoteSub.drifted || remoteSub.error));
+  }).length;
+  const hasAttention =
+    dirtyCount > 0 ||
+    driftedCount > 0 ||
+    uninitCount > 0 ||
+    headMismatchCount > 0 ||
+    remoteAttentionCount > 0;
+
+  const [open, setOpen] = useState(hasAttention);
 
   return (
     <div className="mx-4 mt-2 shrink-0 overflow-hidden rounded-md border border-border/60 bg-card/30">
@@ -235,6 +266,50 @@ export const SubmodulesSection = memo(function SubmodulesSection({
         <span className="font-mono text-[10px] tracking-[0.14em] text-muted-foreground uppercase">
           Submodules
         </span>
+        {!open ? (
+          <>
+            {dirtyCount > 0 ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded border-warning/40 bg-warning/10 px-1 font-mono text-[9px] text-warning"
+              >
+                {dirtyCount} dirty
+              </Badge>
+            ) : null}
+            {driftedCount > 0 ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded border-info/40 bg-info/10 px-1 font-mono text-[9px] text-info"
+              >
+                {driftedCount} drifted
+              </Badge>
+            ) : null}
+            {remoteAttentionCount > 0 ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded border-info/35 bg-info/10 px-1 font-mono text-[9px] text-info"
+              >
+                {remoteAttentionCount} remote
+              </Badge>
+            ) : null}
+            {headMismatchCount > 0 ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded border-warning/40 bg-warning/10 px-1 font-mono text-[9px] text-warning"
+              >
+                {headMismatchCount} ≠ root HEAD
+              </Badge>
+            ) : null}
+            {!hasAttention ? (
+              <Badge
+                variant="outline"
+                className="h-4 rounded border-success/30 bg-success/10 px-1 font-mono text-[9px] text-success"
+              >
+                clean
+              </Badge>
+            ) : null}
+          </>
+        ) : null}
         <span className="ml-auto font-mono text-[10px] text-muted-foreground tabular">
           {pluralize(submodules.length, "submodule")}
           {truncated ? "+" : ""}
@@ -377,6 +452,187 @@ export const SubmodulesSection = memo(function SubmodulesSection({
             );
           })}
         </ul>
+      ) : null}
+    </div>
+  );
+});
+
+export const StashesSection = memo(function StashesSection({
+  repositoryId,
+  stashes,
+  truncated,
+  now,
+  view,
+}: {
+  repositoryId: string;
+  stashes: readonly StashInfo[];
+  truncated: boolean;
+  now: number;
+  view: DiffView;
+}) {
+  const [open, setOpen] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  const loadStashDiff = useCallback(
+    (index: number) => {
+      const seq = requestSeqRef.current + 1;
+      requestSeqRef.current = seq;
+      setLoading(true);
+      setError(null);
+      void getStashDiff(repositoryId, index).then(
+        (result) => {
+          if (requestSeqRef.current !== seq) {
+            return;
+          }
+          setDiff(result);
+          setLoading(false);
+        },
+        (err: unknown) => {
+          if (requestSeqRef.current !== seq) {
+            return;
+          }
+          setDiff(null);
+          setError(errorMessage(err));
+          setLoading(false);
+        },
+      );
+    },
+    [repositoryId],
+  );
+
+  const selectedStash =
+    selectedIndex !== null
+      ? (stashes.find((stash) => stash.index === selectedIndex) ?? null)
+      : null;
+
+  const handleToggleStash = (index: number) => {
+    if (selectedStash?.index === index) {
+      requestSeqRef.current += 1;
+      setSelectedIndex(null);
+      setDiff(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    setSelectedIndex(index);
+    setDiff(null);
+    loadStashDiff(index);
+  };
+
+  return (
+    <div className="mx-4 mt-2 shrink-0 overflow-hidden rounded-md border border-border/60 bg-card/30">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/30"
+      >
+        {open ? (
+          <ChevronDownIcon aria-hidden className="size-3 text-muted-foreground" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3 text-muted-foreground" />
+        )}
+        <ArchiveIcon aria-hidden className="size-3.5 text-info" />
+        <span className="font-mono text-[10px] tracking-[0.14em] text-muted-foreground uppercase">
+          Stashes
+        </span>
+        {!open && stashes[0] ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground/80">
+            {stashes[0].reference}
+            {stashes[0].branch ? ` (${stashes[0].branch})` : ""}:{" "}
+            {stashes[0].message}
+          </span>
+        ) : null}
+        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground tabular">
+          {pluralize(stashes.length, "stash", "stashes")}
+          {truncated ? "+" : ""}
+        </span>
+      </button>
+      {open ? (
+        <div className="border-t border-border/40">
+          <ul>
+            {stashes.map((stash) => {
+              const selected = selectedIndex === stash.index;
+              return (
+                <li
+                  key={stash.reference}
+                  className="border-b border-border/30 last:border-b-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStash(stash.index)}
+                    aria-expanded={selected}
+                    className={cn(
+                      "flex w-full min-w-0 items-center gap-2 px-2.5 py-1 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
+                      selected ? "bg-accent/70" : "hover:bg-accent/35",
+                    )}
+                  >
+                    <span className="shrink-0 font-mono text-[10px] text-info tabular">
+                      {stash.reference}
+                    </span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground/70">
+                      {stash.shortHash}
+                    </span>
+                    {stash.branch ? (
+                      <Badge
+                        variant="outline"
+                        className="h-4 max-w-36 shrink-0 rounded px-1 font-mono text-[9px] text-muted-foreground"
+                      >
+                        <span className="truncate">{stash.branch}</span>
+                      </Badge>
+                    ) : null}
+                    <span
+                      className="min-w-0 flex-1 truncate text-[11px]"
+                      title={stash.message}
+                    >
+                      {stash.message}
+                    </span>
+                    {stash.createdAt ? (
+                      <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground/75 tabular">
+                        {formatRelativeTime(stash.createdAt, now)}
+                      </span>
+                    ) : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {selectedStash ? (
+            <div className="flex max-h-72 flex-col border-t border-border/50 bg-background/60">
+              <div className="flex shrink-0 items-center gap-2 border-b border-border/50 bg-muted/20 px-2.5 py-1">
+                <span className="font-mono text-[10px] text-info">
+                  {selectedStash.reference}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground">
+                  {selectedStash.message} · read-only preview (no apply or drop)
+                </span>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Close stash preview"
+                  onClick={() => handleToggleStash(selectedStash.index)}
+                >
+                  <XIcon />
+                </Button>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <DiffViewer
+                  diff={diff}
+                  loading={loading}
+                  error={error}
+                  view={view}
+                  showFileHeaders
+                  onRetry={() => loadStashDiff(selectedStash.index)}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

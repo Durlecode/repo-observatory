@@ -6,6 +6,7 @@ import type {
   NonGitFolder,
   PlaybookId,
   PlaybookTarget,
+  ProjectStack,
   RepositorySummary,
   UnversionedAgentSession,
 } from "@/lib/contracts";
@@ -153,6 +154,7 @@ export function playbookTargetShortLabel(target: PlaybookTarget): string {
 export function playbookPromptMarkdown(
   playbook: PlaybookDefinition,
   repository: RepositorySummary,
+  stack?: ProjectStack,
 ): string {
   return [
     `# Playbook brief — ${playbook.label}`,
@@ -170,7 +172,7 @@ export function playbookPromptMarkdown(
     playbook.validation,
     "",
     "## Repository context",
-    repositoryMarkdownContext(repository),
+    repositoryMarkdownContext(repository, stack),
   ].join("\n");
 }
 
@@ -452,6 +454,105 @@ export function preferredPlaybookOrder(
       (playbook) => playbook.id !== "migrate_master_to_main",
     ),
   ];
+}
+
+const CORE_REPOSITORY_PLAYBOOK_IDS: readonly PlaybookId[] = [
+  "free_session",
+  "audit_changes",
+  "prepare_commit_mr",
+];
+
+function findRepositoryPlaybook(id: PlaybookId): PlaybookDefinition | undefined {
+  return PLAYBOOKS.find((playbook) => playbook.id === id);
+}
+
+/**
+ * Selects repository playbooks relevant to the target repository's live Git
+ * signals. Without a search query (`includeAll = false`), surfaces triggered
+ * contextual playbooks first followed by the three core daily playbooks; with a
+ * search query (`includeAll = true`), appends secondary/untriggered playbooks
+ * so they remain discoverable by name.
+ */
+export function contextualRepositoryPlaybooks(
+  repository: RepositorySummary | null,
+  includeAll: boolean,
+): readonly PlaybookDefinition[] {
+  if (!repository) {
+    return [];
+  }
+  const ordered: PlaybookDefinition[] = [];
+  const seen = new Set<PlaybookId>();
+  const push = (id: PlaybookId) => {
+    if (seen.has(id)) {
+      return;
+    }
+    const found = findRepositoryPlaybook(id);
+    if (found) {
+      seen.add(id);
+      ordered.push(found);
+    }
+  };
+
+  if (repository.hygiene.usesLegacyMaster) {
+    push("migrate_master_to_main");
+  }
+  if (
+    repository.conflicts > 0 ||
+    repository.hygiene.behindUpstream ||
+    repository.hygiene.hasDetachedHead
+  ) {
+    push("realign_branches");
+  }
+  if (
+    (repository.branches?.mergedCount ?? 0) > 0 ||
+    (repository.branches?.goneCount ?? 0) > 0
+  ) {
+    push("clean_stale_branches");
+  }
+
+  for (const id of CORE_REPOSITORY_PLAYBOOK_IDS) {
+    push(id);
+  }
+
+  if (includeAll) {
+    for (const playbook of PLAYBOOKS) {
+      push(playbook.id);
+    }
+  }
+
+  return ordered;
+}
+
+/**
+ * Selects workspace-scoped playbooks. `align_workspace` is always available;
+ * `init_standardized_repo` only surfaces when unversioned folders exist or the
+ * user explicitly searches for it.
+ */
+export function contextualWorkspacePlaybooks(
+  nonGitFoldersCount: number,
+  includeAll: boolean,
+): readonly PlaybookDefinition[] {
+  if (includeAll || nonGitFoldersCount > 0) {
+    return WORKSPACE_PLAYBOOKS;
+  }
+  return WORKSPACE_PLAYBOOKS.filter(
+    (playbook) => playbook.id !== "init_standardized_repo",
+  );
+}
+
+/**
+ * Resolves the effective playbook execution target. When Tern / omp is
+ * configured but unavailable, falls back transparently to copying the
+ * structured Markdown brief to the clipboard instead of exposing dead actions.
+ */
+export function effectivePlaybookTarget(
+  configured: PlaybookTarget,
+  ternAvailable: boolean | undefined,
+): { target: PlaybookTarget; fellBackToClipboard: boolean } {
+  if (configured === "tern" && ternAvailable === false) {
+    return { target: "clipboard", fellBackToClipboard: true };
+  }
+  return { target: configured, fellBackToClipboard: false };
 }
 
 const STATE_RANK: Record<AgentState, number> = {
