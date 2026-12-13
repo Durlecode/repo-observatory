@@ -880,31 +880,61 @@ export const RemotePanel = memo(function RemotePanel({
       ) : null}
 
       {remote.probe || remote.fetch ? (
-        <div
-          className={cn(
-            "grid grid-cols-1 gap-3",
-            remote.probe && remote.fetch && "md:grid-cols-2",
-          )}
-        >
-          {remote.probe ? (
-            <ProbeCard
-              probe={remote.probe}
-              cached={probeCached}
-              failure={failure}
-              now={now}
-              copiedKey={copiedKey}
-              onCopy={handleCopy}
-            />
-          ) : null}
-          {remote.fetch ? (
-            <FetchCard
-              fetch={remote.fetch}
-              cached={fetchCached}
-              failure={failure}
-              now={now}
-            />
-          ) : null}
-        </div>
+        (() => {
+          const pairCiWithFetch = Boolean(
+            remote.probe && remote.fetch && forge?.defaultBranchCi,
+          );
+          return (
+            <div
+              className={cn(
+                "grid grid-cols-1 items-start gap-3",
+                remote.probe && remote.fetch && "md:grid-cols-2",
+              )}
+            >
+              {remote.probe ? (
+                <ProbeCard
+                  probe={remote.probe}
+                  cached={probeCached}
+                  failure={failure}
+                  now={now}
+                  copiedKey={copiedKey}
+                  onCopy={handleCopy}
+                />
+              ) : null}
+              {remote.fetch ? (
+                pairCiWithFetch && forge?.defaultBranchCi ? (
+                  <div className="flex flex-col gap-3">
+                    <FetchCard
+                      fetch={remote.fetch}
+                      cached={fetchCached}
+                      failure={failure}
+                      now={now}
+                    />
+                    <DefaultBranchCiSection
+                      ci={forge.defaultBranchCi}
+                      branchName={
+                        forge.defaultBranch ?? remote.probe?.defaultBranch
+                      }
+                      syncedAt={forge.syncedAt}
+                      cached={forgeCached}
+                      failure={failure}
+                      now={now}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                  </div>
+                ) : (
+                  <FetchCard
+                    fetch={remote.fetch}
+                    cached={fetchCached}
+                    failure={failure}
+                    now={now}
+                  />
+                )
+              ) : null}
+            </div>
+          );
+        })()
       ) : null}
 
       {remote.probe && (remote.probe.submodules?.length ?? 0) > 0 ? (
@@ -919,7 +949,7 @@ export const RemotePanel = memo(function RemotePanel({
         />
       ) : null}
 
-      {forge?.defaultBranchCi ? (
+      {forge?.defaultBranchCi && !(remote.probe && remote.fetch) ? (
         <DefaultBranchCiSection
           ci={forge.defaultBranchCi}
           branchName={forge.defaultBranch ?? remote.probe?.defaultBranch}

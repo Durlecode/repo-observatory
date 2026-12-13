@@ -159,6 +159,7 @@ export function repositorySummaryChanged(
     previous.isAgentBranch !== next.isAgentBranch ||
     previous.isWorktree !== next.isWorktree ||
     previous.submoduleCount !== next.submoduleCount ||
+    (previous.stashCount ?? 0) !== (next.stashCount ?? 0) ||
     previous.activity?.firstObservedAt !== next.activity?.firstObservedAt ||
     previous.activity?.lastChangedAt !== next.activity?.lastChangedAt ||
     previous.localModificationEstimate?.at !==

@@ -482,6 +482,16 @@ pub async fn get_commit_file_diff(
 }
 
 #[tauri::command]
+pub async fn get_stash_diff(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    index: usize,
+) -> Result<DiffResult, AppError> {
+    let state = Arc::clone(state.inner());
+    state.repository_stash_diff(&id, index).await
+}
+
+#[tauri::command]
 pub async fn list_repository_directory(
     state: State<'_, Arc<AppState>>,
     id: String,

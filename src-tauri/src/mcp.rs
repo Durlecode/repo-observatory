@@ -715,7 +715,7 @@ fn tools() -> Value {
         {
             "name": "observatory_alignment_report",
             "title": "Alignment report",
-            "description": "Prioritized local report of conflicts, legacy branches, drift, detached heads, agent work, outside-root or prunable worktrees, dirty/drifted/uninitialized submodules, stale/merged local branches, unversioned folders, and missing AGENTS.md files.",
+            "description": "Prioritized local report of conflicts, legacy branches, drift, detached heads, agent work, outside-root or prunable worktrees, dirty/drifted/uninitialized submodules, stale/merged local branches, saved stashes, unversioned folders, and missing AGENTS.md files.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -730,7 +730,7 @@ fn tools() -> Value {
         {
             "name": "observatory_repo_detail",
             "title": "Repository detail",
-            "description": "Read-only local detail for a repository resolved by id, relative path, or name, including files, local branches, submodules (with intra-workspace correlation), refs, and bounded commit previews.",
+            "description": "Read-only local detail for a repository resolved by id, relative path, or name, including files, local branches, submodules (with intra-workspace correlation), detected project stack and declared commands, saved git stashes, refs, and bounded commit previews.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

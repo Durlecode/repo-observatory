@@ -16,6 +16,9 @@ import {
 } from "../src/lib/activity";
 import {
   agentSessionKey,
+  contextualRepositoryPlaybooks,
+  contextualWorkspacePlaybooks,
+  effectivePlaybookTarget,
   groupAgentSessions,
   groupAlignCustomPrompt,
   groupUnversionedAgentSessions,
@@ -79,7 +82,10 @@ import {
   sortOpenRequests,
   submoduleProbeStatusMeta,
 } from "../src/lib/remote";
-import { repositoryMarkdownContext } from "../src/lib/repository-context";
+import {
+  formatProjectStackSummary,
+  repositoryMarkdownContext,
+} from "../src/lib/repository-context";
 import {
   detectSyntaxLanguage,
   highlightCodeLines,
@@ -808,6 +814,68 @@ test("playbook order keeps all seven repository entries and migrates first on ma
   );
 });
 
+test("contextual playbooks surface only core + triggered items by default and fall back to clipboard without Tern", () => {
+  const cleanRepo = repo("clean-app");
+  assert.deepEqual(
+    contextualRepositoryPlaybooks(cleanRepo, false).map((item) => item.id),
+    ["free_session", "audit_changes", "prepare_commit_mr"],
+  );
+  assert.equal(contextualRepositoryPlaybooks(cleanRepo, true).length, 7);
+  assert.ok(
+    contextualRepositoryPlaybooks(cleanRepo, true).some(
+      (item) => item.id === "create_worktree",
+    ),
+  );
+
+  const attentionRepo = repo("legacy-stale", {
+    branch: "master",
+    hygiene: hygiene({ usesLegacyMaster: true, behindUpstream: true }),
+    branches: { localCount: 4, mergedCount: 1, goneCount: 1 },
+  });
+  assert.deepEqual(
+    contextualRepositoryPlaybooks(attentionRepo, false).map((item) => item.id),
+    [
+      "migrate_master_to_main",
+      "realign_branches",
+      "clean_stale_branches",
+      "free_session",
+      "audit_changes",
+      "prepare_commit_mr",
+    ],
+  );
+  assert.deepEqual(contextualRepositoryPlaybooks(null, false), []);
+
+  assert.deepEqual(
+    contextualWorkspacePlaybooks(0, false).map((item) => item.id),
+    ["align_workspace"],
+  );
+  assert.deepEqual(
+    contextualWorkspacePlaybooks(2, false).map((item) => item.id),
+    ["align_workspace", "init_standardized_repo"],
+  );
+  assert.deepEqual(
+    contextualWorkspacePlaybooks(0, true).map((item) => item.id),
+    ["align_workspace", "init_standardized_repo"],
+  );
+
+  assert.deepEqual(effectivePlaybookTarget("tern", false), {
+    target: "clipboard",
+    fellBackToClipboard: true,
+  });
+  assert.deepEqual(effectivePlaybookTarget("tern", true), {
+    target: "tern",
+    fellBackToClipboard: false,
+  });
+  assert.deepEqual(effectivePlaybookTarget("tern", undefined), {
+    target: "tern",
+    fellBackToClipboard: false,
+  });
+  assert.deepEqual(effectivePlaybookTarget("terminal", false), {
+    target: "terminal",
+    fellBackToClipboard: false,
+  });
+});
+
 test("markdown context is local, escaped and free of diff or secrets", () => {
   const repository = repo("dépot*_test", {
     branch: "agent/topic",
@@ -822,6 +890,31 @@ test("markdown context is local, escaped and free of diff or secrets", () => {
   assert.match(markdown, /AGENTS\\\.md or CLAUDE\\\.md/);
   assert.doesNotMatch(markdown, /diff --git/);
   assert.doesNotMatch(markdown, /GITLAB_TOKEN|BEGIN [A-Z ]*PRIVATE KEY/);
+
+  const enriched = repositoryMarkdownContext(
+    repo("observatory", { stashCount: 2 }),
+    {
+      packageManager: "pnpm",
+      frameworks: ["TypeScript", "React", "Tauri"],
+      scripts: [
+        { name: "typecheck", command: "pnpm run typecheck", source: "package.json" },
+        { name: "lint", command: "pnpm run lint", source: "package.json" },
+      ],
+    },
+  );
+  assert.equal(
+    formatProjectStackSummary({
+      packageManager: "cargo",
+      frameworks: ["Rust", "Cargo"],
+    }),
+    "cargo · Rust",
+  );
+  assert.match(enriched, /- Stashes: 2/);
+  assert.match(enriched, /- Stack: pnpm · TypeScript · React · Tauri/);
+  assert.match(
+    enriched,
+    /- Declared commands: `pnpm run typecheck`, `pnpm run lint`/,
+  );
 });
 
 test("markdown context escapes newlines and controls instead of injecting entries", () => {

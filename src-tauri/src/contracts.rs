@@ -138,6 +138,46 @@ pub struct RepositoryHygiene {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct DeclaredCommand {
+    pub name: String,
+    pub command: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frameworks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<DeclaredCommand>,
+    #[serde(default)]
+    pub scripts_truncated: bool,
+}
+
+impl ProjectStack {
+    pub fn is_empty(&self) -> bool {
+        self.package_manager.is_none() && self.frameworks.is_empty() && self.scripts.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StashInfo {
+    pub index: usize,
+    pub reference: String,
+    pub short_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RepositorySummary {
     pub id: String,
     pub name: String,
@@ -169,6 +209,8 @@ pub struct RepositorySummary {
     pub submodule_count: usize,
     #[serde(default, skip_serializing_if = "SubmoduleHygieneSummary::is_empty")]
     pub submodules: SubmoduleHygieneSummary,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub stash_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -224,6 +266,12 @@ pub struct RepositoryDetail {
     pub submodules: Vec<SubmoduleInfo>,
     #[serde(default)]
     pub submodules_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<ProjectStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<StashInfo>,
+    #[serde(default)]
+    pub stashes_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

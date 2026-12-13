@@ -1200,6 +1200,8 @@ export function App() {
           activeGroupId={activeGroup?.id ?? null}
           activeGroupContext={activeGroupContext}
           initialRepositoryId={paletteTargetId}
+          selectedRepoId={observatory.detail?.repository.id ?? null}
+          selectedRepoStack={observatory.detail?.stack}
           pinnedRepos={pinnedRepos}
           agents={observatory.agents}
           agentsError={observatory.agentsError}

@@ -470,35 +470,39 @@ export const CommitGraphView = memo(function CommitGraphView({
         >
           <ToggleGroupItem
             value="all"
-            className="h-full rounded-sm px-2 font-mono text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+            className="h-full rounded-sm px-2 font-mono text-[10px] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
           >
             All refs
           </ToggleGroupItem>
           <ToggleGroupItem
             value="current"
-            className="h-full rounded-sm px-2 font-mono text-[10px] text-muted-foreground data-[state=on]:bg-accent data-[state=on]:text-foreground"
+            className="h-full rounded-sm px-2 font-mono text-[10px] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
           >
             Current
           </ToggleGroupItem>
         </ToggleGroup>
 
-        <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-          <span className="inline-flex items-center gap-0.5 tabular">
-            <ArrowUpIcon aria-hidden className="size-2.5 text-info" />
-            <span className={ahead > 0 ? "text-info" : undefined}>{ahead}</span>
-          </span>
-          <span className="inline-flex items-center gap-0.5 tabular">
-            <ArrowDownIcon aria-hidden className="size-2.5 text-warning" />
-            <span className={behind > 0 ? "text-warning" : undefined}>
-              {behind}
-            </span>
-          </span>
-          {upstream ? (
-            <span className="hidden truncate text-[9.5px] opacity-75 lg:inline">
-              vs {upstream}
-            </span>
-          ) : null}
-        </div>
+        {ahead > 0 || behind > 0 ? (
+          <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+            {ahead > 0 ? (
+              <span className="inline-flex items-center gap-0.5 tabular">
+                <ArrowUpIcon aria-hidden className="size-2.5 text-info" />
+                <span className="text-info">{ahead}</span>
+              </span>
+            ) : null}
+            {behind > 0 ? (
+              <span className="inline-flex items-center gap-0.5 tabular">
+                <ArrowDownIcon aria-hidden className="size-2.5 text-warning" />
+                <span className="text-warning">{behind}</span>
+              </span>
+            ) : null}
+            {upstream ? (
+              <span className="hidden truncate text-[9.5px] opacity-75 lg:inline">
+                vs {upstream}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="relative ml-auto flex w-44 items-center sm:w-56">
           <SearchIcon

@@ -32,7 +32,7 @@ use self::remote::{RemoteEventsCache, RemoteSnapshotCache};
 pub use self::commands::{
     focus_agent_session, get_active_agents, get_available_editors, get_demo_launch,
     get_remote_events, get_remote_snapshot, get_repository_detail, get_repository_diff,
-    get_settings, get_watcher_status, get_workspace, launch_agent_playbook,
+    get_settings, get_stash_diff, get_watcher_status, get_workspace, launch_agent_playbook,
     list_repository_directory, open_in_editor, open_in_finder, open_in_terminal,
     read_repository_file, refresh_workspace, report_demo_ready, scan_workspace, show_main,
     update_settings,
@@ -607,6 +607,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             commands::get_commit_graph,
             commands::get_commit_detail,
             commands::get_commit_file_diff,
+            commands::get_stash_diff,
             commands::list_repository_directory,
             commands::read_repository_file,
             commands::get_settings,

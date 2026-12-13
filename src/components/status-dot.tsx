@@ -104,9 +104,10 @@ export function WatcherLiveDot({
           aria-label={`${watcherLabel}: ${signal.label}`}
           data-tauri-drag-region="false"
           tabIndex={0}
-          className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded border border-border/50 bg-muted/25 px-1.5 font-mono text-[9.5px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <span aria-hidden className={cn("size-1.5 rounded-full", signal.dot)} />
+          <span className="hidden min-[740px]:inline">{signal.label}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent
