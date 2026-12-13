@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use crate::contracts::NonGitFolder;
 use crate::fs_util::{read_bounded_utf8, BoundedRead};
@@ -673,10 +674,20 @@ pub fn validate_linked_worktree(
 
 const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SimpleGitIgnore {
-    root_dirs: HashSet<String>,
+    /// Slash-separated directory paths anchored to the repository root.
+    root_paths: HashSet<String>,
+    /// Single-segment directory names ignored at any depth within the current scope.
     any_dirs: HashSet<String>,
+}
+
+fn join_rel_path(base_rel: &str, child: &str) -> String {
+    if base_rel.is_empty() {
+        child.to_string()
+    } else {
+        format!("{base_rel}/{child}")
+    }
 }
 
 /// Conservative glob matcher for `.gitignore` negation segments (`*`, `?`). Character classes
@@ -714,103 +725,205 @@ fn conservative_glob_matches(pattern: &str, text: &str) -> bool {
     p == pat.len()
 }
 
+fn path_prefix_matches(pattern_segments: &[&str], path: &str) -> bool {
+    let path_segments: Vec<&str> = path.split('/').collect();
+    let overlap = pattern_segments.len().min(path_segments.len());
+    overlap > 0
+        && (0..overlap).all(|index| conservative_glob_matches(pattern_segments[index], path_segments[index]))
+}
+
 impl SimpleGitIgnore {
-    /// Parses simple, non-negated directory ignore rules from `.gitignore` (and `.git/info/exclude`
-    /// when local). Wildcard negations conservatively drop only matching directory names rather
-    /// than disabling all skipping (so `!.env.example` or `!*.keep` do not force scanning
-    /// `node_modules/` or `target/`).
+    /// Parses simple, non-negated directory ignore rules from `.gitignore` (and `info/exclude`
+    /// when local), including root-anchored multi-segment paths such as `src-tauri/target/`.
+    /// Wildcard negations conservatively drop only matching rules rather than disabling all
+    /// skipping (so `!.env.example` or `!*.keep` do not force scanning `node_modules/` or
+    /// `src-tauri/target/`).
     fn load(repo: &Path, root: &Path) -> Self {
+        let mut candidates = vec![repo.join(".gitignore")];
+        if let Some(common_dir) = resolve_git_directory(repo, root)
+            .and_then(|(git_dir, _)| resolve_common_directory(&git_dir, root))
+        {
+            candidates.push(common_dir.join("info").join("exclude"));
+        } else {
+            candidates.push(repo.join(".git").join("info").join("exclude"));
+        }
+
         let mut texts = Vec::new();
-        for candidate in [
-            repo.join(".gitignore"),
-            repo.join(".git").join("info").join("exclude"),
-        ] {
-            if let Some(text) = read_small_contained_file(&candidate, root, MAX_GITIGNORE_BYTES) {
-                texts.push(text);
+        for candidate in candidates {
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => match read_small_contained_file(&candidate, root, MAX_GITIGNORE_BYTES) {
+                    Some(text) => texts.push(text),
+                    // Fail closed if an existing ignore file cannot be safely read in full.
+                    None => return Self::default(),
+                },
+                Err(error) if is_missing(&error) => {}
+                Err(_) => return Self::default(),
             }
         }
-        let mut root_dirs = HashSet::new();
-        let mut any_dirs = HashSet::new();
-        let mut negated_names = HashSet::new();
-        let mut negated_globs: Vec<String> = Vec::new();
 
+        let mut ignore = Self::default();
         for text in &texts {
-            for raw_line in text.lines() {
-                let line = raw_line.trim_end_matches('\r');
-                if line.is_empty() || line.starts_with('#') {
+            ignore.apply_text(text, "");
+        }
+        ignore
+    }
+
+    fn with_nested(&self, directory: &Path, base_rel: &str, root: &Path) -> Self {
+        let Some(text) =
+            read_small_contained_file(&directory.join(".gitignore"), root, MAX_GITIGNORE_BYTES)
+        else {
+            return Self::default();
+        };
+        let mut child = self.clone();
+        child.apply_text(&text, base_rel);
+        child
+    }
+
+    fn clear(&mut self) {
+        self.root_paths.clear();
+        self.any_dirs.clear();
+    }
+
+    fn apply_text(&mut self, text: &str, base_rel: &str) {
+        let mut negations: Vec<(String, bool)> = Vec::new();
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(negated) = line.strip_prefix('!') {
+                let raw_trimmed = negated.trim();
+                let trimmed = raw_trimmed.trim_start_matches('/').trim_end_matches('/');
+                if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(negated) = line.strip_prefix('!') {
-                    let trimmed = negated.trim().trim_start_matches('/').trim_end_matches('/');
-                    let Some(first) = trimmed.split('/').next() else {
-                        continue;
-                    };
-                    if first.is_empty() {
-                        continue;
-                    }
-                    if first.contains('*')
-                        || first.contains('?')
-                        || first.contains('[')
-                        || first.contains('\\')
-                    {
-                        if first == "*" || first == "**" {
-                            return Self::default();
-                        }
-                        negated_globs.push(first.to_string());
-                    } else {
-                        negated_names.insert(first.to_string());
-                    }
-                    continue;
-                }
-                if line.contains('*')
-                    || line.contains('?')
-                    || line.contains('[')
-                    || line.contains('\\')
+                let anchored = raw_trimmed.starts_with('/') || trimmed.contains('/');
+                negations.push((trimmed.to_string(), anchored));
+                continue;
+            }
+            if line.contains('*')
+                || line.contains('?')
+                || line.contains('[')
+                || line.contains('\\')
+            {
+                continue;
+            }
+            let trimmed = line.trim_end_matches([' ', '\t']);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (has_leading_slash, rest) = match trimmed.strip_prefix('/') {
+                Some(rest) => (true, rest),
+                None => (false, trimmed),
+            };
+            let pattern = rest.trim_end_matches('/');
+            if pattern.is_empty() {
+                continue;
+            }
+            if pattern.contains('/') {
+                if pattern
+                    .split('/')
+                    .any(|segment| segment.is_empty() || segment == "." || segment == "..")
                 {
                     continue;
                 }
-                let trimmed = line.trim();
-                let (root_only, rest) = match trimmed.strip_prefix('/') {
-                    Some(rest) => (true, rest),
-                    None => (false, trimmed),
-                };
-                let name = rest.trim_end_matches('/');
-                if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                self.root_paths.insert(join_rel_path(base_rel, pattern));
+            } else {
+                if pattern == "." || pattern == ".." {
                     continue;
                 }
-                if root_only {
-                    root_dirs.insert(name.to_string());
+                if has_leading_slash {
+                    self.root_paths.insert(join_rel_path(base_rel, pattern));
                 } else {
-                    any_dirs.insert(name.to_string());
+                    self.any_dirs.insert(pattern.to_string());
                 }
             }
         }
 
-        for name in &negated_names {
-            root_dirs.remove(name);
-            any_dirs.remove(name);
-        }
-        if !negated_globs.is_empty() {
-            root_dirs.retain(|name| {
-                !negated_globs
-                    .iter()
-                    .any(|pattern| conservative_glob_matches(pattern, name))
-            });
-            any_dirs.retain(|name| {
-                !negated_globs
-                    .iter()
-                    .any(|pattern| conservative_glob_matches(pattern, name))
-            });
-        }
-
-        Self {
-            root_dirs,
-            any_dirs,
+        for (trimmed, anchored) in negations {
+            self.apply_negation(&trimmed, anchored, base_rel);
+            if self.root_paths.is_empty() && self.any_dirs.is_empty() {
+                break;
+            }
         }
     }
 
-    fn is_ignored_dir(&self, name: &str, depth: usize) -> bool {
-        self.any_dirs.contains(name) || (depth == 0 && self.root_dirs.contains(name))
+    fn apply_negation(&mut self, trimmed: &str, anchored: bool, base_rel: &str) {
+        if trimmed == "*" || trimmed == "**" {
+            self.clear();
+            return;
+        }
+        let raw_segments: Vec<&str> = trimmed.split('/').collect();
+        if raw_segments.iter().any(|segment| segment.is_empty()) {
+            self.clear();
+            return;
+        }
+
+        if raw_segments.contains(&"**") {
+            let ends_with_wildcard = matches!(raw_segments.last().copied(), Some("**" | "*"));
+            if ends_with_wildcard {
+                if raw_segments[0] == "**" {
+                    self.clear();
+                    return;
+                }
+                let prefix_len = raw_segments
+                    .iter()
+                    .position(|segment| *segment == "**")
+                    .unwrap_or(raw_segments.len());
+                let prefix_rel = join_rel_path(base_rel, &raw_segments[..prefix_len].join("/"));
+                let prefix_segments: Vec<&str> = prefix_rel.split('/').collect();
+                self.root_paths
+                    .retain(|path| !path_prefix_matches(&prefix_segments, path));
+                // An unanchored `any_dirs` entry could appear beneath the negated subtree.
+                self.any_dirs.clear();
+                return;
+            }
+
+            let concrete_segments: Vec<&str> = raw_segments
+                .into_iter()
+                .filter(|segment| *segment != "**")
+                .collect();
+            self.any_dirs.retain(|dir| {
+                !concrete_segments
+                    .iter()
+                    .any(|pattern| conservative_glob_matches(pattern, dir))
+            });
+            self.root_paths.retain(|path| {
+                !path.split('/').any(|segment| {
+                    concrete_segments
+                        .iter()
+                        .any(|pattern| conservative_glob_matches(pattern, segment))
+                })
+            });
+            return;
+        }
+
+        if !anchored {
+            let pattern = raw_segments[0];
+            self.any_dirs
+                .retain(|dir| !conservative_glob_matches(pattern, dir));
+            self.root_paths.retain(|path| {
+                !path
+                    .split('/')
+                    .any(|segment| conservative_glob_matches(pattern, segment))
+            });
+            return;
+        }
+
+        let effective = join_rel_path(base_rel, trimmed);
+        let effective_segments: Vec<&str> = effective.split('/').collect();
+        self.root_paths
+            .retain(|path| !path_prefix_matches(&effective_segments, path));
+        self.any_dirs.retain(|dir| {
+            !raw_segments
+                .iter()
+                .any(|pattern| conservative_glob_matches(pattern, dir))
+        });
+    }
+
+    fn is_ignored_dir(&self, name: &str, rel_path: &str) -> bool {
+        self.any_dirs.contains(name) || self.root_paths.contains(rel_path)
     }
 }
 
@@ -840,12 +953,12 @@ pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'sta
         return Err(STATUS_SCAN_ERROR);
     }
 
-    let gitignore = SimpleGitIgnore::load(&repo, root);
-    let mut pending = vec![(repo, 0)];
+    let root_ignore = Rc::new(SimpleGitIgnore::load(&repo, root));
+    let mut pending = vec![(repo, String::new(), 0_usize, root_ignore)];
     let mut directories = 1;
     let mut entries = 0;
     let mut markers = 0;
-    while let Some((directory, depth)) = pending.pop() {
+    while let Some((directory, rel_path, depth, ignore)) = pending.pop() {
         if depth != 0 {
             match fs::symlink_metadata(directory.join(".git")) {
                 Ok(_) => {
@@ -893,6 +1006,8 @@ pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'sta
             }
         }
 
+        let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
+        let mut has_nested_gitignore = false;
         for entry in fs::read_dir(&directory).map_err(|_| STATUS_SCAN_ERROR)? {
             if entries == MAX_STATUS_ENTRIES {
                 return Err(STATUS_SCAN_LIMIT);
@@ -901,18 +1016,40 @@ pub(crate) fn validate_status_tree(repo: &Path, root: &Path) -> Result<(), &'sta
             let entry = entry.map_err(|_| STATUS_SCAN_ERROR)?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            if name == ".git" {
+                continue;
+            }
             // DirEntry::file_type does not follow directory symlinks.
-            if name == ".git"
-                || !entry.file_type().map_err(|_| STATUS_SCAN_ERROR)?.is_dir()
-                || gitignore.is_ignored_dir(&name, depth)
+            let file_type = entry.file_type().map_err(|_| STATUS_SCAN_ERROR)?;
+            if depth != 0
+                && name == ".gitignore"
+                && (file_type.is_file() || file_type.is_symlink())
             {
+                has_nested_gitignore = true;
+                continue;
+            }
+            if !file_type.is_dir() {
+                continue;
+            }
+            subdirs.push((name.into_owned(), entry.path()));
+        }
+
+        let active_ignore = if has_nested_gitignore {
+            Rc::new(ignore.with_nested(&directory, &rel_path, root))
+        } else {
+            ignore
+        };
+
+        for (name, path) in subdirs {
+            let child_rel = join_rel_path(&rel_path, &name);
+            if active_ignore.is_ignored_dir(&name, &child_rel) {
                 continue;
             }
             if depth == MAX_STATUS_DEPTH || directories == MAX_STATUS_DIRECTORIES {
                 return Err(STATUS_SCAN_LIMIT);
             }
             directories += 1;
-            pending.push((entry.path(), depth + 1));
+            pending.push((path, child_rel, depth + 1, Rc::clone(&active_ignore)));
         }
     }
     Ok(())
@@ -1221,27 +1358,135 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         fs::write(
             repo.join(".gitignore"),
-            "node_modules/\ntarget/\ndist/\n.env*\n!.env.example\n!*.keep\n!dist/*.json\n",
+            "node_modules/\ntarget/\ndist/\nsrc-tauri/target/\n.env*\n!.env.example\n!*.keep\n!dist/*.json\n",
         )
         .unwrap();
 
         let ignored = SimpleGitIgnore::load(&repo, &root);
-        assert!(ignored.is_ignored_dir("node_modules", 0));
-        assert!(ignored.is_ignored_dir("target", 0));
+        assert!(ignored.is_ignored_dir("node_modules", "node_modules"));
+        assert!(ignored.is_ignored_dir("target", "target"));
+        assert!(ignored.is_ignored_dir("target", "src-tauri/target"));
         // `!dist/*.json` has literal first segment `dist`, so `dist` is conservatively un-skipped.
-        assert!(!ignored.is_ignored_dir("dist", 0));
+        assert!(!ignored.is_ignored_dir("dist", "dist"));
 
-        // `!target*` matches `target` and drops it while keeping `node_modules`.
-        fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n!target*\n").unwrap();
+        // `!target*` matches `target` and drops both unanchored `target/` and `src-tauri/target/`.
+        fs::write(
+            repo.join(".gitignore"),
+            "node_modules/\ntarget/\nsrc-tauri/target/\n!target*\n",
+        )
+        .unwrap();
         let glob_ignored = SimpleGitIgnore::load(&repo, &root);
-        assert!(glob_ignored.is_ignored_dir("node_modules", 0));
-        assert!(!glob_ignored.is_ignored_dir("target", 0));
+        assert!(glob_ignored.is_ignored_dir("node_modules", "node_modules"));
+        assert!(!glob_ignored.is_ignored_dir("target", "target"));
+        assert!(!glob_ignored.is_ignored_dir("target", "src-tauri/target"));
 
         // Catch-all `!*` stays fail-closed and disables all directory skipping.
-        fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n!*\n").unwrap();
+        fs::write(
+            repo.join(".gitignore"),
+            "node_modules/\ntarget/\nsrc-tauri/target/\n!*\n",
+        )
+        .unwrap();
         let catch_all = SimpleGitIgnore::load(&repo, &root);
-        assert!(!catch_all.is_ignored_dir("node_modules", 0));
-        assert!(!catch_all.is_ignored_dir("target", 0));
+        assert!(!catch_all.is_ignored_dir("node_modules", "node_modules"));
+        assert!(!catch_all.is_ignored_dir("target", "target"));
+        assert!(!catch_all.is_ignored_dir("target", "src-tauri/target"));
+    }
+
+    #[test]
+    fn multi_segment_gitignore_rules_are_root_anchored_and_fail_closed_on_negation() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::platform::canonicalize_path(temp.path()).unwrap();
+        let repo = root.join("app");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join(".gitignore"),
+            "src-tauri/target/\n/apps/web/.next/\n.env*\n!.env.example\n!src-tauri/gen/*.json\n",
+        )
+        .unwrap();
+
+        let ignored = SimpleGitIgnore::load(&repo, &root);
+        assert!(ignored.is_ignored_dir("target", "src-tauri/target"));
+        assert!(ignored.is_ignored_dir(".next", "apps/web/.next"));
+        // Root-anchored multi-segment rules must not match elsewhere.
+        assert!(!ignored.is_ignored_dir("target", "target"));
+        assert!(!ignored.is_ignored_dir("target", "nested/src-tauri/target"));
+        assert!(!ignored.is_ignored_dir(".next", "other/apps/web/.next"));
+
+        // Direct or wildcard negation overlapping `src-tauri/target` disables skipping it.
+        for negation in [
+            "!src-tauri/target/keep.json",
+            "!src-tauri/target/",
+            "!src-tauri/*",
+            "!src-tauri/**",
+            "!**/target",
+        ] {
+            fs::write(
+                repo.join(".gitignore"),
+                format!("src-tauri/target/\napps/web/.next/\n{negation}\n"),
+            )
+            .unwrap();
+            let rules = SimpleGitIgnore::load(&repo, &root);
+            assert!(
+                !rules.is_ignored_dir("target", "src-tauri/target"),
+                "negation {negation} must conservatively un-skip src-tauri/target"
+            );
+        }
+
+        // Unrelated double-star file negation preserves `src-tauri/target/`.
+        fs::write(
+            repo.join(".gitignore"),
+            "src-tauri/target/\n!**/*.keep\n",
+        )
+        .unwrap();
+        let preserved = SimpleGitIgnore::load(&repo, &root);
+        assert!(preserved.is_ignored_dir("target", "src-tauri/target"));
+    }
+
+    #[test]
+    fn validate_status_tree_skips_multi_segment_and_nested_ignored_dirs_but_catches_negated_unsafe_git() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let root = crate::platform::canonicalize_path(temp.path()).unwrap();
+        let outside_git = crate::platform::canonicalize_path(outside.path()).unwrap();
+        let repo = root.join("tauri-app");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+
+        // Multi-segment rule `src-tauri/target/` skips deeply nested artifacts under `src-tauri/target`.
+        fs::write(repo.join(".gitignore"), "src-tauri/target/\n").unwrap();
+        let ignored_nested = repo.join("src-tauri/target/debug/sub");
+        fs::create_dir_all(&ignored_nested).unwrap();
+        fs::write(
+            ignored_nested.join(".git"),
+            format!("gitdir: {}\n", outside_git.display()),
+        )
+        .unwrap();
+        assert_eq!(validate_status_tree(&repo, &root), Ok(()));
+
+        // Nested `packages/web/.gitignore` with `/build/` skips `packages/web/build` only.
+        let pkg = repo.join("packages/web");
+        fs::create_dir_all(pkg.join("build/nested")).unwrap();
+        fs::write(pkg.join(".gitignore"), "/build/\n").unwrap();
+        fs::write(
+            pkg.join("build/nested/.git"),
+            format!("gitdir: {}\n", outside_git.display()),
+        )
+        .unwrap();
+        assert_eq!(validate_status_tree(&repo, &root), Ok(()));
+
+        // A sibling `packages/other/build` is NOT ignored by `packages/web/.gitignore`, so unsafe `.git` is caught.
+        let sibling = repo.join("packages/other/build");
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(
+            sibling.join(".git"),
+            format!("gitdir: {}\n", outside_git.display()),
+        )
+        .unwrap();
+        assert_eq!(validate_status_tree(&repo, &root), Err(STATUS_UNSAFE_MARKER));
+        fs::remove_dir_all(repo.join("packages/other")).unwrap();
+
+        // A negation in `src-tauri/.gitignore` (`!target`) re-enables validation of `src-tauri/target`.
+        fs::write(repo.join("src-tauri/.gitignore"), "!target\n").unwrap();
+        assert_eq!(validate_status_tree(&repo, &root), Err(STATUS_UNSAFE_MARKER));
     }
 
     #[test]
