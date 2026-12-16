@@ -86,12 +86,15 @@ export function ThreeClockTooltipContent({
 
   marks.sort((left, right) => left.ms - right.ms);
 
-  const earliestMs = marks[0]?.ms ?? now;
+  const earliestMark = marks[0] ?? null;
+  const earliestMs = earliestMark?.ms ?? now;
   const latestMs = Math.max(now, marks[marks.length - 1]?.ms ?? now);
   const spanMs = Math.max(1, latestMs - earliestMs);
 
   const positionOf = (ms: number) =>
-    Math.min(100, Math.max(0, ((ms - earliestMs) / spanMs) * 100));
+    latestMs === earliestMs
+      ? 100
+      : Math.min(100, Math.max(0, ((ms - earliestMs) / spanMs) * 100));
 
   // Show a hatched blind-spot span when an earlier disk or remote timestamp
   // precedes the current observatory session start and Git observation occurred
@@ -103,7 +106,7 @@ export function ThreeClockTooltipContent({
   const blindEndPct = showBlindSpot ? positionOf(sessionStartedAtMs) : 0;
 
   return (
-    <div className="w-72 space-y-2 py-0.5 text-[11px] leading-snug">
+    <div className="w-72 space-y-2 py-0.5 text-[11px] leading-snug text-popover-foreground">
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[9.5px] font-medium tracking-[0.12em] text-muted-foreground uppercase">
           Observation clocks
@@ -114,31 +117,43 @@ export function ThreeClockTooltipContent({
       </div>
 
       {marks.length >= 2 ? (
-        <div className="relative h-3 py-1">
-          <div className="relative h-1 w-full overflow-hidden rounded-full bg-muted">
-            {showBlindSpot && blindEndPct > 2 ? (
-              <div
-                aria-hidden
-                className="absolute inset-y-0 left-0 opacity-60"
-                style={{
-                  width: `${blindEndPct}%`,
-                  backgroundImage:
-                    "repeating-linear-gradient(-45deg, transparent, transparent 2px, currentColor 2px, currentColor 4px)",
-                }}
-              />
-            ) : null}
-          </div>
-          {marks.map((mark) => (
+        <div className="space-y-1">
+          <div className="relative mx-1 h-3 py-1">
+            <div className="relative h-1 w-full overflow-hidden rounded-full bg-border">
+              {showBlindSpot && blindEndPct > 2 ? (
+                <div
+                  aria-hidden
+                  className="absolute inset-y-0 left-0 opacity-45"
+                  style={{
+                    width: `${blindEndPct}%`,
+                    backgroundImage:
+                      "repeating-linear-gradient(-45deg, transparent, transparent 2px, var(--muted-foreground) 2px, var(--muted-foreground) 4px)",
+                  }}
+                />
+              ) : null}
+            </div>
             <span
-              key={mark.key}
               aria-hidden
-              style={{ left: `${positionOf(mark.ms)}%` }}
-              className={cn(
-                "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-popover",
-                mark.dotClass,
-              )}
+              className="absolute top-1/2 right-0 h-2.5 w-px -translate-y-1/2 bg-muted-foreground/50"
             />
-          ))}
+            {marks.map((mark) => (
+              <span
+                key={mark.key}
+                aria-hidden
+                style={{ left: `${positionOf(mark.ms)}%` }}
+                className={cn(
+                  "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-popover",
+                  mark.dotClass,
+                )}
+              />
+            ))}
+          </div>
+          <div className="flex items-center justify-between font-mono text-[9px] text-muted-foreground/75 tabular">
+            <span>
+              {earliestMark ? formatRelativeTime(earliestMark.at, now) : ""}
+            </span>
+            <span>now</span>
+          </div>
         </div>
       ) : null}
 
@@ -156,7 +171,9 @@ export function ThreeClockTooltipContent({
                   aria-hidden
                   className={cn("size-1.5 shrink-0 rounded-full", mark.dotClass)}
                 />
-                <span className="truncate text-foreground/90">{mark.label}</span>
+                <span className="truncate text-popover-foreground/90">
+                  {mark.label}
+                </span>
               </dt>
               <dd className="shrink-0 text-right tabular">
                 <span className={mark.textClass}>
