@@ -30,12 +30,12 @@ use self::agents::AgentRegistry;
 use self::demo::DemoLaunchConfig;
 use self::remote::{RemoteEventsCache, RemoteSnapshotCache};
 pub use self::commands::{
-    focus_agent_session, get_active_agents, get_available_editors, get_demo_launch,
-    get_remote_events, get_remote_snapshot, get_repository_detail, get_repository_diff,
-    get_settings, get_stash_diff, get_watcher_status, get_workspace, launch_agent_playbook,
-    list_repository_directory, open_in_editor, open_in_finder, open_in_terminal,
-    read_repository_file, refresh_workspace, report_demo_ready, scan_workspace, show_main,
-    update_settings,
+    focus_agent_session, get_active_agents, get_available_editors, get_carbon_diff,
+    get_demo_launch, get_remote_events, get_remote_snapshot, get_repository_detail,
+    get_repository_diff, get_settings, get_stash_diff, get_watcher_status, get_workspace,
+    launch_agent_playbook, list_repository_directory, open_in_editor, open_in_finder,
+    open_in_terminal, read_repository_file, refresh_workspace, report_demo_ready, scan_workspace,
+    show_main, update_settings,
 };
 
 #[derive(Debug, Clone)]
@@ -65,6 +65,7 @@ struct Inner {
     metadata: HashMap<String, RepoMetadata>,
     non_git_folders: Vec<NonGitFolder>,
     fingerprints: HashMap<String, String>,
+    changed_paths: HashMap<String, Vec<String>>,
     base_warnings: Vec<String>,
 }
 
@@ -78,6 +79,7 @@ impl Inner {
             metadata: HashMap::new(),
             non_git_folders: Vec::new(),
             fingerprints: HashMap::new(),
+            changed_paths: HashMap::new(),
             base_warnings: Vec::new(),
         }
     }
@@ -88,6 +90,7 @@ impl Inner {
         self.metadata.clear();
         self.non_git_folders.clear();
         self.fingerprints.clear();
+        self.changed_paths.clear();
         self.base_warnings.clear();
     }
 }
@@ -604,6 +607,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             commands::refresh_workspace,
             commands::get_repository_detail,
             commands::get_repository_diff,
+            commands::get_carbon_diff,
             commands::get_commit_graph,
             commands::get_commit_detail,
             commands::get_commit_file_diff,

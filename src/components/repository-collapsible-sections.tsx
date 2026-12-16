@@ -8,6 +8,7 @@ import {
   FolderOpenIcon,
   LayersIcon,
   PackageIcon,
+  ScissorsIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import type {
   StashInfo,
   SubmoduleInfo,
   WorktreeInfo,
+  WorktreeOverlap,
 } from "@/lib/contracts";
 import type { DiffView } from "@/lib/diff";
 import { formatRelativeTime, pluralize } from "@/lib/format";
@@ -36,16 +38,22 @@ import { cn } from "@/lib/utils";
 
 export const WorktreesSection = memo(function WorktreesSection({
   worktrees,
+  overlaps = [],
   editorLabel,
   onOpenEditor,
   onOpenFinder,
   onOpenTerminal,
+  onSelectRepository,
+  onSelectOverlapFile,
 }: {
   worktrees: readonly WorktreeInfo[];
+  overlaps?: readonly WorktreeOverlap[];
   editorLabel: string;
   onOpenEditor: (path: string) => void;
   onOpenFinder: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onSelectRepository?: (id: string) => void;
+  onSelectOverlapFile?: (path: string) => void;
 }) {
   const [open, setOpen] = useState(true);
   const outsideRootWorktreeCount = worktrees.filter(
@@ -54,6 +62,10 @@ export const WorktreesSection = memo(function WorktreesSection({
   const prunableWorktreeCount = worktrees.filter(
     (worktree) => worktree.prunable,
   ).length;
+  const totalOverlapPaths = overlaps.reduce(
+    (sum, item) => sum + item.totalPaths,
+    0,
+  );
 
   return (
     <div className="mx-4 mt-2 shrink-0 overflow-hidden rounded-md border border-border/60 bg-card/30">
@@ -86,6 +98,16 @@ export const WorktreesSection = memo(function WorktreesSection({
             className="h-4 rounded border-danger/40 bg-danger/10 px-1 font-mono text-[9px] text-danger"
           >
             {prunableWorktreeCount} prunable
+          </Badge>
+        ) : null}
+        {totalOverlapPaths > 0 ? (
+          <Badge
+            variant="outline"
+            title="Modified paths also edited in a sibling worktree of the same repository"
+            className="h-4 gap-1 rounded border-warning/45 bg-warning/10 px-1 font-mono text-[9px] text-warning tabular"
+          >
+            <ScissorsIcon aria-hidden className="size-2.5" />
+            {pluralize(totalOverlapPaths, "overlapping file")}
           </Badge>
         ) : null}
         <span className="ml-auto font-mono text-[10px] text-muted-foreground tabular">
@@ -201,6 +223,66 @@ export const WorktreesSection = memo(function WorktreesSection({
             );
           })}
         </ul>
+      ) : null}
+      {open && overlaps.length > 0 ? (
+        <div className="border-t border-warning/30 bg-warning/[0.04] px-2.5 py-1.5">
+          <div className="space-y-1">
+            {overlaps.map((overlap) => (
+              <div
+                key={overlap.siblingId}
+                className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]"
+              >
+                <ScissorsIcon
+                  aria-hidden
+                  className="size-3 shrink-0 text-warning"
+                />
+                <span className="text-muted-foreground">Shared edits with</span>
+                {onSelectRepository ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectRepository(overlap.siblingId)}
+                    className="inline-flex items-center gap-0.5 rounded px-1 text-foreground underline decoration-border underline-offset-2 transition-colors hover:bg-accent/50"
+                  >
+                    <span>{overlap.siblingName}</span>
+                    <ArrowUpRightIcon aria-hidden className="size-2.5" />
+                  </button>
+                ) : (
+                  <span className="text-foreground">{overlap.siblingName}</span>
+                )}
+                <span className="text-muted-foreground/80">
+                  ({overlap.siblingBranch})
+                </span>
+                <span className="text-muted-foreground/60">·</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {overlap.paths.slice(0, 4).map((path) =>
+                    onSelectOverlapFile ? (
+                      <button
+                        key={path}
+                        type="button"
+                        onClick={() => onSelectOverlapFile(path)}
+                        className="rounded border border-warning/35 bg-warning/10 px-1 py-0.25 text-[9.5px] text-warning transition-colors hover:bg-warning/20"
+                      >
+                        {path}
+                      </button>
+                    ) : (
+                      <span
+                        key={path}
+                        className="rounded border border-warning/35 bg-warning/10 px-1 py-0.25 text-[9.5px] text-warning"
+                      >
+                        {path}
+                      </span>
+                    ),
+                  )}
+                  {overlap.totalPaths > 4 ? (
+                    <span className="text-[9.5px] text-muted-foreground tabular">
+                      +{overlap.totalPaths - 4} more
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       ) : null}
     </div>
   );

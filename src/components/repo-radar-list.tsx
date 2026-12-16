@@ -14,10 +14,12 @@ import {
   ChevronRightIcon,
   Code2Icon,
   CopyIcon,
+  CrosshairIcon,
   EyeOffIcon,
   FolderIcon,
   FolderOpenIcon,
   GitForkIcon,
+  ScissorsIcon,
   SquareTerminalIcon,
   StarIcon,
   TagIcon,
@@ -26,6 +28,7 @@ import {
 
 import { AgentSessionBadge } from "@/components/agent-session-badge";
 import { StatusDot } from "@/components/status-dot";
+import { ThreeClockTooltipContent } from "@/components/three-clock-popover";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -33,8 +36,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  LOCAL_ESTIMATE_PARTIAL_NOTE,
-  LOCAL_ESTIMATE_SOURCE_NOTE,
   repositoryDotStatus,
   selectedActivity,
 } from "@/lib/activity";
@@ -48,11 +49,16 @@ import type {
   RepoRemoteSnapshot,
   RepositorySummary,
   UnversionedAgentSession,
+  WorktreeOverlap,
 } from "@/lib/contracts";
-import { remoteRadarSignals } from "@/lib/remote";
+import { remoteRadarSignals, type CiFailureShift } from "@/lib/remote";
+import type {
+  TombaughBaseline,
+  TombaughComparison,
+  TombaughDelta,
+} from "@/lib/tombaugh";
 import {
   formatActivityAge,
-  formatExactDateTime,
   nestedRepositoryParent,
   pluralize,
   staleBranchBadge,
@@ -112,14 +118,64 @@ function WorktreePill({ worktrees }: { worktrees: RepositorySummary["worktrees"]
   );
 }
 
+function WorktreeOverlapPill({
+  overlaps,
+}: {
+  overlaps: readonly WorktreeOverlap[];
+}) {
+  const totalPaths = overlaps.reduce((sum, item) => sum + item.totalPaths, 0);
+  if (totalPaths === 0) {
+    return null;
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          className="inline-flex h-4 shrink-0 items-center gap-0.5 rounded border border-warning/45 bg-warning/10 px-1 font-mono text-[9px] text-warning tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <ScissorsIcon aria-hidden className="size-2.5" />
+          {totalPaths}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        className="max-w-80 space-y-1.5 text-[11px] leading-relaxed"
+      >
+        <p className="font-medium text-warning">
+          Overlapping edits across sibling worktrees
+        </p>
+        <ul className="space-y-1">
+          {overlaps.map((overlap) => (
+            <li key={overlap.siblingId} className="space-y-0.5">
+              <p className="font-mono text-[10px]">
+                <span className="text-foreground">{overlap.siblingName}</span>{" "}
+                <span className="opacity-70">({overlap.siblingBranch})</span>
+              </p>
+              <p className="truncate font-mono text-[10px] opacity-80">
+                {overlap.paths.slice(0, 3).join(", ")}
+                {overlap.totalPaths > 3
+                  ? ` (+${overlap.totalPaths - 3} more)`
+                  : ""}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function HygienePill({
   label,
   hint,
   tone,
+  shifted = false,
 }: {
   label: string;
   hint: string;
   tone?: string;
+  shifted?: boolean;
 }) {
   return (
     <Tooltip>
@@ -127,10 +183,16 @@ function HygienePill({
         <span
           tabIndex={0}
           className={cn(
-            "inline-flex h-4 shrink-0 items-center rounded border border-border/60 bg-muted/30 px-1 font-mono text-[9px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            "inline-flex h-4 shrink-0 items-center gap-1 rounded border border-border/60 bg-muted/30 px-1 font-mono text-[9px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
             tone,
           )}
         >
+          {shifted ? (
+            <span
+              aria-hidden
+              className="size-1.5 rounded-full bg-background ring-1 ring-current"
+            />
+          ) : null}
           {label}
         </span>
       </TooltipTrigger>
@@ -273,6 +335,9 @@ function RepositoryRow({
   repository,
   remoteRepo,
   remoteGeneratedAt,
+  ciFailureShift,
+  tombaughDelta,
+  sessionStartedAtMs,
   sessions,
   now,
   cursor,
@@ -295,6 +360,9 @@ function RepositoryRow({
   repository: RepositorySummary;
   remoteRepo?: RepoRemoteSnapshot;
   remoteGeneratedAt?: string;
+  ciFailureShift?: CiFailureShift | null;
+  tombaughDelta?: TombaughDelta | null;
+  sessionStartedAtMs: number;
   sessions: readonly ActiveAgentSession[];
   now: number;
   cursor: boolean;
@@ -329,14 +397,6 @@ function RepositoryRow({
       ? `~${formatActivityAge(activity.at, now)}`
       : formatActivityAge(activity.at, now)
     : "—";
-  const exactActivityDate = activity
-    ? `${formatExactDateTime(activity.at)} (${activity.at})`
-    : null;
-  const activityHint = activity
-    ? activity.source === "estimated"
-      ? `${LOCAL_ESTIMATE_SOURCE_NOTE}${activity.partial ? ` ${LOCAL_ESTIMATE_PARTIAL_NOTE}` : ""} Exact date: ${exactActivityDate}.`
-      : `Git change observed on ${exactActivityDate}. This is not a commit date.`
-    : "No usable observed or estimated date for this repository.";
 
   const modified = unstagedWithoutConflicts(repository);
   const delta = visibleLineDelta(repository.additions, repository.deletions);
@@ -467,6 +527,10 @@ function RepositoryRow({
             hint="The main worktree is on a detached HEAD; no branch name is tracked."
           />
         ) : null}
+        {repository.worktreeOverlaps &&
+        repository.worktreeOverlaps.length > 0 ? (
+          <WorktreeOverlapPill overlaps={repository.worktreeOverlaps} />
+        ) : null}
         {staleBranches ? (
           <HygienePill
             label={staleBranches.label}
@@ -491,22 +555,48 @@ function RepositoryRow({
             }
           />
         ) : null}
-        {remoteSignals.map((signal) => (
-          <HygienePill
-            key={signal.kind}
-            label={signal.label}
-            hint={signal.hint}
-            tone={
-              signal.tone === "danger"
-                ? "border-danger/35 bg-danger/10 text-danger"
-                : signal.tone === "warning"
-                  ? "border-warning/35 bg-warning/10 text-warning"
-                  : signal.tone === "info"
-                    ? "border-info/35 bg-info/10 text-info"
-                    : undefined
-            }
-          />
-        ))}
+        {remoteSignals.map((signal) => {
+          const ciShifted =
+            signal.kind === "ci_failed" && ciFailureShift != null;
+          const shiftHint = ciShifted
+            ? `${signal.hint} Failure composition shifted${
+                ciFailureShift.addedJobs.length > 0
+                  ? ` (+${ciFailureShift.addedJobs.join(", ")})`
+                  : ""
+              }${
+                ciFailureShift.removedJobs.length > 0
+                  ? ` (−${ciFailureShift.removedJobs.join(", ")})`
+                  : ""
+              }.`
+            : signal.hint;
+          return (
+            <HygienePill
+              key={signal.kind}
+              label={signal.label}
+              hint={shiftHint}
+              shifted={ciShifted}
+              tone={
+                signal.tone === "danger"
+                  ? "border-danger/35 bg-danger/10 text-danger"
+                  : signal.tone === "warning"
+                    ? "border-warning/35 bg-warning/10 text-warning"
+                    : signal.tone === "info"
+                      ? "border-info/35 bg-info/10 text-info"
+                      : undefined
+              }
+            />
+          );
+        })}
+        {tombaughDelta && tombaughDelta.chips.length > 0
+          ? tombaughDelta.chips.slice(0, 2).map((chip) => (
+              <span
+                key={chip}
+                className="inline-flex h-4 shrink-0 items-center rounded border border-info/35 bg-info/10 px-1 font-mono text-[9px] text-info tabular"
+              >
+                {chip}
+              </span>
+            ))
+          : null}
       </div>
 
       <BranchCell repository={repository} displayBranch={agentBranch} />
@@ -580,7 +670,13 @@ function RepositoryRow({
           side="bottom"
           className="max-w-80 text-[11px] leading-relaxed"
         >
-          {activityHint}
+          <ThreeClockTooltipContent
+            activity={repository.activity}
+            estimate={repository.localModificationEstimate}
+            remote={remoteRepo}
+            sessionStartedAtMs={sessionStartedAtMs}
+            now={now}
+          />
         </TooltipContent>
       </Tooltip>
 
@@ -761,6 +857,11 @@ export const RepoRadarList = memo(function RepoRadarList({
   root = null,
   repositories,
   remoteSnapshot = null,
+  ciFailureShifts,
+  tombaughBaseline = null,
+  tombaughComparison = null,
+  tombaughPeeking = false,
+  sessionStartedAtMs,
   nonGitFolders = NO_NON_GIT_FOLDERS,
   unversionedSessionsByPath = EMPTY_UNVERSIONED_SESSIONS,
   selectedId,
@@ -786,6 +887,11 @@ export const RepoRadarList = memo(function RepoRadarList({
   root?: string | null;
   repositories: readonly RepositorySummary[];
   remoteSnapshot?: RemoteSnapshot | null;
+  ciFailureShifts?: Readonly<Record<string, CiFailureShift>>;
+  tombaughBaseline?: TombaughBaseline | null;
+  tombaughComparison?: TombaughComparison | null;
+  tombaughPeeking?: boolean;
+  sessionStartedAtMs: number;
   nonGitFolders?: readonly NonGitFolder[];
   unversionedSessionsByPath?: ReadonlyMap<string, UnversionedAgentSession[]>;
   selectedId: string | null;
@@ -863,8 +969,45 @@ export const RepoRadarList = memo(function RepoRadarList({
     );
   }
 
+  const peekingBaseline = tombaughBaseline !== null && tombaughPeeking;
+  const visibleIds = new Set(repositories.map((repo) => repo.id));
+  const renderedRepositories = peekingBaseline
+    ? tombaughBaseline.order
+        .filter(
+          (id) =>
+            id in tombaughBaseline.entries &&
+            (visibleIds.has(id) ||
+              (tombaughComparison?.removedIds.includes(id) ?? false)),
+        )
+        .map((id) => tombaughBaseline.entries[id]!.summary)
+    : repositories;
+
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+      {peekingBaseline ? (
+        <div
+          role="status"
+          className="sticky top-0 z-20 flex h-6 items-center gap-2 border-b border-info/40 bg-info/15 px-3 font-mono text-[10px] text-info backdrop-blur-sm"
+        >
+          <CrosshairIcon aria-hidden className="size-3 shrink-0" />
+          <span className="font-medium tracking-[0.06em] uppercase">
+            Reference baseline
+          </span>
+          <span className="opacity-80 tabular">
+            {new Date(tombaughBaseline.capturedAt).toLocaleTimeString(
+              undefined,
+              {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              },
+            )}
+          </span>
+          <span className="ml-auto text-[9.5px] opacity-80">
+            Release Space or click Peek to return to live
+          </span>
+        </div>
+      ) : null}
       {activeNonGitFolders.length > 0 ? (
         <section aria-label="Unversioned folders with active agents">
           <div className="flex items-center gap-2 border-b border-agent/25 bg-agent/10 px-3 py-1 font-mono text-[9.5px] tracking-[0.08em] text-agent uppercase">
@@ -892,15 +1035,26 @@ export const RepoRadarList = memo(function RepoRadarList({
         </section>
       ) : null}
 
-      {repositories.length > 0 ? (
+      {renderedRepositories.length > 0 ? (
         <ul aria-label="Repositories" className="m-0 list-none p-0">
-          {repositories.map((repository) => (
+          {renderedRepositories.map((repository) => (
             <RepositoryRow
               key={repository.id}
               root={root}
               repository={repository}
               remoteRepo={remoteSnapshot?.repositories[repository.id]}
               remoteGeneratedAt={remoteSnapshot?.generatedAt}
+              ciFailureShift={
+                peekingBaseline
+                  ? null
+                  : (ciFailureShifts?.[repository.id] ?? null)
+              }
+              tombaughDelta={
+                peekingBaseline
+                  ? null
+                  : (tombaughComparison?.deltas.get(repository.id) ?? null)
+              }
+              sessionStartedAtMs={sessionStartedAtMs}
               sessions={sessionsByRepository.get(repository.id) ?? NO_SESSIONS}
               now={now}
               cursor={cursorId === repository.id}

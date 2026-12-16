@@ -48,6 +48,7 @@ pub(super) struct ScanOutcome {
     pub(super) metadata: HashMap<String, RepoMetadata>,
     pub(super) non_git_folders: Vec<NonGitFolder>,
     pub(super) fingerprints: HashMap<String, String>,
+    pub(super) changed_paths: HashMap<String, Vec<String>>,
     pub(super) base_warnings: Vec<String>,
 }
 
@@ -94,6 +95,7 @@ impl<R: Runtime> AppState<R> {
                             metadata.as_ref().map_or(false, |meta| meta.is_worktree),
                         ),
                         format!("unavailable:scan-deadline:{}", repo.to_string_lossy()),
+                        Vec::new(),
                     );
                 }
                 inspect_one(repo, metadata, activity).await
@@ -102,14 +104,27 @@ impl<R: Runtime> AppState<R> {
 
         let mut summaries = Vec::with_capacity(discovery.paths.len());
         let mut fingerprints = HashMap::with_capacity(discovery.paths.len());
+        let mut changed_paths = HashMap::with_capacity(discovery.paths.len());
         while let Some(joined) = tasks.join_next().await {
-            if let Ok((summary, fingerprint)) = joined {
+            if let Ok((summary, fingerprint, paths)) = joined {
                 fingerprints.insert(summary.id.clone(), fingerprint);
+                if !paths.is_empty() {
+                    changed_paths.insert(summary.id.clone(), paths);
+                }
                 summaries.push(summary);
             }
         }
         let flush_activity = Arc::clone(&self.activity);
         let _ = tokio::task::spawn_blocking(move || flush_activity.flush()).await;
+        let common_dirs: HashMap<String, PathBuf> = metadata_map
+            .iter()
+            .map(|(id, meta)| (id.clone(), meta.common_dir.clone()))
+            .collect();
+        crate::worktree_overlap::attach_worktree_overlaps(
+            &mut summaries,
+            &common_dirs,
+            &changed_paths,
+        );
         summaries.sort_by(|left, right| {
             left.name
                 .cmp(&right.name)
@@ -129,6 +144,7 @@ impl<R: Runtime> AppState<R> {
             metadata: metadata_map,
             non_git_folders: discovery.non_git_folders,
             fingerprints,
+            changed_paths,
             base_warnings,
         }
     }
@@ -148,6 +164,7 @@ impl<R: Runtime> AppState<R> {
             metadata,
             non_git_folders,
             fingerprints,
+            changed_paths,
             base_warnings,
         } = outcome;
         snapshot.revision = revision;
@@ -161,6 +178,7 @@ impl<R: Runtime> AppState<R> {
         inner.metadata = metadata;
         inner.non_git_folders = non_git_folders;
         inner.fingerprints = fingerprints;
+        inner.changed_paths = changed_paths;
         inner.base_warnings = base_warnings;
         let scope = agent_scope_from_inner(inner);
         self.reconcile_agents(scope);
@@ -185,6 +203,7 @@ impl<R: Runtime> AppState<R> {
         inner.metadata.clear();
         inner.non_git_folders.clear();
         inner.fingerprints.clear();
+        inner.changed_paths.clear();
         inner.base_warnings.clear();
         self.reconcile_agents(None);
         self.clear_remote_cache();
@@ -485,15 +504,23 @@ impl<R: Runtime> AppState<R> {
             .activity
             .observe(&detail.repository.path, &activity_fingerprint);
 
-        self.reinject_summary(&detail.repository, &fingerprint, revision)
-            .await;
+        let detail_changed_paths =
+            crate::worktree_overlap::extract_changed_paths(&detail.files);
+        self.reinject_summary(
+            &mut detail.repository,
+            &fingerprint,
+            detail_changed_paths,
+            revision,
+        )
+        .await;
         Ok(detail)
     }
 
     async fn reinject_summary(
         &self,
-        summary: &RepositorySummary,
+        summary: &mut RepositorySummary,
         fingerprint: &str,
+        changed_paths: Vec<String>,
         revision: Option<u64>,
     ) {
         let mut inner = self.inner.lock().await;
@@ -509,19 +536,58 @@ impl<R: Runtime> AppState<R> {
         if !present {
             return;
         }
+        if changed_paths.is_empty() {
+            inner.changed_paths.remove(&summary.id);
+        } else {
+            inner.changed_paths.insert(summary.id.clone(), changed_paths);
+        }
         inner
             .repositories
             .insert(summary.id.clone(), summary.clone());
         inner
             .fingerprints
             .insert(summary.id.clone(), fingerprint.to_string());
-        if let Some(snapshot) = inner.snapshot.as_mut() {
+
+        let common_dirs: HashMap<String, PathBuf> = inner
+            .metadata
+            .iter()
+            .map(|(id, meta)| (id.clone(), meta.common_dir.clone()))
+            .collect();
+        let Inner {
+            snapshot,
+            repositories,
+            changed_paths: changed_paths_map,
+            ..
+        } = &mut *inner;
+        if let Some(snapshot) = snapshot.as_mut() {
             for repository in &mut snapshot.repositories {
                 if repository.id == summary.id {
                     *repository = summary.clone();
                 }
             }
+            crate::worktree_overlap::attach_worktree_overlaps(
+                &mut snapshot.repositories,
+                &common_dirs,
+                changed_paths_map,
+            );
+            for repository in &snapshot.repositories {
+                repositories.insert(repository.id.clone(), repository.clone());
+                if repository.id == summary.id {
+                    summary.worktree_overlaps = repository.worktree_overlaps.clone();
+                }
+            }
         }
+    }
+
+    pub async fn repository_carbon_diff(
+        self: &Arc<Self>,
+        id: &str,
+        file_path: String,
+    ) -> Result<crate::contracts::CarbonDiffResult, AppError> {
+        let _ = self.get_workspace().await;
+        let (path, binding) = self.lookup_metadata(id).await?;
+        git::ensure_config_safe(Some(&binding)).await?;
+        crate::carbon::file_carbon_diff(&path, Some(&binding), &file_path).await
     }
 
     pub async fn repository_diff(
@@ -768,7 +834,7 @@ impl<R: Runtime> AppState<R> {
                         .as_deref()
                         .filter(|fp| !fp.starts_with("unavailable:"))
                     {
-                        return (id, None, previous.to_string());
+                        return (id, None, previous.to_string(), None);
                     }
                     return (
                         id,
@@ -781,6 +847,7 @@ impl<R: Runtime> AppState<R> {
                             "unavailable:watcher-deadline:{}",
                             metadata.path.to_string_lossy()
                         ),
+                        Some(Vec::new()),
                     );
                 }
                 let path_for_check = metadata.path.clone();
@@ -791,7 +858,7 @@ impl<R: Runtime> AppState<R> {
                 .await;
                 match validation {
                     Ok(Ok(validated)) => {
-                        let (summary, fingerprint) = inspect_watcher_one(
+                        let (summary, fingerprint, paths) = inspect_watcher_one(
                             metadata.path.clone(),
                             Some(validated),
                             activity,
@@ -800,7 +867,7 @@ impl<R: Runtime> AppState<R> {
                             force,
                         )
                         .await;
-                        (id, summary, fingerprint)
+                        (id, summary, fingerprint, paths)
                     }
                     Ok(Err(error)) => (
                         id,
@@ -810,6 +877,7 @@ impl<R: Runtime> AppState<R> {
                             metadata.is_worktree,
                         )),
                         format!("unavailable:metadata:{}", metadata.path.to_string_lossy()),
+                        Some(Vec::new()),
                     ),
                     Err(_) => (
                         id,
@@ -819,6 +887,7 @@ impl<R: Runtime> AppState<R> {
                             metadata.is_worktree,
                         )),
                         format!("unavailable:metadata:{}", metadata.path.to_string_lossy()),
+                        Some(Vec::new()),
                     ),
                 }
             });
@@ -843,10 +912,17 @@ impl<R: Runtime> AppState<R> {
             }
             let mut updated_by_id = HashMap::new();
             let mut informative = false;
-            for (id, summary, fingerprint) in updates {
+            for (id, summary, fingerprint, paths) in updates {
                 let Some(summary) = summary else {
                     continue;
                 };
+                if let Some(paths) = paths {
+                    if paths.is_empty() {
+                        inner.changed_paths.remove(&id);
+                    } else {
+                        inner.changed_paths.insert(id.clone(), paths);
+                    }
+                }
                 let previous = inner.repositories.get(&id);
                 let previous_fingerprint = inner.fingerprints.get(&id);
                 let signature_changed = previous.map_or(true, |previous| {
@@ -867,7 +943,7 @@ impl<R: Runtime> AppState<R> {
                 self.clear_watcher_error_if_needed(generation);
                 return;
             }
-            let repositories: Vec<RepositorySummary> = snapshot
+            let mut repositories: Vec<RepositorySummary> = snapshot
                 .repositories
                 .iter()
                 .map(|repository| {
@@ -877,7 +953,34 @@ impl<R: Runtime> AppState<R> {
                         .unwrap_or_else(|| repository.clone())
                 })
                 .collect();
-            let changed: Vec<RepositorySummary> = updated_by_id.values().cloned().collect();
+            let common_dirs: HashMap<String, PathBuf> = inner
+                .metadata
+                .iter()
+                .map(|(id, meta)| (id.clone(), meta.common_dir.clone()))
+                .collect();
+            crate::worktree_overlap::attach_worktree_overlaps(
+                &mut repositories,
+                &common_dirs,
+                &inner.changed_paths,
+            );
+            let mut changed_ids: HashSet<String> = updated_by_id.keys().cloned().collect();
+            for repository in &repositories {
+                let overlap_changed = inner
+                    .repositories
+                    .get(&repository.id)
+                    .map_or(false, |prev| prev.worktree_overlaps != repository.worktree_overlaps);
+                if overlap_changed {
+                    changed_ids.insert(repository.id.clone());
+                }
+                inner
+                    .repositories
+                    .insert(repository.id.clone(), repository.clone());
+            }
+            let changed: Vec<RepositorySummary> = repositories
+                .iter()
+                .filter(|repository| changed_ids.contains(&repository.id))
+                .cloned()
+                .collect();
             let revision = inner.revision.saturating_add(1);
             let next_snapshot = WorkspaceSnapshot {
                 revision,
@@ -916,7 +1019,7 @@ async fn inspect_one(
     repo: PathBuf,
     metadata: Option<GitMetadata>,
     activity: Arc<ActivityStore>,
-) -> (RepositorySummary, String) {
+) -> (RepositorySummary, String, Vec<String>) {
     let is_worktree = metadata.as_ref().map_or(false, |meta| meta.is_worktree);
     let observation = match observe_repository_status(&repo, metadata.as_ref()).await {
         Ok(observation) => observation,
@@ -924,6 +1027,7 @@ async fn inspect_one(
             return (
                 git::failed_summary(&repo, error.message(), is_worktree),
                 format!("unavailable:{}", error.message()),
+                Vec::new(),
             );
         }
     };
@@ -934,14 +1038,16 @@ async fn inspect_one(
     } = observation;
     match git::inspect_observed_repository(&repo, metadata.as_ref(), status).await {
         Ok(inspection) => {
+            let paths = crate::worktree_overlap::extract_changed_paths(&inspection.files);
             let mut summary = inspection.summary;
             summary.activity =
                 activity.observe_deferred(&repo.to_string_lossy(), &activity_fingerprint);
-            (summary, fingerprint)
+            (summary, fingerprint, paths)
         }
         Err(error) => (
             git::failed_summary(&repo, error.message(), is_worktree),
             fingerprint,
+            Vec::new(),
         ),
     }
 }
@@ -956,18 +1062,19 @@ async fn inspect_watcher_one(
     previous_fingerprint: Option<String>,
     retry: bool,
     force: bool,
-) -> (Option<RepositorySummary>, String) {
+) -> (Option<RepositorySummary>, String, Option<Vec<String>>) {
     let is_worktree = metadata.as_ref().map_or(false, |meta| meta.is_worktree);
     let observation = match observe_repository_status(&repo, metadata.as_ref()).await {
         Ok(observation) => observation,
         Err(error) => {
             let fingerprint = format!("unavailable:{}", error.message());
             if !retry && !force && previous_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-                return (None, fingerprint);
+                return (None, fingerprint, None);
             }
             return (
                 Some(git::failed_summary(&repo, error.message(), is_worktree)),
                 fingerprint,
+                Some(Vec::new()),
             );
         }
     };
@@ -977,18 +1084,20 @@ async fn inspect_watcher_one(
         activity_fingerprint,
     } = observation;
     if !retry && !force && previous_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-        return (None, fingerprint);
+        return (None, fingerprint, None);
     }
     match git::inspect_observed_repository(&repo, metadata.as_ref(), status).await {
         Ok(inspection) => {
+            let paths = crate::worktree_overlap::extract_changed_paths(&inspection.files);
             let mut summary = inspection.summary;
             summary.activity =
                 activity.observe_deferred(&repo.to_string_lossy(), &activity_fingerprint);
-            (Some(summary), fingerprint)
+            (Some(summary), fingerprint, Some(paths))
         }
         Err(error) => (
             Some(git::failed_summary(&repo, error.message(), is_worktree)),
             fingerprint,
+            Some(Vec::new()),
         ),
     }
 }
@@ -1027,6 +1136,7 @@ fn summary_signature(summary: &RepositorySummary) -> String {
         summary.submodule_count,
         summary.submodules,
         summary.stash_count,
+        summary.worktree_overlaps,
         summary
             .activity
             .as_ref()

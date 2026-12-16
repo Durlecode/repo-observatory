@@ -25,6 +25,7 @@ import type {
   RepositoryDetail,
 } from "@/lib/contracts";
 import type { DiffView } from "@/lib/diff";
+import type { CiFailureShift } from "@/lib/remote";
 
 const EMPTY_STRING_LIST: readonly string[] = [];
 
@@ -35,6 +36,7 @@ export const RepositoryView = memo(function RepositoryView({
   detailLoading,
   detailError,
   now,
+  sessionStartedAtMs,
   mode,
   diffPath,
   compareRef,
@@ -62,6 +64,7 @@ export const RepositoryView = memo(function RepositoryView({
   remoteHostHealth,
   remoteGeneratedAt,
   remoteEvents = [],
+  ciFailureShift = null,
   pinned,
   pinDisabled = false,
   groups = [],
@@ -82,6 +85,7 @@ export const RepositoryView = memo(function RepositoryView({
   detailLoading: boolean;
   detailError: string | null;
   now: number;
+  sessionStartedAtMs: number;
   mode: DiffMode;
   diffPath: string | null;
   compareRef: string | null;
@@ -109,6 +113,7 @@ export const RepositoryView = memo(function RepositoryView({
   remoteHostHealth?: HostHealth;
   remoteGeneratedAt?: string;
   remoteEvents?: readonly RemoteEvent[];
+  ciFailureShift?: CiFailureShift | null;
   pinned: boolean;
   pinDisabled?: boolean;
   groups?: readonly RepoGroup[];
@@ -198,6 +203,28 @@ export const RepositoryView = memo(function RepositoryView({
     setInspectorTab("remote");
   }, [setInspectorTab]);
 
+  const handleSelectOverlapFile = useCallback(
+    (path: string) => {
+      const match = detail.files.find(
+        (file) => file.path === path || file.previousPath === path,
+      );
+      if (match) {
+        if (match.unstaged || match.conflicted) {
+          onModeChange("unstaged");
+        } else if (match.staged) {
+          onModeChange("staged");
+        } else if (match.untracked) {
+          onModeChange("untracked");
+        }
+        onSelectFile(match.path);
+      } else {
+        onSelectFile(path);
+      }
+      setInspectorTab("files");
+    },
+    [detail.files, onModeChange, onSelectFile, setInspectorTab],
+  );
+
   useEffect(() => {
     setMountedTabsState((current) => {
       if (current.repoId !== repository.id) {
@@ -235,6 +262,7 @@ export const RepositoryView = memo(function RepositoryView({
         inspectorTab={inspectorTab}
         detailLoading={detailLoading}
         now={now}
+        sessionStartedAtMs={sessionStartedAtMs}
         agentSessions={agentSessions}
         remoteRepo={remoteRepo}
         pinned={pinned}
@@ -260,10 +288,13 @@ export const RepositoryView = memo(function RepositoryView({
         <WorktreesSection
           key={`worktrees-${repository.id}`}
           worktrees={worktrees}
+          overlaps={repository.worktreeOverlaps ?? []}
           editorLabel={editorLabel}
           onOpenEditor={onOpenEditor}
           onOpenFinder={onOpenFinder}
           onOpenTerminal={onOpenTerminal}
+          onSelectRepository={onSelectRepository}
+          onSelectOverlapFile={handleSelectOverlapFile}
         />
       ) : null}
 
@@ -411,6 +442,7 @@ export const RepositoryView = memo(function RepositoryView({
             snapshotGeneratedAt={remoteGeneratedAt ?? ""}
             localBranch={repository.branch}
             events={remoteEvents}
+            ciFailureShift={ciFailureShift}
             now={now}
           />
         </div>
@@ -426,6 +458,8 @@ export const RepositoryView = memo(function RepositoryView({
           }
         >
           <RepositoryFilesPane
+            repositoryId={repository.id}
+            detailVersion={detailVersion}
             files={detail.files}
             refs={detail.refs}
             mode={mode}

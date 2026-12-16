@@ -178,6 +178,16 @@ pub struct StashInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorktreeOverlap {
+    pub sibling_id: String,
+    pub sibling_name: String,
+    pub sibling_branch: String,
+    pub paths: Vec<String>,
+    pub total_paths: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RepositorySummary {
     pub id: String,
     pub name: String,
@@ -211,6 +221,8 @@ pub struct RepositorySummary {
     pub submodules: SubmoduleHygieneSummary,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub stash_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_overlaps: Vec<WorktreeOverlap>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -280,6 +292,21 @@ pub struct DiffResult {
     pub patch: String,
     pub binary: bool,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CarbonDiffResult {
+    pub net_diff: DiffResult,
+    pub staged_added: usize,
+    pub staged_removed: usize,
+    pub unstaged_added: usize,
+    pub unstaged_removed: usize,
+    pub net_added: usize,
+    pub net_removed: usize,
+    pub cancelled_lines: usize,
+    pub fully_cancelled: bool,
+    pub indeterminate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

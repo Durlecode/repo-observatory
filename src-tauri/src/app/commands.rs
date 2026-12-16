@@ -6,8 +6,8 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::commit_graph::{CommitDetail, CommitGraphPage};
 use crate::contracts::{
-    DiffResult, InstalledEditor, RepositoryDetail, Settings, SettingsPatch, WatcherStatus,
-    WorkspaceSnapshot,
+    CarbonDiffResult, DiffResult, InstalledEditor, RepositoryDetail, Settings, SettingsPatch,
+    WatcherStatus, WorkspaceSnapshot,
 };
 use crate::editor;
 use crate::error::AppError;
@@ -444,6 +444,16 @@ pub async fn get_repository_diff(
     state
         .repository_diff(&id, mode, file_path, compare_ref)
         .await
+}
+
+#[tauri::command]
+pub async fn get_carbon_diff(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    file_path: String,
+) -> Result<CarbonDiffResult, AppError> {
+    let state = Arc::clone(state.inner());
+    state.repository_carbon_diff(&id, file_path).await
 }
 
 #[tauri::command]

@@ -25,6 +25,7 @@ import {
 
 import { AgentSessionBadge } from "@/components/agent-session-badge";
 import { StatusDot } from "@/components/status-dot";
+import { ThreeClockTooltipContent } from "@/components/three-clock-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -42,11 +43,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import {
-  LOCAL_ESTIMATE_PARTIAL_NOTE,
-  LOCAL_ESTIMATE_SOURCE_NOTE,
-  repositoryDotStatus,
-} from "@/lib/activity";
+import { repositoryDotStatus } from "@/lib/activity";
 import { agentSessionKey } from "@/lib/agents";
 import { copyText } from "@/lib/clipboard";
 import type {
@@ -58,7 +55,6 @@ import type {
   RepositorySummary,
 } from "@/lib/contracts";
 import {
-  formatDateTime,
   formatRelativeTime,
   nestedRepositoryParent,
   pluralize,
@@ -84,7 +80,7 @@ function InspectorMeta({
 }: {
   label: string;
   value: string;
-  hint: string;
+  hint: React.ReactNode;
   tone?: string;
 }) {
   return (
@@ -154,6 +150,7 @@ export const RepositoryInspectorHeader = memo(function RepositoryInspectorHeader
   inspectorTab,
   detailLoading,
   now,
+  sessionStartedAtMs,
   agentSessions,
   remoteRepo,
   pinned,
@@ -182,6 +179,7 @@ export const RepositoryInspectorHeader = memo(function RepositoryInspectorHeader
   inspectorTab: InspectorTab;
   detailLoading: boolean;
   now: number;
+  sessionStartedAtMs: number;
   agentSessions: readonly ActiveAgentSession[];
   remoteRepo?: RepoRemoteSnapshot;
   pinned: boolean;
@@ -247,12 +245,6 @@ export const RepositoryInspectorHeader = memo(function RepositoryInspectorHeader
       ? formatRelativeTime(activity.lastChangedAt, now)
       : "no changes"
     : "unknown";
-  const observedHint = activity
-    ? `Last inspection: ${formatDateTime(activity.lastObservedAt)}. Observed change: ${activity.lastChangedAt ? formatDateTime(activity.lastChangedAt) : "none since the first inspection"}. This is not a commit date.`
-    : "No reliable inspection of this repository.";
-  const estimateTitle = estimate
-    ? `${LOCAL_ESTIMATE_SOURCE_NOTE} Date: ${formatDateTime(estimate.at)}.${estimate.partial ? ` ${LOCAL_ESTIMATE_PARTIAL_NOTE}` : ""}`
-    : "";
 
   const modified = unstagedWithoutConflicts(repository);
   const isCleanTree =
@@ -675,14 +667,30 @@ export const RepositoryInspectorHeader = memo(function RepositoryInspectorHeader
         <InspectorMeta
           label="git"
           value={observedValue}
-          hint={observedHint}
+          hint={
+            <ThreeClockTooltipContent
+              activity={activity}
+              estimate={estimate}
+              remote={remoteRepo}
+              sessionStartedAtMs={sessionStartedAtMs}
+              now={now}
+            />
+          }
           tone={activity ? undefined : "text-warning"}
         />
         {estimate ? (
           <InspectorMeta
             label="mtime"
             value={`~${formatRelativeTime(estimate.at, now)}${estimate.partial ? " · partial" : ""}`}
-            hint={estimateTitle}
+            hint={
+              <ThreeClockTooltipContent
+                activity={activity}
+                estimate={estimate}
+                remote={remoteRepo}
+                sessionStartedAtMs={sessionStartedAtMs}
+                now={now}
+              />
+            }
             tone="text-warning"
           />
         ) : null}

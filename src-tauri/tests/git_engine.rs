@@ -999,3 +999,108 @@ async fn repository_detail_detects_project_stack_and_reads_git_stashes_read_only
     // Confirm stash is still intact after read-only inspection.
     assert_eq!(repo_observatory::stash::count_stashes(&meta.common_dir), 1);
 }
+
+#[tokio::test]
+async fn worktree_overlaps_and_carbon_diff_detect_cross_worktree_edits_and_cancelled_staged_lines() {
+    let fixture = Fixture::new();
+    let repo = init_repo(&fixture.root, "ledger-core");
+    write(
+        &repo.join("src/rounding.rs"),
+        "pub fn round(v: f64) -> f64 {\n    v.round()\n}\n",
+    );
+    write(&repo.join("src/auth.ts"), "export const strict = true;\nexport const retries = 3;\n");
+    commit(&repo, "initial");
+
+    // 1. TCAS Phase 1: create sibling linked worktree and edit the exact same file in both.
+    let sibling = fixture.root.join("ledger-core-wt-rounding");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "agent/rounding",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    write(
+        &repo.join("src/rounding.rs"),
+        "pub fn round(v: f64) -> f64 {\n    (v * 100.0).round() / 100.0\n}\n",
+    );
+    write(
+        &sibling.join("src/rounding.rs"),
+        "pub fn round(v: f64) -> f64 {\n    v.trunc()\n}\n",
+    );
+
+    // Also add an unrelated repo modifying the exact same relative path `src/rounding.rs`.
+    let unrelated = init_repo(&fixture.root, "other-app");
+    write(&unrelated.join("src/rounding.rs"), "pub fn round() {}\n");
+    commit(&unrelated, "initial");
+    write(&unrelated.join("src/rounding.rs"), "pub fn round() { /* edit */ }\n");
+
+    let data_dir = fixture.temp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let ctx = repo_observatory::query::QueryContext::load(
+        Some(&data_dir),
+        Some(&fixture.root),
+    )
+    .unwrap();
+    let report = ctx.alignment_report(false, None).await.unwrap();
+    assert_eq!(report.counts.worktree_overlaps, 2);
+    let main_item = report
+        .dirty
+        .iter()
+        .find(|item| item.name == "ledger-core")
+        .expect("ledger-core in dirty report");
+    assert_eq!(main_item.worktree_overlaps.len(), 1);
+    assert_eq!(
+        main_item.worktree_overlaps[0].sibling_name,
+        "ledger-core-wt-rounding"
+    );
+    assert_eq!(
+        main_item.worktree_overlaps[0].paths,
+        vec!["src/rounding.rs"]
+    );
+    let other_item = report
+        .dirty
+        .iter()
+        .find(|item| item.name == "other-app")
+        .expect("other-app in dirty report");
+    assert!(other_item.worktree_overlaps.is_empty());
+
+    // 2. Le papier carbone: stage a change to `src/auth.ts`, then revert it on disk.
+    write(
+        &repo.join("src/auth.ts"),
+        "export const strict = false;\nexport const retries = 3;\n",
+    );
+    git(&repo, &["add", "src/auth.ts"]);
+    write(
+        &repo.join("src/auth.ts"),
+        "export const strict = true;\nexport const retries = 3;\n",
+    );
+
+    let meta = common::metadata_for(&fixture, &repo);
+    let full_cancel = repo_observatory::carbon::file_carbon_diff(&repo, Some(&meta), "src/auth.ts")
+        .await
+        .unwrap();
+    assert!(!full_cancel.indeterminate);
+    assert!(full_cancel.fully_cancelled);
+    assert_eq!(full_cancel.cancelled_lines, 2);
+    assert!(full_cancel.net_diff.patch.trim().is_empty());
+
+    // Now keep one additional net edit on disk alongside the reversed staged edit.
+    write(
+        &repo.join("src/auth.ts"),
+        "export const strict = true;\nexport const retries = 5;\n",
+    );
+    let partial_cancel =
+        repo_observatory::carbon::file_carbon_diff(&repo, Some(&meta), "src/auth.ts")
+            .await
+            .unwrap();
+    assert!(!partial_cancel.indeterminate);
+    assert!(!partial_cancel.fully_cancelled);
+    assert_eq!(partial_cancel.cancelled_lines, 2);
+    assert_eq!(partial_cancel.net_added, 1);
+    assert_eq!(partial_cancel.net_removed, 1);
+    assert!(partial_cancel.net_diff.patch.contains("retries = 5"));
+}

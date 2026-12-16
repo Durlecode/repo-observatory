@@ -56,6 +56,11 @@ import {
 import { repositoryRelativePath } from "@/lib/format";
 import { DEFAULT_PLAYBOOK_TARGET } from "@/lib/platform";
 import { activeRemoteEventsSummary, filterRemoteEvents } from "@/lib/remote";
+import {
+  captureTombaughBaseline,
+  compareWithTombaughBaseline,
+  type TombaughBaseline,
+} from "@/lib/tombaugh";
 import { useDemoLaunch } from "@/hooks/use-demo-launch";
 import { useNow } from "@/hooks/use-now";
 import { useObservatory } from "@/hooks/use-observatory";
@@ -157,6 +162,10 @@ export function App() {
   const [query, setQuery] = useState("");
   const [radarFilter, setRadarFilter] = useState<RadarFilter>("all");
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [rawTombaughBaseline, setRawTombaughBaseline] =
+    useState<TombaughBaseline | null>(null);
+  const [tombaughHoldPeek, setTombaughHoldPeek] = useState(false);
+  const [tombaughLockedPeek, setTombaughLockedPeek] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
   const [groupManagerInitialId, setGroupManagerInitialId] = useState<
@@ -800,6 +809,55 @@ export function App() {
     setRemoteChangesOpen,
   });
 
+  const activeTombaughBaseline =
+    rawTombaughBaseline !== null && rawTombaughBaseline.root === root
+      ? rawTombaughBaseline
+      : null;
+
+  const remoteById = useMemo(() => {
+    const map = new Map(
+      Object.entries(observatory.remoteSnapshot?.repositories ?? {}),
+    );
+    return map;
+  }, [observatory.remoteSnapshot]);
+
+  const tombaughComparison = useMemo(
+    () =>
+      activeTombaughBaseline
+        ? compareWithTombaughBaseline(
+            activeTombaughBaseline,
+            visible,
+            remoteById,
+            sessionsByRepository,
+          )
+        : null,
+    [activeTombaughBaseline, remoteById, sessionsByRepository, visible],
+  );
+
+  const tombaughPeeking =
+    activeTombaughBaseline !== null && (tombaughHoldPeek || tombaughLockedPeek);
+
+  const handleCaptureBaseline = useCallback(() => {
+    if (visible.length === 0) {
+      return;
+    }
+    setRawTombaughBaseline(
+      captureTombaughBaseline(visible, remoteById, sessionsByRepository, root),
+    );
+    setTombaughHoldPeek(false);
+    setTombaughLockedPeek(false);
+  }, [remoteById, root, sessionsByRepository, visible]);
+
+  const handleClearBaseline = useCallback(() => {
+    setRawTombaughBaseline(null);
+    setTombaughHoldPeek(false);
+    setTombaughLockedPeek(false);
+  }, []);
+
+  const handleToggleBaselinePeekLock = useCallback(() => {
+    setTombaughLockedPeek((locked) => !locked);
+  }, []);
+
   useRadarShortcuts({
     settingsOpen: settingsOpen || groupManagerOpen || remoteChangesOpen,
     paletteOpen,
@@ -807,6 +865,9 @@ export function App() {
     cursorId,
     query,
     canRefresh,
+    hasBaseline: activeTombaughBaseline !== null,
+    onCaptureBaseline: handleCaptureBaseline,
+    onBaselinePeekChange: setTombaughHoldPeek,
     onOpenPalette: openPalette,
     onOpenSettings: handleOpenSettings,
     onRefresh: handleRefresh,
@@ -919,6 +980,17 @@ export function App() {
               settingsBusy={observatory.settingsBusy}
               visibleCount={visible.length}
               totalCount={scopedRepositories.length}
+              baselineCapturedAt={activeTombaughBaseline?.capturedAt ?? null}
+              baselineChangedCount={
+                (tombaughComparison?.changedCount ?? 0) +
+                (tombaughComparison?.addedCount ?? 0) +
+                (tombaughComparison?.removedIds.length ?? 0)
+              }
+              baselinePeeking={tombaughPeeking}
+              onCaptureBaseline={handleCaptureBaseline}
+              onClearBaseline={handleClearBaseline}
+              onBaselinePeekChange={setTombaughHoldPeek}
+              onToggleBaselinePeekLock={handleToggleBaselinePeekLock}
               onFilterChange={setRadarFilter}
               onSortChange={handleSortChange}
               onThresholdChange={handleThresholdChange}
@@ -1003,6 +1075,7 @@ export function App() {
                 detailLoading={observatory.detailLoading}
                 detailError={observatory.detailError}
                 now={now}
+                sessionStartedAtMs={observatory.sessionStartedAtMs}
                 mode={observatory.mode}
                 diffPath={observatory.diffPath}
                 compareRef={observatory.compareRef}
@@ -1045,6 +1118,10 @@ export function App() {
                 })()}
                 remoteGeneratedAt={observatory.remoteSnapshot?.generatedAt}
                 remoteEvents={selectedRepoRemoteEvents}
+                ciFailureShift={
+                  observatory.ciFailureShifts[observatory.detail.repository.id] ??
+                  null
+                }
                 pinned={pinnedRepos.includes(observatory.detail.repository.id)}
                 pinDisabled={pinBusy || observatory.settingsBusy}
                 groups={rootGroups}
@@ -1132,6 +1209,11 @@ export function App() {
               root={root}
               repositories={visible}
               remoteSnapshot={observatory.remoteSnapshot}
+              ciFailureShifts={observatory.ciFailureShifts}
+              tombaughBaseline={activeTombaughBaseline}
+              tombaughComparison={tombaughComparison}
+              tombaughPeeking={tombaughPeeking}
+              sessionStartedAtMs={observatory.sessionStartedAtMs}
               nonGitFolders={visibleNonGitFolders}
               unversionedSessionsByPath={unversionedSessionsByPath}
               selectedId={observatory.selectedId}

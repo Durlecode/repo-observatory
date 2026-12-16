@@ -2,6 +2,7 @@ pub mod activity;
 #[cfg(feature = "desktop")]
 pub mod app;
 pub mod branches;
+pub mod carbon;
 pub mod commit_graph;
 pub mod contracts;
 pub mod editor;
@@ -29,6 +30,7 @@ pub mod tree;
 pub mod tray;
 #[cfg(feature = "desktop")]
 pub mod watcher;
+pub mod worktree_overlap;
 
 #[cfg(feature = "desktop")]
 pub use app::run;

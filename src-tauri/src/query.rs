@@ -14,7 +14,7 @@ use crate::contracts::{
     ActivityThreshold, BranchHygieneSummary, DiffResult, GroupConsistencySummary, GroupScope,
     GroupSubmoduleConsumer, GroupsList, NonGitFolder, RepoGroup, RepositoryActivity,
     RepositoryDetail, RepositoryHygiene, RepositorySummary, Settings, SharedSubmoduleMismatch,
-    SubmoduleHygieneSummary, SubmoduleState, WorktreeInfo,
+    SubmoduleHygieneSummary, SubmoduleState, WorktreeInfo, WorktreeOverlap,
 };
 use crate::error::AppError;
 use crate::git::{self, DiffRequest};
@@ -137,6 +137,8 @@ pub struct AlignmentCounts {
     pub uninitialized_submodules: usize,
     #[serde(default)]
     pub stashes: usize,
+    #[serde(default)]
+    pub worktree_overlaps: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +170,8 @@ pub struct ReportItem {
     pub submodules: SubmoduleHygieneSummary,
     #[serde(default)]
     pub stash_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_overlaps: Vec<WorktreeOverlap>,
     pub is_agent_branch: bool,
     pub is_worktree: bool,
     pub pinned: bool,
@@ -442,6 +446,7 @@ impl QueryContext {
                     submodule_count: summary.submodule_count,
                     submodules: summary.submodules,
                     stash_count: summary.stash_count,
+                    worktree_overlaps: summary.worktree_overlaps,
                     id: summary.id,
                     name: summary.name,
                     path: summary.path,
@@ -718,8 +723,12 @@ impl QueryContext {
         } else {
             None
         };
+        let mut common_dirs: HashMap<String, PathBuf> = HashMap::with_capacity(discovery.paths.len());
         let mut inputs = Vec::with_capacity(discovery.paths.len());
         for path in &discovery.paths {
+            if let Some(meta) = discovery.metadata.get(path) {
+                common_dirs.insert(git::repository_id(path), meta.common_dir.clone());
+            }
             let is_worktree = discovery
                 .metadata
                 .get(path)
@@ -741,24 +750,41 @@ impl QueryContext {
                 let validated = match prepare_candidate(&path, &workspace_root).await {
                     Ok(validated) => validated,
                     Err(error) => {
-                        return git::failed_summary(&path, error.message(), is_worktree);
+                        return (
+                            git::failed_summary(&path, error.message(), is_worktree),
+                            Vec::new(),
+                        );
                     }
                 };
                 match git::inspect_repository(&path, Some(&validated)).await {
-                    Ok(inspection) => inspection.summary,
-                    Err(error) => {
-                        git::failed_summary(&path, error.message(), is_worktree)
+                    Ok(inspection) => {
+                        let paths =
+                            crate::worktree_overlap::extract_changed_paths(&inspection.files);
+                        (inspection.summary, paths)
                     }
+                    Err(error) => (
+                        git::failed_summary(&path, error.message(), is_worktree),
+                        Vec::new(),
+                    ),
                 }
             });
         }
 
         let mut repositories = Vec::with_capacity(total);
+        let mut changed_paths: HashMap<String, Vec<String>> = HashMap::new();
         while let Some(joined) = tasks.join_next().await {
-            if let Ok(summary) = joined {
+            if let Ok((summary, paths)) = joined {
+                if !paths.is_empty() {
+                    changed_paths.insert(summary.id.clone(), paths);
+                }
                 repositories.push(summary);
             }
         }
+        crate::worktree_overlap::attach_worktree_overlaps(
+            &mut repositories,
+            &common_dirs,
+            &changed_paths,
+        );
         for summary in &mut repositories {
             summary.activity = activity_records.get(&summary.path).cloned();
         }
@@ -1223,6 +1249,7 @@ fn report_item(
         submodule_count: summary.submodule_count,
         submodules: summary.submodules,
         stash_count: summary.stash_count,
+        worktree_overlaps: summary.worktree_overlaps.clone(),
         is_agent_branch: summary.is_agent_branch,
         is_worktree: summary.is_worktree,
         pinned: pins.contains_key(&summary.id),
@@ -1492,6 +1519,10 @@ fn assemble_alignment_report(
         .map(|item| item.submodules.uninitialized)
         .sum();
     let stashes: usize = items.iter().map(|item| item.stash_count).sum();
+    let worktree_overlaps: usize = items
+        .iter()
+        .filter(|item| !item.worktree_overlaps.is_empty())
+        .count();
 
     let counts = AlignmentCounts {
         conflicts_or_errors: conflicts_or_errors.len(),
@@ -1524,6 +1555,7 @@ fn assemble_alignment_report(
         drifted_submodules,
         uninitialized_submodules,
         stashes,
+        worktree_overlaps,
     };
 
     AlignmentReport {
@@ -2493,6 +2525,13 @@ pub fn format_report(report: &AlignmentReport) -> String {
     if counts.stashes > 0 {
         let _ = writeln!(output, "- Stashes: {}", counts.stashes);
     }
+    if counts.worktree_overlaps > 0 {
+        let _ = writeln!(
+            output,
+            "- Worktree file overlaps: {} repositories",
+            counts.worktree_overlaps
+        );
+    }
 
     write_report_list(
         &mut output,
@@ -2702,6 +2741,29 @@ pub fn format_repo(detail: &RepositoryDetail) -> String {
     }
     if repository.stash_count > 0 {
         let _ = writeln!(output, "- Stashes: {}", repository.stash_count);
+    }
+    if !repository.worktree_overlaps.is_empty() {
+        for overlap in &repository.worktree_overlaps {
+            let preview: Vec<String> = overlap
+                .paths
+                .iter()
+                .take(4)
+                .map(|path| format!("`{}`", clean_text(path)))
+                .collect();
+            let more = if overlap.total_paths > preview.len() {
+                format!(" (+{} more)", overlap.total_paths - preview.len())
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                output,
+                "- Worktree overlap with {} (`{}`): {}{}",
+                clean_text(&overlap.sibling_name),
+                clean_text(&overlap.sibling_branch),
+                preview.join(", "),
+                more
+            );
+        }
     }
     if let Some(error) = repository.error.as_deref() {
         let _ = writeln!(output, "- Error: {}", clean_text(error));
