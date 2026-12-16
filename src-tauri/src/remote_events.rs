@@ -39,6 +39,7 @@ pub enum RemoteEventKind {
     UpstreamGone,
     SubmoduleDrifted,
     CiFailed,
+    CiFailureChanged,
     CiRecovered,
     MergeRequestOpened,
     MergeRequestClosed,
@@ -76,6 +77,8 @@ pub struct RemoteEventDetails {
     pub sha: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_jobs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub previous_failed_jobs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

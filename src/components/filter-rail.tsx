@@ -1,6 +1,12 @@
 import { memo } from "react";
-import { ArrowUpDownIcon } from "lucide-react";
+import {
+  ArrowUpDownIcon,
+  CrosshairIcon,
+  EyeIcon,
+  XIcon,
+} from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -10,6 +16,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import {
   ACTIVITY_THRESHOLD_OPTIONS,
   RADAR_FILTER_OPTIONS,
@@ -45,9 +56,27 @@ export interface FilterRailProps {
   settingsBusy: boolean;
   visibleCount: number;
   totalCount: number;
+  baselineCapturedAt?: string | null;
+  baselineChangedCount?: number;
+  baselinePeeking?: boolean;
+  onCaptureBaseline?: () => void;
+  onClearBaseline?: () => void;
+  onBaselinePeekChange?: (peeking: boolean) => void;
+  onToggleBaselinePeekLock?: () => void;
   onFilterChange: (next: RadarFilter) => void;
   onSortChange: (next: RadarSort) => void;
   onThresholdChange: (next: ActivityThreshold) => void;
+}
+
+function formatClockHm(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export const FilterRail = memo(function FilterRail({
@@ -58,6 +87,13 @@ export const FilterRail = memo(function FilterRail({
   settingsBusy,
   visibleCount,
   totalCount,
+  baselineCapturedAt = null,
+  baselineChangedCount = 0,
+  baselinePeeking = false,
+  onCaptureBaseline,
+  onClearBaseline,
+  onBaselinePeekChange,
+  onToggleBaselinePeekLock,
   onFilterChange,
   onSortChange,
   onThresholdChange,
@@ -106,6 +142,83 @@ export const FilterRail = memo(function FilterRail({
       </ToggleGroup>
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {baselineCapturedAt ? (
+          <div className="inline-flex h-6 items-center gap-0.5 rounded-md border border-info/35 bg-info/[0.08] pl-1.5 pr-0.5 font-mono text-[10px]">
+            <CrosshairIcon
+              aria-hidden
+              className="size-2.5 shrink-0 text-info"
+            />
+            <span className="whitespace-nowrap text-foreground/90 tabular">
+              {formatClockHm(baselineCapturedAt)}
+            </span>
+            <span className="text-muted-foreground/70">·</span>
+            <span
+              className={cn(
+                "whitespace-nowrap tabular",
+                baselineChangedCount > 0
+                  ? "text-info"
+                  : "text-muted-foreground",
+              )}
+            >
+              {baselineChangedCount}Δ
+            </span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-pressed={baselinePeeking}
+                  onPointerDown={() => onBaselinePeekChange?.(true)}
+                  onPointerUp={() => onBaselinePeekChange?.(false)}
+                  onPointerLeave={() => onBaselinePeekChange?.(false)}
+                  onPointerCancel={() => onBaselinePeekChange?.(false)}
+                  onClick={() => onToggleBaselinePeekLock?.()}
+                  className={cn(
+                    "ml-0.5 inline-flex h-5 items-center gap-1 rounded px-1 text-[9.5px] transition-colors",
+                    baselinePeeking
+                      ? "bg-info text-background"
+                      : "text-info hover:bg-info/15",
+                  )}
+                >
+                  <EyeIcon aria-hidden className="size-2.5" />
+                  <span>Peek</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="text-[11px]">
+                Hold Space or press to compare with baseline (click to lock, B to re-pin)
+              </TooltipContent>
+            </Tooltip>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Clear radar baseline"
+              title="Clear radar baseline"
+              className="size-5 text-muted-foreground hover:text-foreground"
+              onClick={() => onClearBaseline?.()}
+            >
+              <XIcon className="size-2.5" />
+            </Button>
+          </div>
+        ) : onCaptureBaseline ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Pin radar baseline"
+                disabled={totalCount === 0}
+                onClick={onCaptureBaseline}
+                className="size-6 border border-border/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              >
+                <CrosshairIcon className="size-3" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64 text-[11px]">
+              Pin radar baseline (<span className="font-mono">B</span>) to compare fleet changes before &amp; after agent runs
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
         <Select
           value={radarSort}
           onValueChange={(value) => {

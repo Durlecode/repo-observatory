@@ -54,7 +54,9 @@ import {
   pluralize,
 } from "@/lib/format";
 import {
+  ciFailureShiftFromEvents,
   ciStateMeta,
+  type CiFailureShift,
   fetchStatusMeta,
   hostStatusMeta,
   isRemoteDataCached,
@@ -304,6 +306,7 @@ function FetchCard({
 
 function DefaultBranchCiSection({
   ci,
+  ciFailureShift,
   branchName,
   syncedAt,
   cached,
@@ -313,6 +316,7 @@ function DefaultBranchCiSection({
   onCopy,
 }: {
   ci: CiStatusInfo;
+  ciFailureShift?: CiFailureShift | null;
   branchName: string | undefined;
   syncedAt: string;
   cached: boolean;
@@ -338,14 +342,30 @@ function DefaultBranchCiSection({
         <Badge
           variant="outline"
           className={cn(
-            "h-4 rounded px-1.5 font-mono text-[9.5px]",
+            "h-4 gap-1 rounded px-1.5 font-mono text-[9.5px]",
             mutedSuccess
               ? "border-border/70 bg-muted/40 text-muted-foreground"
               : meta.toneClass,
           )}
         >
+          {ciFailureShift ? (
+            <span
+              aria-hidden
+              className="size-1.5 rounded-full bg-background ring-1 ring-current"
+              title="Failing job set changed while CI remained failed"
+            />
+          ) : null}
           {meta.label}
         </Badge>
+        {ciFailureShift ? (
+          <Badge
+            variant="outline"
+            title="The set of failing jobs changed while default-branch CI stayed red"
+            className="h-4 rounded border-warning/40 bg-warning/10 px-1.5 font-mono text-[9px] text-warning"
+          >
+            failure shifted
+          </Badge>
+        ) : null}
         {cached && failure ? <CachedBadge failure={failure} now={now} /> : null}
         {ci.sha ? (
           <CopyableSha sha={ci.sha} copiedKey={copiedKey} onCopy={onCopy} />
@@ -372,16 +392,37 @@ function DefaultBranchCiSection({
             {pluralize(failedJobs.length, "failed job")}
           </p>
           <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-            {failedJobs.map((job) => (
-              <li
-                key={job}
-                className="inline-flex items-center gap-1 rounded border border-danger/35 bg-danger/10 px-1.5 py-0.5 font-mono text-[10px] text-danger"
-              >
-                <XCircleIcon aria-hidden className="size-2.5 shrink-0" />
-                <span>{job}</span>
-              </li>
-            ))}
+            {failedJobs.map((job) => {
+              const isNew = ciFailureShift?.addedJobs.includes(job) ?? false;
+              return (
+                <li
+                  key={job}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px]",
+                    isNew
+                      ? "border-danger/60 bg-danger/15 text-danger"
+                      : "border-danger/35 bg-danger/10 text-danger",
+                  )}
+                >
+                  <XCircleIcon aria-hidden className="size-2.5 shrink-0" />
+                  <span>{job}</span>
+                  {isNew ? (
+                    <span className="text-[8.5px] uppercase opacity-80">
+                      new
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
+          {ciFailureShift && ciFailureShift.removedJobs.length > 0 ? (
+            <p className="mt-1.5 font-mono text-[9.5px] text-muted-foreground">
+              Cleared since previous failure:{" "}
+              <span className="line-through opacity-80">
+                {ciFailureShift.removedJobs.join(", ")}
+              </span>
+            </p>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -730,6 +771,7 @@ export const RemotePanel = memo(function RemotePanel({
   snapshotGeneratedAt,
   localBranch,
   events = EMPTY_EVENTS,
+  ciFailureShift = null,
   now,
 }: {
   remote: RepoRemoteSnapshot;
@@ -737,6 +779,7 @@ export const RemotePanel = memo(function RemotePanel({
   snapshotGeneratedAt: string;
   localBranch?: string | null;
   events?: readonly RemoteEvent[];
+  ciFailureShift?: CiFailureShift | null;
   now: number;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -767,6 +810,8 @@ export const RemotePanel = memo(function RemotePanel({
   const probeCached = isRemoteDataCached(remote.probe?.checkedAt, failure);
   const fetchCached = isRemoteDataCached(remote.fetch?.fetchedAt, failure);
   const forgeCached = isRemoteDataCached(forge?.syncedAt, failure);
+  const effectiveCiShift =
+    ciFailureShift ?? ciFailureShiftFromEvents(events, remote);
 
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -912,6 +957,7 @@ export const RemotePanel = memo(function RemotePanel({
                     />
                     <DefaultBranchCiSection
                       ci={forge.defaultBranchCi}
+                      ciFailureShift={effectiveCiShift}
                       branchName={
                         forge.defaultBranch ?? remote.probe?.defaultBranch
                       }
@@ -952,6 +998,7 @@ export const RemotePanel = memo(function RemotePanel({
       {forge?.defaultBranchCi && !(remote.probe && remote.fetch) ? (
         <DefaultBranchCiSection
           ci={forge.defaultBranchCi}
+          ciFailureShift={effectiveCiShift}
           branchName={forge.defaultBranch ?? remote.probe?.defaultBranch}
           syncedAt={forge.syncedAt}
           cached={forgeCached}

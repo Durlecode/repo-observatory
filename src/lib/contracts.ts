@@ -130,6 +130,14 @@ export type RepositoryHygiene = {
   hasAgentsDoc: boolean;
 };
 
+export type WorktreeOverlap = {
+  siblingId: string;
+  siblingName: string;
+  siblingBranch: string;
+  paths: string[];
+  totalPaths: number;
+};
+
 export type RepositorySummary = {
   id: string;
   name: string;
@@ -174,6 +182,8 @@ export type RepositorySummary = {
   submodules?: SubmoduleHygieneSummary;
   /** Saved local `git stash` entry count, omitted when zero. */
   stashCount?: number;
+  /** Cross-worktree modified-path overlaps within the same canonical Git repository family. */
+  worktreeOverlaps?: WorktreeOverlap[];
 };
 
 export type FileChange = {
@@ -305,6 +315,19 @@ export type DiffResult = {
   patch: string;
   binary: boolean;
   truncated: boolean;
+};
+
+export type CarbonDiffResult = {
+  netDiff: DiffResult;
+  stagedAdded: number;
+  stagedRemoved: number;
+  unstagedAdded: number;
+  unstagedRemoved: number;
+  netAdded: number;
+  netRemoved: number;
+  cancelledLines: number;
+  fullyCancelled: boolean;
+  indeterminate: boolean;
 };
 
 export type TreeEntryKind = "dir" | "file" | "symlink";
@@ -573,6 +596,7 @@ export type CiStatusInfo = {
   updatedAt?: string;
   url?: string;
   failedJobs?: string[];
+  previousFailedJobs?: string[];
 };
 
 export type RemoteCommitInfo = {
@@ -632,6 +656,7 @@ export type RemoteEventKind =
   | "upstreamGone"
   | "submoduleDrifted"
   | "ciFailed"
+  | "ciFailureChanged"
   | "ciRecovered"
   | "mergeRequestOpened"
   | "mergeRequestClosed"
@@ -651,6 +676,7 @@ export type RemoteEventDetails = {
   pinnedSha?: string;
   sha?: string;
   failedJobs?: string[];
+  previousFailedJobs?: string[];
   url?: string;
   number?: number;
   sourceBranch?: string;

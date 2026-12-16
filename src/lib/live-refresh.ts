@@ -178,8 +178,24 @@ export function repositorySummaryChanged(
     previous.hygiene.canFastForward !== next.hygiene.canFastForward ||
     previous.hygiene.hasAgentsDoc !== next.hygiene.hasAgentsDoc ||
     previous.worktrees.length !== next.worktrees.length ||
+    worktreeOverlapSignature(previous.worktreeOverlaps) !==
+      worktreeOverlapSignature(next.worktreeOverlaps) ||
     (previous.warnings?.join("\0") ?? "") !== (next.warnings?.join("\0") ?? "")
   );
+}
+
+function worktreeOverlapSignature(
+  overlaps: RepositorySummary["worktreeOverlaps"],
+): string {
+  if (!overlaps || overlaps.length === 0) {
+    return "";
+  }
+  return overlaps
+    .map(
+      (item) =>
+        `${item.siblingId}:${item.siblingBranch}:${item.totalPaths}:${item.paths.join(",")}`,
+    )
+    .join("\0");
 }
 
 export type ReconciledDetailSelection = {

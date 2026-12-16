@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
   ActiveAgents,
+  CarbonDiffResult,
   CommitDetail,
   CommitGraphPage,
   CommitGraphScope,
@@ -138,6 +139,13 @@ export function getCommitFileDiff({
 
 export function getStashDiff(id: string, index: number): Promise<DiffResult> {
   return call<DiffResult>("get_stash_diff", { id, index });
+}
+
+export function getCarbonDiff(
+  id: string,
+  filePath: string,
+): Promise<CarbonDiffResult> {
+  return call<CarbonDiffResult>("get_carbon_diff", { id, filePath });
 }
 
 export function listRepositoryDirectory(

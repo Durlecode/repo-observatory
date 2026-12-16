@@ -58,10 +58,16 @@ import {
   reconcileSameRepoDetail,
   repositorySummaryChanged,
 } from "../src/lib/live-refresh";
+import {
+  captureTombaughBaseline,
+  compareWithTombaughBaseline,
+} from "../src/lib/tombaugh";
 import { abbreviateRoot } from "../src/lib/platform";
 import {
   activeRemoteEventsSummary,
+  ciFailureShiftFromEvents,
   ciStateMeta,
+  detectCiFailureShift,
   fetchStatusMeta,
   filterRemoteEvents,
   findRemoteSubmodule,
@@ -2478,4 +2484,209 @@ test("reconcileSameRepoDetail avoids destructive reloads in Compare mode, auto-s
     repositorySummaryChanged(clean.repository, dirtyUnstaged.repository),
     true,
   );
+  assert.equal(
+    repositorySummaryChanged(clean.repository, {
+      ...clean.repository,
+      worktreeOverlaps: [
+        {
+          siblingId: "sibling-1",
+          siblingName: "alpha-wt",
+          siblingBranch: "agent/fix",
+          paths: ["src/a.ts"],
+          totalPaths: 1,
+        },
+      ],
+    }),
+    true,
+  );
+});
+
+test("Tombaugh baseline comparator captures locked order and detects factual fleet deltas", () => {
+  const alpha = repo("alpha", {
+    branch: "main",
+    staged: 0,
+    unstaged: 1,
+    worktrees: [
+      {
+        path: "/workspace/alpha",
+        branch: "main",
+        head: "1111111111111111",
+        isMain: true,
+        isBare: false,
+        isDetached: false,
+      },
+    ],
+  });
+  const beta = repo("beta", {
+    branch: "agent/work",
+    staged: 2,
+    unstaged: 0,
+    worktrees: [
+      {
+        path: "/workspace/beta",
+        branch: "agent/work",
+        head: "2222222222222222",
+        isMain: true,
+        isBare: false,
+        isDetached: false,
+      },
+    ],
+  });
+  const gamma = repo("gamma", { branch: "main" });
+
+  const remoteBefore = new Map<string, RepoRemoteSnapshot>();
+  const sessionsBefore = new Map<string, ActiveAgentSession[]>();
+  const baseline = captureTombaughBaseline(
+    [alpha, beta, gamma],
+    remoteBefore,
+    sessionsBefore,
+    "/workspace",
+    "2026-12-16T10:00:00.000Z",
+  );
+  assert.deepEqual(baseline.order, [alpha.id, beta.id, gamma.id]);
+
+  // Simulate post-agent fleet state:
+  // - alpha moved HEAD, added 2 files, and gained a worktree overlap
+  // - beta returned clean on main
+  // - gamma disappeared; delta appeared
+  const alphaAfter = {
+    ...alpha,
+    unstaged: 3,
+    worktrees: [
+      { ...alpha.worktrees[0]!, head: "aaaaaaaaaaaa9999" },
+      {
+        path: "/workspace/alpha-wt",
+        branch: "agent/rounding",
+        head: "aaaaaaaaaaaa9999",
+        isMain: false,
+        isBare: false,
+        isDetached: false,
+      },
+    ],
+    worktreeOverlaps: [
+      {
+        siblingId: "wt-1",
+        siblingName: "alpha-wt",
+        siblingBranch: "agent/rounding",
+        paths: ["src/rounding.rs"],
+        totalPaths: 1,
+      },
+    ],
+  };
+  const betaAfter = { ...beta, branch: "main", staged: 0 };
+  const deltaRepo = repo("delta", { branch: "main" });
+
+  const comparison = compareWithTombaughBaseline(
+    baseline,
+    [alphaAfter, betaAfter, deltaRepo],
+    remoteBefore,
+    sessionsBefore,
+  );
+  assert.equal(comparison.changedCount, 2);
+  assert.equal(comparison.addedCount, 1);
+  assert.deepEqual(comparison.removedIds, [gamma.id]);
+  assert.deepEqual(comparison.deltas.get(alpha.id), {
+    kind: "changed",
+    chips: ["HEAD", "+2f", "+1 wt"],
+  });
+  assert.deepEqual(comparison.deltas.get(beta.id), {
+    kind: "changed",
+    chips: ["branch", "clean"],
+  });
+  assert.deepEqual(comparison.deltas.get(deltaRepo.id), {
+    kind: "added",
+    chips: ["new"],
+  });
+});
+
+test("detectCiFailureShift and ciFailureShiftFromEvents catch job-set changes behind steady-red CI", () => {
+  const prevRepo: RepoRemoteSnapshot = {
+    repositoryId: "r1",
+    name: "payment-service",
+    relativePath: "payment-service",
+    provider: "gitlab",
+    forge: {
+      syncedAt: "2026-12-16T10:12:00.000Z",
+      openRequests: [],
+      latestRemoteCommits: [],
+      defaultBranchCi: {
+        status: "failed",
+        failedJobs: ["integration-postgres"],
+      },
+    },
+  };
+  const sameFailure: RepoRemoteSnapshot = {
+    ...prevRepo,
+    forge: {
+      ...prevRepo.forge!,
+      syncedAt: "2026-12-16T11:00:00.000Z",
+      defaultBranchCi: {
+        status: "failed",
+        failedJobs: ["integration-postgres"],
+      },
+    },
+  };
+  const shiftedFailure: RepoRemoteSnapshot = {
+    ...prevRepo,
+    forge: {
+      ...prevRepo.forge!,
+      syncedAt: "2026-12-16T12:41:00.000Z",
+      defaultBranchCi: {
+        status: "failed",
+        failedJobs: ["typescript-check"],
+      },
+    },
+  };
+  const recovered: RepoRemoteSnapshot = {
+    ...prevRepo,
+    forge: {
+      ...prevRepo.forge!,
+      syncedAt: "2026-12-16T13:00:00.000Z",
+      defaultBranchCi: {
+        status: "success",
+        failedJobs: [],
+      },
+    },
+  };
+
+  assert.equal(
+    detectCiFailureShift(prevRepo, sameFailure, "2026-12-16T11:00:00.000Z"),
+    null,
+  );
+  const shift = detectCiFailureShift(
+    prevRepo,
+    shiftedFailure,
+    "2026-12-16T12:41:00.000Z",
+  );
+  assert.deepEqual(shift, {
+    detectedAt: "2026-12-16T12:41:00.000Z",
+    addedJobs: ["typescript-check"],
+    removedJobs: ["integration-postgres"],
+    previousJobs: ["integration-postgres"],
+    currentJobs: ["typescript-check"],
+  });
+  assert.equal(
+    detectCiFailureShift(shiftedFailure, recovered, "2026-12-16T13:00:00.000Z"),
+    null,
+  );
+
+  // Persisted `ciFailureChanged` event surfaces while CI is still failed, clears once recovered.
+  const persistedEvent: RemoteEvent = {
+    id: "evt-1",
+    detectedAt: "2026-12-16T12:41:00.000Z",
+    kind: "ciFailureChanged",
+    severity: "critical",
+    repositoryId: "r1",
+    repositoryName: "payment-service",
+    relativePath: "payment-service",
+    summary: "CI failure jobs changed",
+    details: {
+      previousFailedJobs: ["integration-postgres"],
+      failedJobs: ["typescript-check"],
+    },
+  };
+  const fromEvents = ciFailureShiftFromEvents([persistedEvent], shiftedFailure);
+  assert.deepEqual(fromEvents?.addedJobs, ["typescript-check"]);
+  assert.deepEqual(fromEvents?.removedJobs, ["integration-postgres"]);
+  assert.equal(ciFailureShiftFromEvents([persistedEvent], recovered), null);
 });

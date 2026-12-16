@@ -1722,6 +1722,7 @@ async fn inspect_observed_repository_inner(
         submodule_count: submodule_summary.total,
         submodules: submodule_summary,
         stash_count,
+        worktree_overlaps: Vec::new(),
     };
     Ok(Inspection {
         summary,
@@ -1766,6 +1767,7 @@ pub fn failed_summary(
         submodule_count: 0,
         submodules: crate::contracts::SubmoduleHygieneSummary::default(),
         stash_count: 0,
+        worktree_overlaps: Vec::new(),
     }
 }
 
@@ -2372,7 +2374,7 @@ pub(crate) async fn diff_result_from(
 
 /// Checks whether any unmerged (conflicted) index entries exist for `relative_path` (or across the
 /// whole index when `None`) without scanning the working tree.
-async fn has_unmerged_entries(
+pub(crate) async fn has_unmerged_entries(
     repo: &Path,
     metadata: Option<&GitMetadata>,
     relative_path: Option<&str>,

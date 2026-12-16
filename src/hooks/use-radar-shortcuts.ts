@@ -9,6 +9,9 @@ export interface UseRadarShortcutsOptions {
   cursorId: string | null;
   query: string;
   canRefresh: boolean;
+  hasBaseline?: boolean;
+  onCaptureBaseline?: () => void;
+  onBaselinePeekChange?: (peeking: boolean) => void;
   onOpenPalette: () => void;
   onOpenSettings: () => void;
   onRefresh: () => void;
@@ -27,6 +30,9 @@ export function useRadarShortcuts({
   cursorId,
   query,
   canRefresh,
+  hasBaseline = false,
+  onCaptureBaseline,
+  onBaselinePeekChange,
   onOpenPalette,
   onOpenSettings,
   onRefresh,
@@ -139,6 +145,23 @@ export function useRadarShortcuts({
         }
         return;
       }
+      if (key === "b" && !onControl && onCaptureBaseline) {
+        event.preventDefault();
+        onCaptureBaseline();
+        return;
+      }
+      if (
+        event.code === "Space" &&
+        !onControl &&
+        hasBaseline &&
+        onBaselinePeekChange
+      ) {
+        event.preventDefault();
+        if (!event.repeat) {
+          onBaselinePeekChange(true);
+        }
+        return;
+      }
       if (event.key >= "1" && event.key <= "6") {
         const option = RADAR_FILTER_OPTIONS[Number(event.key) - 1];
         if (option) {
@@ -148,11 +171,32 @@ export function useRadarShortcuts({
       }
     };
 
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === "Space" && hasBaseline && onBaselinePeekChange) {
+        onBaselinePeekChange(false);
+      }
+    };
+
+    const onBlur = () => {
+      if (hasBaseline && onBaselinePeekChange) {
+        onBaselinePeekChange(false);
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [
     canRefresh,
     cursorId,
+    hasBaseline,
+    onBaselinePeekChange,
+    onCaptureBaseline,
     onClearQuery,
     onCloseInspector,
     onFocusSearch,

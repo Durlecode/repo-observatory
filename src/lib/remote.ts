@@ -42,6 +42,109 @@ export type RemoteFailureContext = {
   reason: string;
 };
 
+/**
+ * Detected composition shift within a steady-red default-branch CI state
+ * ("Le rouge dans le rouge"): overall status remained `failed`, while the set
+ * of failing jobs changed.
+ */
+export type CiFailureShift = {
+  detectedAt: string;
+  addedJobs: string[];
+  removedJobs: string[];
+  previousJobs: string[];
+  currentJobs: string[];
+};
+
+function normalizeJobSet(jobs: readonly string[] | undefined): string[] {
+  if (!jobs || jobs.length === 0) {
+    return [];
+  }
+  return Array.from(
+    new Set(jobs.map((job) => job.trim()).filter((job) => job.length > 0)),
+  ).sort((left, right) => left.localeCompare(right));
+}
+
+/**
+ * Compares two consecutive `RepoRemoteSnapshot` observations for the same
+ * repository and returns a `CiFailureShift` when both report `failed` CI on
+ * the default branch with a genuinely different set of failing job names.
+ */
+export function detectCiFailureShift(
+  previous: RepoRemoteSnapshot | undefined,
+  next: RepoRemoteSnapshot | undefined,
+  detectedAt: string,
+): CiFailureShift | null {
+  const prevCi = previous?.forge?.defaultBranchCi;
+  const nextCi = next?.forge?.defaultBranchCi;
+  if (!prevCi || !nextCi) {
+    return null;
+  }
+  if (prevCi.status !== "failed" || nextCi.status !== "failed") {
+    return null;
+  }
+  const previousJobs = normalizeJobSet(prevCi.failedJobs);
+  const currentJobs = normalizeJobSet(nextCi.failedJobs);
+  if (previousJobs.length === 0 || currentJobs.length === 0) {
+    return null;
+  }
+  const prevSet = new Set(previousJobs);
+  const nextSet = new Set(currentJobs);
+  const addedJobs = currentJobs.filter((job) => !prevSet.has(job));
+  const removedJobs = previousJobs.filter((job) => !nextSet.has(job));
+  if (addedJobs.length === 0 && removedJobs.length === 0) {
+    return null;
+  }
+  return {
+    detectedAt,
+    addedJobs,
+    removedJobs,
+    previousJobs,
+    currentJobs,
+  };
+}
+
+/**
+ * Derives a `CiFailureShift` from persisted `ciFailureChanged` events in
+ * `remote-events.json` when the repository's CI is still failing.
+ */
+export function ciFailureShiftFromEvents(
+  events: readonly RemoteEvent[],
+  repoSnapshot: RepoRemoteSnapshot | undefined,
+): CiFailureShift | null {
+  if (repoSnapshot?.forge?.defaultBranchCi?.status !== "failed") {
+    return null;
+  }
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (!event) {
+      continue;
+    }
+    if (event.kind === "ciRecovered") {
+      return null;
+    }
+    if (event.kind === "ciFailureChanged") {
+      const previousJobs = normalizeJobSet(event.details?.previousFailedJobs);
+      const currentJobs = normalizeJobSet(
+        event.details?.failedJobs ?? repoSnapshot.forge.defaultBranchCi.failedJobs,
+      );
+      const prevSet = new Set(previousJobs);
+      const nextSet = new Set(currentJobs);
+      const addedJobs = currentJobs.filter((job) => !prevSet.has(job));
+      const removedJobs = previousJobs.filter((job) => !nextSet.has(job));
+      if (addedJobs.length > 0 || removedJobs.length > 0) {
+        return {
+          detectedAt: event.detectedAt,
+          addedJobs,
+          removedJobs,
+          previousJobs,
+          currentJobs,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 const CACHED_BADGE_TONE =
   "border-border/70 bg-muted/40 text-muted-foreground";
 
@@ -650,6 +753,7 @@ export function isRemoteEventResolved(
 ): boolean {
   switch (event.kind) {
     case "ciFailed":
+    case "ciFailureChanged":
       if (newerEventsForRepo.some((other) => other.kind === "ciRecovered")) {
         return true;
       }
@@ -803,6 +907,11 @@ export function remoteEventKindMeta(kind: RemoteEventKind): RemoteStatusMeta {
       return {
         label: "CI failed",
         toneClass: "border-danger/40 bg-danger/10 text-danger",
+      };
+    case "ciFailureChanged":
+      return {
+        label: "CI shifted",
+        toneClass: "border-danger/45 bg-danger/15 text-danger",
       };
     case "ciRecovered":
       return {

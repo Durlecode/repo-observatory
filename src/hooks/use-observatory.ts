@@ -16,6 +16,7 @@ import type {
   WorkspaceSnapshot,
 } from "@/lib/contracts";
 import type { DiffView } from "@/lib/diff";
+import { detectCiFailureShift, type CiFailureShift } from "@/lib/remote";
 import {
   chooseDirectory,
   errorMessage,
@@ -86,6 +87,8 @@ export type ObservatoryController = {
   agentsError: string | null;
   remoteSnapshot: RemoteSnapshot | null;
   remoteEvents: RemoteEventsLog | null;
+  ciFailureShifts: Readonly<Record<string, CiFailureShift>>;
+  sessionStartedAtMs: number;
   flashedRepos: Readonly<Record<string, number>>;
   setView: (view: DiffView) => void;
   setFilesTabActive: (active: boolean) => void;
@@ -143,6 +146,10 @@ export function useObservatory(): ObservatoryController {
   const [remoteEvents, setRemoteEvents] = useState<RemoteEventsLog | null>(
     null,
   );
+  const [ciFailureShifts, setCiFailureShifts] = useState<
+    Readonly<Record<string, CiFailureShift>>
+  >({});
+  const [sessionStartedAtMs] = useState<number>(() => Date.now());
   const [flashedRepos, setFlashedRepos] = useState<
     Readonly<Record<string, number>>
   >({});
@@ -158,6 +165,7 @@ export function useObservatory(): ObservatoryController {
   const watcherEventRef = useRef(0);
   const agentsEventRef = useRef(0);
   const remoteSnapshotEventRef = useRef(0);
+  const previousRemoteSnapshotRef = useRef<RemoteSnapshot | null>(null);
   const remoteEventsEventRef = useRef(0);
   const workspaceRevisionRef = useRef(Number.NEGATIVE_INFINITY);
   const acceptedSnapshotRef = useRef<WorkspaceSnapshot | null>(null);
@@ -328,10 +336,57 @@ export function useObservatory(): ObservatoryController {
     setAgentsError(null);
   }, []);
 
-  const applyRemoteSnapshot = useCallback((next: RemoteSnapshot | null) => {
-    remoteSnapshotEventRef.current += 1;
+  const commitRemoteSnapshot = useCallback((next: RemoteSnapshot | null) => {
+    const previous = previousRemoteSnapshotRef.current;
+    previousRemoteSnapshotRef.current = next;
     setRemoteSnapshot(next);
+    if (!next) {
+      setCiFailureShifts({});
+      return;
+    }
+    if (!previous) {
+      return;
+    }
+    const detectedAt = next.generatedAt || new Date().toISOString();
+    setCiFailureShifts((current) => {
+      let mutated = false;
+      const updated: Record<string, CiFailureShift> = { ...current };
+      for (const [repoId, nextRepo] of Object.entries(next.repositories)) {
+        const status = nextRepo.forge?.defaultBranchCi?.status;
+        if (status !== "failed") {
+          if (repoId in updated) {
+            delete updated[repoId];
+            mutated = true;
+          }
+          continue;
+        }
+        const shift = detectCiFailureShift(
+          previous.repositories[repoId],
+          nextRepo,
+          detectedAt,
+        );
+        if (shift) {
+          updated[repoId] = shift;
+          mutated = true;
+        }
+      }
+      for (const repoId of Object.keys(updated)) {
+        if (!(repoId in next.repositories)) {
+          delete updated[repoId];
+          mutated = true;
+        }
+      }
+      return mutated ? updated : current;
+    });
   }, []);
+
+  const applyRemoteSnapshot = useCallback(
+    (next: RemoteSnapshot | null) => {
+      remoteSnapshotEventRef.current += 1;
+      commitRemoteSnapshot(next);
+    },
+    [commitRemoteSnapshot],
+  );
 
   const applyRemoteEvents = useCallback((next: RemoteEventsLog | null) => {
     remoteEventsEventRef.current += 1;
@@ -502,7 +557,7 @@ export function useObservatory(): ObservatoryController {
           ) {
             return;
           }
-          setRemoteSnapshot(next);
+          commitRemoteSnapshot(next);
         })
         .catch(() => {
           // Optional offline companion cache: keep null silently on failure.
@@ -543,6 +598,7 @@ export function useObservatory(): ObservatoryController {
     applySettingsResponse,
     applyWatcherStatus,
     applyWorkspaceSnapshot,
+    commitRemoteSnapshot,
     selectRepository,
   ]);
 
@@ -812,6 +868,8 @@ export function useObservatory(): ObservatoryController {
     agentsError,
     remoteSnapshot,
     remoteEvents,
+    ciFailureShifts,
+    sessionStartedAtMs,
     flashedRepos,
     setView: inspector.setView,
     setFilesTabActive: inspector.setFilesTabActive,
